@@ -32,13 +32,13 @@
 
 import {
   ACESFilmicToneMapping, BoxGeometry, BufferAttribute, BufferGeometry,
-  CapsuleGeometry, CatmullRomCurve3, ClampToEdgeWrapping, Color,
+  CanvasTexture, CapsuleGeometry, CatmullRomCurve3, ClampToEdgeWrapping, Color,
   CylinderGeometry, DirectionalLight, DoubleSide, ExtrudeGeometry, Group,
   HemisphereLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial,
   PerspectiveCamera, RepeatWrapping, Scene, Shape, SRGBColorSpace,
   TextureLoader, TorusGeometry, TubeGeometry, Vector3, WebGLRenderer
 } from 'three';
-import { BOATS } from '../../../shared/constants.js';
+import { BOATS, STYLE } from '../../../shared/constants.js';
 
 // ---------------------------------------------------------------------------
 // MODEL_TUNE — per-type orientation / waterline / scale correction. THE
@@ -905,6 +905,106 @@ function swapInModel(group, teamColorHex, dims, asset) {
   };
   const baseY = clamp(asset.sternRailY, -dims.hH * 0.3, dims.hH - 0.45);
   addPennant(group, pennantMats, 0, baseY, -dims.hL * 0.88, dims.hH - 0.05);
+
+  // V6 §2 style handles: the hull material is SHARED per type — applyBoatStyle
+  // clones it on first personalization. Trim/pennant mats are already private.
+  group.userData.styleHandles = { hull, trimMat, flagMat: pennantMats.flag };
+  if (group.userData.style) applyBoatStyle(group, group.userData.style, group.userData.styleOpts);
+}
+
+// --- V6 §2: garage style pack --------------------------------------------------
+// applyBoatStyle(group, style, { inMatch }) — style = catalog indices (see shared
+// STYLE). Hull paint MULTIPLIES the model texture (index 0 = factory white),
+// finish drives roughness/metalness, pennant swaps to a procedural design flag,
+// trail color rides userData for effects. inMatch keeps the rub-rail TRIM on the
+// TEAM color (readability); the garage previews the personal trim.
+const _pennantTexCache = new Map(); // `${design}:${color}` -> CanvasTexture
+
+function pennantTexture(designIdx, colorHex) {
+  const design = STYLE.pennants[designIdx] ?? STYLE.pennants[0];
+  const key = design + ':' + colorHex;
+  let tex = _pennantTexCache.get(key);
+  if (tex || typeof document === 'undefined') return tex ?? null;
+  const cv = document.createElement('canvas');
+  cv.width = 96; cv.height = 64;
+  const cx = cv.getContext('2d');
+  const col = '#' + colorHex.toString(16).padStart(6, '0');
+  cx.fillStyle = col; cx.fillRect(0, 0, 96, 64);
+  cx.fillStyle = 'rgba(255,255,255,0.92)';
+  cx.strokeStyle = 'rgba(255,255,255,0.92)';
+  cx.lineWidth = 6;
+  switch (design) {
+    case 'stripes':
+      for (let i = 0; i < 3; i++) cx.fillRect(0, 6 + i * 20, 96, 8);
+      break;
+    case 'shark': // fin silhouette
+      cx.beginPath(); cx.moveTo(18, 50); cx.quadraticCurveTo(46, 2, 58, 46); cx.closePath(); cx.fill();
+      break;
+    case 'wave':
+      cx.beginPath(); cx.moveTo(0, 40);
+      for (let x = 0; x <= 96; x += 8) cx.lineTo(x, 40 + Math.sin(x * 0.28) * 9);
+      cx.stroke();
+      break;
+    case 'skull':
+      cx.beginPath(); cx.arc(48, 26, 15, 0, Math.PI * 2); cx.fill();
+      cx.fillRect(40, 38, 16, 9);
+      cx.fillStyle = col;
+      cx.beginPath(); cx.arc(42, 24, 4, 0, Math.PI * 2); cx.arc(54, 24, 4, 0, Math.PI * 2); cx.fill();
+      break;
+    case 'bolt':
+      cx.beginPath(); cx.moveTo(52, 6); cx.lineTo(34, 36); cx.lineTo(47, 36);
+      cx.lineTo(40, 58); cx.lineTo(64, 26); cx.lineTo(50, 26); cx.closePath(); cx.fill();
+      break;
+    case 'anchor':
+      cx.beginPath(); cx.arc(48, 18, 7, 0, Math.PI * 2); cx.stroke();
+      cx.fillRect(45, 24, 6, 26);
+      cx.beginPath(); cx.arc(48, 46, 14, Math.PI * 0.15, Math.PI * 0.85); cx.stroke();
+      break;
+  }
+  tex = new CanvasTexture(cv);
+  tex.colorSpace = SRGBColorSpace;
+  _pennantTexCache.set(key, tex);
+  return tex;
+}
+
+export function applyBoatStyle(group, style, opts = {}) {
+  if (!group || !style) return;
+  group.userData.style = style;
+  group.userData.styleOpts = opts;
+  const h = group.userData.styleHandles;
+  const paint = STYLE.paints[style.p] ?? 0xffffff;
+  const trail = STYLE.trails[style.r] ?? 0xffffff;
+  group.userData.trailColor = trail;   // effects tint source (phase 4 consumes)
+  group.userData.engineVoice = STYLE.engines[style.eng] ?? 'sport';
+  if (!h) return;   // placeholder still up — swapInModel re-applies from userData
+
+  // Hull: clone the shared material once, then tint + finish.
+  if (!group.userData.ownHullMat) {
+    h.hull.material = h.hull.material.clone();
+    group.userData.ownHullMat = true;
+  }
+  const hm = h.hull.material;
+  hm.color.setHex(paint);
+  const finish = STYLE.finishes[style.f] ?? 'gloss';
+  if (finish === 'matte') { hm.roughness = 0.88; hm.metalness = 0.04; }
+  else if (finish === 'flake') { hm.roughness = 0.34; hm.metalness = 0.65; }
+  else { hm.roughness = 0.42; hm.metalness = 0.18; }
+  hm.needsUpdate = true;
+
+  // Trim: personal in the garage, team-owned in matches (readability).
+  if (!opts.inMatch) {
+    const trim = new Color(STYLE.trims[style.t] ?? 0x00d4ff);
+    h.trimMat.color.copy(trim).multiplyScalar(0.35);
+    h.trimMat.emissive.copy(trim);
+  }
+
+  // Pennant design flag (falls back to plain team flag when headless).
+  const tex = pennantTexture(style.pen, STYLE.trims[style.t] ?? 0x00d4ff);
+  if (tex) {
+    h.flagMat.map = tex;
+    h.flagMat.color.setHex(0xffffff);
+    h.flagMat.needsUpdate = true;
+  }
 }
 
 // ---------------------------------------------------------------------------

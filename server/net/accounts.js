@@ -68,6 +68,7 @@ export class AccountStore {
             hash: rec.hash,
             createdAt: rec.createdAt ?? 0,
             playlists: rec.playlists && typeof rec.playlists === 'object' ? rec.playlists : {},
+            style: rec.style && typeof rec.style === 'object' ? rec.style : null,
             friends: Array.isArray(rec.friends) ? rec.friends.filter((k) => typeof k === 'string') : [],
             pendingIn: Array.isArray(rec.pendingIn) ? rec.pendingIn.filter((k) => typeof k === 'string') : []
           });
@@ -173,7 +174,7 @@ export class AccountStore {
     for (const [pl, s] of Object.entries(account.playlists)) {
       playlists[pl] = { mmr: s.mmr, wins: s.wins, losses: s.losses };
     }
-    return { name: account.name, playlists };
+    return { name: account.name, playlists, style: account.style ?? null };
   }
 
   // --- friends (DESIGN-V6 §3) — mutual, by exact display name ---------------------

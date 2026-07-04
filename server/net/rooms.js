@@ -13,7 +13,7 @@
 // session.
 
 import crypto from 'node:crypto';
-import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, MATCH, NET, TICK_RATE, WAVES } from '../../shared/constants.js';
+import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, DEFAULT_STYLE, MATCH, NET, STYLE, TICK_RATE, WAVES } from '../../shared/constants.js';
 import { MSG, PLAYLISTS, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { Simulation } from '../game/simulation.js';
 import { AccountStore } from './accounts.js';
@@ -60,6 +60,20 @@ function cleanName(raw, fallback) {
   // eslint-disable-next-line no-control-regex
   const s = raw.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, MAX_NAME_LEN);
   return s.length > 0 ? s : fallback;
+}
+
+// V6 §2: style loadout — compact catalog indices, clamped here (trust boundary).
+function sanitizeStyle(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const idx = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : 0);
+  return {
+    p: idx(src.p, STYLE.paints.length),
+    t: idx(src.t, STYLE.trims.length),
+    f: idx(src.f, STYLE.finishes.length),
+    r: idx(src.r, STYLE.trails.length),
+    pen: idx(src.pen, STYLE.pennants.length),
+    eng: idx(src.eng, STYLE.engines.length)
+  };
 }
 
 function validBoatType(v) {
@@ -233,7 +247,7 @@ export class Room {
   // Fresh seat (manager-directed: queue match, freeplay, private join). Returns
   // the player record, or null when the room can't take them — the manager
   // answers the client (the pre-V5 code closed the socket; menus get errors now).
-  addPlayer(ws, { name, boat, team = null } = {}) {
+  addPlayer(ws, { name, boat, team = null, style = null } = {}) {
     const { teamSize } = this.settings;
     const forcedTeam = TEAM_NAMES.includes(team) ? team : null;
     if (forcedTeam) {
@@ -249,6 +263,7 @@ export class Room {
       token: crypto.randomUUID(),
       name: cleanName(name, `Captain ${id}`),
       boat: validBoatType(boat) ?? 'jetski',
+      style: style ? sanitizeStyle(style) : { ...DEFAULT_STYLE },   // V6 §2
       team: forcedTeam ?? this._balancedTeam(),
       boatId: undefined,
       host: false,
@@ -409,6 +424,10 @@ export class Room {
   // --- lobby config ---------------------------------------------------------------
 
   _onConfig(p, msg) {
+    if (msg.style && typeof msg.style === 'object') {
+      p.style = sanitizeStyle(msg.style);
+      this.broadcastLobby();
+    }
     if (simPhase(this.sim) !== 'lobby') return;   // config is a lobby-warmup affair
     let changed = false;
 
@@ -687,7 +706,8 @@ export class Room {
         host: p.host,
         // Server-measured RTT (ms, rounded); null until the first sample lands or
         // while a bot drives the boat (disconnected humans have no live socket).
-        ping: p.connected && p.rttMs !== null ? Math.round(p.rttMs) : null
+        ping: p.connected && p.rttMs !== null ? Math.round(p.rttMs) : null,
+        style: p.style   // V6 §2 — clients render everyone's loadout
       });
     }
     for (const b of this.bots) {
@@ -752,6 +772,7 @@ export class RoomManager {
       room: null,             // Room while seated
       queued: null,           // playlist name while queued
       party: null,            // party record while in one (V6 §3)
+      style: { ...DEFAULT_STYLE }, // V6 §2 loadout (validated indices)
       authTimes: []           // auth attempt timestamps (rate limit window)
     });
     ws.on('message', (data, isBinary) => this._onMessage(ws, data, isBinary));
@@ -824,6 +845,13 @@ export class RoomManager {
         this._sendTo(ws, { t: MSG.PONG, cts, st: 0 });
         return;
       }
+      case MSG.CONFIG:
+        // Menu scope: the garage sends style updates outside any room (V6 §2).
+        if (s.hello && msg.style && typeof msg.style === 'object') {
+          s.style = sanitizeStyle(msg.style);
+          if (s.account) { s.account.style = s.style; this.accounts._save(); }
+        }
+        return;
       case MSG.HELLO: this._onHello(ws, s, msg); return;
       case MSG.AUTH: this._onAuth(ws, s, msg); return;
       case MSG.QUEUE: if (s.hello) this._onQueue(ws, s, msg); return;
@@ -889,6 +917,8 @@ export class RoomManager {
     s.hello = true;
     s.name = cleanName(msg.name, s.account ? s.account.name : 'Captain');
     s.boat = validBoatType(msg.boat) ?? 'jetski';
+    // Style rides hello; a signed-in account's saved loadout wins over the wire copy.
+    s.style = s.account && s.account.style ? sanitizeStyle(s.account.style) : sanitizeStyle(msg.style);
     this._sendSession(ws, s);
   }
 
@@ -1115,7 +1145,7 @@ export class RoomManager {
       });
     }
     for (const { s, team } of seats) {
-      const p = room.addPlayer(s.ws, { name: s.name, boat: s.boat, team });
+      const p = room.addPlayer(s.ws, { name: s.name, boat: s.boat, team, style: s.style });
       if (!p) continue;   // can't happen (seats == capacity) — but never crash the loop
       p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
       s.room = room;
@@ -1146,7 +1176,7 @@ export class RoomManager {
     if (this.rooms.size >= this.maxRooms) return this._sendErr(ws, MSG.FREEPLAY, 'server full — try again soon');
     this._dequeue(s);
     const room = this._createRoom({ playlist: 'freeplay' });
-    const p = room.addPlayer(ws, { name: s.name, boat: s.boat });
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style });
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
     s.room = room;   // solo host; bots addable via the existing lobby config
   }
@@ -1157,7 +1187,7 @@ export class RoomManager {
     const code = this._genCode();
     const room = this._createRoom({ playlist: 'private', code });
     this._sendTo(ws, { t: MSG.ROOM_CODE, code });   // before welcome: menu shows the code
-    const p = room.addPlayer(ws, { name: s.name, boat: s.boat });
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style });
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
     s.room = room;
   }
@@ -1167,7 +1197,7 @@ export class RoomManager {
     const room = this.roomsByCode.get(code);
     if (!room) return this._sendErr(ws, MSG.PRIVATE_JOIN, 'no room with that code');
     this._dequeue(s);
-    const p = room.addPlayer(ws, { name: s.name, boat: s.boat });
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style });
     if (!p) return this._sendErr(ws, MSG.PRIVATE_JOIN, 'room is full');
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
     s.room = room;   // existing lobby flow takes over inside the room

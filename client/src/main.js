@@ -32,13 +32,14 @@ import { settings, createPauseMenu, QUALITY_OPTIONS } from './ui/settings.js';
 import { createLobby } from './ui/lobby.js';
 import { createMenu } from './ui/menu.js';
 import { createMenuScene } from './rendering/menuScene.js';
+import { loadStyle, saveStyle, sanitizeStyle } from './style.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
 import { setParticleQuality } from './effects/particles.js';
 import { createWater } from './rendering/water.js';
 import { createSky } from './rendering/sky.js';
-import { createBoatMesh, setBoatQuality } from './rendering/boats.js';
+import { applyBoatStyle, createBoatMesh, setBoatQuality } from './rendering/boats.js';
 import { createBallMesh } from './rendering/ball.js';
 import { createArena } from './rendering/arena.js';
 import { createAmbient } from './rendering/ambient.js';
@@ -395,6 +396,7 @@ function boot() {
   // --- session state -----------------------------------------------------------
   let playerName = settings.get('name') || 'Captain ' + (100 + Math.floor(Math.random() * 900));
   let playerBoat = 'jetski';
+  let playerStyle = loadStyle();   // V6 §2 garage loadout
 
   let welcomed = false; // in a room (welcome received, not yet left)
   let sessionUp = false; // hello acknowledged (session or welcome received)
@@ -551,7 +553,7 @@ function boot() {
     if (menuScene) return menuScene;
     menuScene = createMenuScene({ renderer, quality: tier });
     menuScene.onResize(appEl.clientWidth || window.innerWidth, appEl.clientHeight || window.innerHeight);
-    menuScene.setBoat(playerBoat);
+    menuScene.setBoat(playerBoat, playerStyle);
     return menuScene;
   }
   function menuPartyUpdate(m) {
@@ -580,6 +582,21 @@ function boot() {
   // room-entering action goes through withSession so the name typed on the
   // landing page reaches the server (rename = reconnect; hello carries it).
   const menu = createMenu({
+    garageState: { boat: playerBoat, style: playerStyle },
+    onGarage: (patch) => {
+      // V6 §2: garage changes — live splash-preview + persist + ride the wire.
+      if (patch.boat && BOATS[patch.boat]) {
+        playerBoat = patch.boat;
+        ensureMenuScene().setBoat(patch.boat, playerStyle);
+        if (net.connected) net.sendConfig({ boat: patch.boat });
+      }
+      if (patch.style) {
+        playerStyle = saveStyle(sanitizeStyle(patch.style));
+        net.setStyle(playerStyle);
+        ensureMenuScene().setStyle(playerStyle);
+        if (net.connected) net.sendConfig({ style: playerStyle });
+      }
+    },
     root: uiRoot,
     onQueue: (playlistId) => {
       if (!PLAYLISTS[playlistId]) return;
@@ -704,6 +721,14 @@ function boot() {
       rig = { group, key, stamp: 0 };
       boatRigs.set(id, rig);
       boatGroups.set(id, group);
+    }
+    const rosterStyle = roster.get(id)?.style;
+    if (rosterStyle) {
+      const sj = JSON.stringify(rosterStyle);
+      if (rig.styleJson !== sj) {
+        applyBoatStyle(rig.group, rosterStyle, { inMatch: true });
+        rig.styleJson = sj;
+      }
     }
     rig.stamp = frameStamp;
     rig.group.position.copy(r.pos);
@@ -1017,13 +1042,22 @@ function boot() {
   });
 
   // --- V5 pre-room flow (menu ⇄ queue ⇄ account) -------------------------------------
+  net.on('profile', (m) => adoptProfileStyle(m.profile));
   net.on('msg', (m) => {
     // V6 party pushes (first-class helpers arrive with the party UI phase).
     if (m && m.t === 'partyState') menuPartyUpdate(m);
     else if (m && m.t === 'partyInvite') setHint(`${m.from} invited you to a party — code ${m.code}`);
   });
 
+  function adoptProfileStyle(profile) {
+    if (!profile || !profile.style) return;
+    playerStyle = saveStyle(sanitizeStyle(profile.style));
+    net.setStyle(playerStyle);
+    if (menuScene) menuScene.setStyle(playerStyle);
+  }
+
   net.on('session', (m) => {
+    adoptProfileStyle(m.profile);
     everConnected = true;
     enterMenuScope(m);
   });
@@ -1761,6 +1795,7 @@ function boot() {
   }
 
   // --- go ------------------------------------------------------------------------------------
+  net.setStyle(playerStyle);   // V6 §2: loadout rides hello
   const storedAuth = readStoredAuth();
   if (storedAuth) net.setAuthToken(storedAuth); // rides hello as `auth` (V5 accounts)
   connectNet();

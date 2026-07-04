@@ -38,6 +38,7 @@
 // closes itself. The queue elapsed timer is local (client file: Date.now is fine).
 
 import { settings, applyTheme } from './settings.js';
+import { BOATS, STYLE } from '../../../shared/constants.js';
 
 const NAME_MAX = 24;
 const CODE_LEN = 4;
@@ -67,7 +68,9 @@ export function createMenu({
   onPrivateCreate,
   onPrivateJoin,
   onAuth,
-  onCancelQueue
+  onCancelQueue,
+  onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
+  garageState = null // { boat, style } initial selection
 } = {}) {
   if (!root) throw new Error('createMenu: root element required');
   const doc = root.ownerDocument;
@@ -184,6 +187,86 @@ export function createMenu({
   }
 
   // ---- private match ---------------------------------------------------------------
+  // ---- garage (V6 §2: style pack — boat, paint, trim, trail, finish, pennant, engine)
+  const g = { boat: garageState?.boat ?? 'jetski', style: { p: 0, t: 0, f: 0, r: 0, pen: 0, eng: 0, ...(garageState?.style ?? {}) } };
+  const garage = el('div', 'rw-menu-garage');
+  const gHead = el('button', 'rw-garage-toggle');
+  gHead.type = 'button';
+  gHead.append(el('span', 'rw-garage-title', '⚓ GARAGE'), el('span', 'rw-garage-hint', 'boat + style'));
+  const gBody = el('div', 'rw-garage-body rw-hidden');
+  gHead.addEventListener('click', () => gBody.classList.toggle('rw-hidden'));
+  garage.append(gHead, gBody);
+
+  const emitGarage = (patch) => onGarage?.(patch);
+
+  const boatRow = el('div', 'rw-garage-row');
+  const boatBtns = new Map();
+  for (const [type, st] of Object.entries(BOATS)) {
+    const b = el('button', 'rw-garage-pill', st.label);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      g.boat = type;
+      syncGarage();
+      emitGarage({ boat: type });
+    });
+    boatRow.appendChild(b);
+    boatBtns.set(type, b);
+  }
+  gBody.appendChild(boatRow);
+
+  const swatchRow = (label, colors, key) => {
+    const row = el('div', 'rw-garage-row');
+    row.appendChild(el('span', 'rw-garage-label', label));
+    const btns = [];
+    colors.forEach((hex, i) => {
+      const sw = el('button', 'rw-swatch');
+      sw.type = 'button';
+      sw.style.background = '#' + hex.toString(16).padStart(6, '0');
+      sw.addEventListener('click', () => {
+        g.style[key] = i;
+        syncGarage();
+        emitGarage({ style: { ...g.style } });
+      });
+      row.appendChild(sw);
+      btns.push(sw);
+    });
+    gBody.appendChild(row);
+    return btns;
+  };
+  const pillRow = (label, names, key) => {
+    const row = el('div', 'rw-garage-row');
+    row.appendChild(el('span', 'rw-garage-label', label));
+    const btns = names.map((n, i) => {
+      const b = el('button', 'rw-garage-pill rw-garage-pill-sm', n);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        g.style[key] = i;
+        syncGarage();
+        emitGarage({ style: { ...g.style } });
+      });
+      row.appendChild(b);
+      return b;
+    });
+    gBody.appendChild(row);
+    return btns;
+  };
+
+  const paintBtns = swatchRow('paint', STYLE.paints, 'p');
+  const trimBtns = swatchRow('trim', STYLE.trims, 't');
+  const trailBtns = swatchRow('trail', STYLE.trails, 'r');
+  const finishBtns = pillRow('finish', STYLE.finishes, 'f');
+  const penBtns = pillRow('pennant', STYLE.pennants, 'pen');
+  const engBtns = pillRow('engine', STYLE.engines, 'eng');
+
+  function syncGarage() {
+    boatBtns.forEach((b, type) => b.classList.toggle('rw-on', type === g.boat));
+    const mark = (btns, idx) => btns.forEach((b, i) => b.classList.toggle('rw-on', i === idx));
+    mark(paintBtns, g.style.p); mark(trimBtns, g.style.t); mark(trailBtns, g.style.r);
+    mark(finishBtns, g.style.f); mark(penBtns, g.style.pen); mark(engBtns, g.style.eng);
+  }
+  syncGarage();
+  card.appendChild(garage);
+
   const priv = el('div', 'rw-menu-priv');
   priv.appendChild(el('h3', 'rw-section-title', 'Private match'));
   const privRow = el('div', 'rw-menu-privrow');

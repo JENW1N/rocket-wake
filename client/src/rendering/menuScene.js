@@ -21,7 +21,7 @@ import { WakeField } from '../../../shared/wake.js';
 import { createWater } from './water.js';
 import { createSky } from './sky.js';
 import { createAmbient } from './ambient.js';
-import { createBoatMesh } from './boats.js';
+import { applyBoatStyle, createBoatMesh } from './boats.js';
 import { createEffects } from '../effects/effects.js';
 import { TEAM_COLORS } from '../../../shared/constants.js';
 
@@ -87,10 +87,22 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
     slots[i] = null;
   }
 
-  function setBoat(type) {
+  let heroStyle = null;
+  function setBoat(type, style = heroStyle) {
     if (!BOATS[type]) return;
-    if (slots[0] && slots[0].type === type && !slots[0].drop.falling) return;
+    heroStyle = style ?? heroStyle;
+    if (slots[0] && slots[0].type === type && !slots[0].drop.falling) {
+      if (heroStyle) applyBoatStyle(slots[0].group, heroStyle, { inMatch: false });
+      return;
+    }
     spawnAt(0, type);   // re-drop even for same type mid-fall — feels intentional
+    if (heroStyle) applyBoatStyle(slots[0].group, heroStyle, { inMatch: false });
+  }
+
+  // Live garage preview: restyle in place, no re-drop.
+  function setStyle(style) {
+    heroStyle = style;
+    if (slots[0]) applyBoatStyle(slots[0].group, style, { inMatch: false });
   }
 
   // members: party WITHOUT the hero (main.js filters self), max 2 rendered.
@@ -171,5 +183,5 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
     ambient?.dispose?.();
   }
 
-  return { scene, camera, setBoat, setParty, onResize, update, dispose };
+  return { scene, camera, setBoat, setStyle, setParty, onResize, update, dispose };
 }

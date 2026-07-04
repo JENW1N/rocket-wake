@@ -137,6 +137,9 @@ export class NetClient {
     this.authToken = token || null;
   }
 
+  /** V6 §2: loadout carried on every hello (reconnects keep the paint job). */
+  setStyle(style) { this._style = style; }
+
   sendAuth({ name, pass, register } = {}) {
     const m = { t: V5.AUTH, name, pass };
     if (register) m.register = true;
@@ -206,6 +209,7 @@ export class NetClient {
     ws.onopen = () => {
       if (ws !== this._ws) return;
       const hello = { t: MSG.HELLO, name: this._name, boat: this._boat };
+      if (this._style) hello.style = this._style;   // V6 §2 loadout
       if (this.token) hello.token = this.token; // reclaim our boat after a drop
       if (this.authToken) hello.auth = this.authToken; // keep the signed-in session (V5)
       ws.send(JSON.stringify(hello));

@@ -257,6 +257,21 @@ export const AUDIO = {
   engine: 0.8
 };
 
+// V6 §2 — garage style pack. Wire format: small indices into these catalogs
+// ({ p, t, f, r, pen, eng }), validated server-side by clamping. Hull paints
+// multiply the model texture (white = factory livery). Trim shows in the garage;
+// matches keep team-colored trim for readability.
+export const STYLE = Object.freeze({
+  paints: Object.freeze([0xffffff, 0xdfe6ea, 0x9fb2bd, 0x53616c, 0x22303a,
+    0xff8a3d, 0xffc14d, 0x59d6a8, 0x35c4e8, 0x2277ff, 0x8a6cff, 0xff5d8a]),
+  trims: Object.freeze([0x00d4ff, 0xff8a3d, 0xffffff, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x22303a]),
+  finishes: Object.freeze(['gloss', 'matte', 'flake']),
+  trails: Object.freeze([0xffffff, 0x00d4ff, 0xff8a3d, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x2277ff]),
+  pennants: Object.freeze(['stripes', 'shark', 'wave', 'skull', 'bolt', 'anchor']),
+  engines: Object.freeze(['sport', 'deep', 'classic'])
+});
+export const DEFAULT_STYLE = Object.freeze({ p: 0, t: 0, f: 0, r: 0, pen: 0, eng: 0 });
+
 export const TEAMS = Object.freeze({ blue: 0, orange: 1 });
 export const TEAM_COLORS = Object.freeze({
   default: { blue: 0x2277ff, orange: 0xff7722 },
