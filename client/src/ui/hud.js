@@ -1,0 +1,477 @@
+// Rocket Wake — in-match HUD overlay. Hand-rolled DOM, zero framework.
+//
+//   const hud = new HUD(rootEl /* defaults to #ui, else document.body */);
+//   hud.update({ boost, speed, supersonic, hasFlip, score: [b, o],
+//                clock, phase, count, pingMs });          // per frame, all fields optional
+//   hud.updateNameTags([{ name, screenX, screenY, visible, team }, …]); // per frame, pooled
+//   hud.showGoal(team, scorerName?)                       // team: 'blue'|'orange'|0|1
+//   hud.showMatchEnd(winnerTeam, [blue, orange])
+//   hud.showBanner(text, sub, team|null, holdMs?)         // generic sweep banner
+//   hud.showHint(text) / hud.hideHint()                   // spectate / waiting states
+//   hud.setVisible(bool); hud.destroy();
+//
+// clock is seconds remaining (snap format); clock < 0 means overtime — the HUD
+// counts OT up locally ("OT +m:ss"). Every update path is change-cached so a
+// steady frame does zero DOM writes. No document/window access at module scope.
+
+import { TEAM_COLORS } from '../../../shared/constants.js';
+
+const hex = (n) => '#' + n.toString(16).padStart(6, '0');
+const BLUE = hex(TEAM_COLORS.default.blue);
+const ORANGE = hex(TEAM_COLORS.default.orange);
+
+const nowMs = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+
+const STYLE_ID = 'rw-hud-style';
+const FONT = `-apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif`;
+
+// Team colors always go through the CSS vars so settings.js's colorblind toggle
+// (--rw-blue / --rw-orange on :root) recolors the HUD live; constants are fallbacks.
+const CSS = `
+#rw-hud {
+  position: absolute; inset: 0; overflow: hidden; z-index: 10;
+  pointer-events: none; user-select: none;
+  font-family: ${FONT}; color: #eaf6ff;
+  --hud-glass: rgba(8, 17, 26, 0.55);
+  --hud-edge: rgba(150, 210, 255, 0.16);
+}
+#rw-hud.rw-hidden { display: none; }
+#rw-hud .rw-glass {
+  background: var(--hud-glass);
+  border: 1px solid var(--hud-edge);
+  border-radius: 10px;
+  backdrop-filter: blur(8px) saturate(1.2);
+  -webkit-backdrop-filter: blur(8px) saturate(1.2);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+/* ---- score pill ---- */
+#rw-hud .rw-score {
+  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: stretch; overflow: hidden;
+}
+#rw-hud .rw-team {
+  width: 66px; text-align: center; padding: 5px 0 3px;
+  font-size: 27px; font-weight: 800; font-style: italic;
+  font-variant-numeric: tabular-nums;
+}
+#rw-hud .rw-team.blue {
+  color: var(--rw-blue, ${BLUE});
+  box-shadow: inset 0 -3px 0 var(--rw-blue, ${BLUE});
+  text-shadow: 0 0 14px var(--rw-blue, ${BLUE});
+}
+#rw-hud .rw-team.orange {
+  color: var(--rw-orange, ${ORANGE});
+  box-shadow: inset 0 -3px 0 var(--rw-orange, ${ORANGE});
+  text-shadow: 0 0 14px var(--rw-orange, ${ORANGE});
+}
+#rw-hud .rw-clock {
+  min-width: 92px; padding: 8px 12px 0; text-align: center;
+  font-size: 21px; font-weight: 700; letter-spacing: 1px;
+  font-variant-numeric: tabular-nums;
+  border-left: 1px solid var(--hud-edge); border-right: 1px solid var(--hud-edge);
+}
+#rw-hud .rw-clock.ot { color: #ffd75e; text-shadow: 0 0 12px rgba(255, 200, 80, 0.6); }
+#rw-hud .rw-clock.low { color: #ff5d5d; animation: rw-pulse 1s ease-in-out infinite; }
+@keyframes rw-pulse { 50% { opacity: 0.55; } }
+
+/* ---- boost gauge ---- */
+#rw-hud .rw-boost { position: absolute; right: 26px; bottom: 34px; width: 118px; height: 118px; }
+#rw-hud .rw-boost::before {
+  content: ''; position: absolute; inset: 7px; border-radius: 50%;
+  background: var(--hud-glass); border: 1px solid var(--hud-edge);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+#rw-hud .rw-boost svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+#rw-hud .rw-boost circle { fill: none; stroke-width: 8; stroke-linecap: round; }
+#rw-hud .rw-boost .rw-track { stroke: rgba(255, 255, 255, 0.10); }
+#rw-hud .rw-boost .rw-fill {
+  stroke: #ffc94d;
+  filter: drop-shadow(0 0 6px rgba(255, 190, 60, 0.55));
+  transition: stroke 120ms linear;
+}
+#rw-hud .rw-boost.full .rw-fill { stroke: #ffe9a8; filter: drop-shadow(0 0 10px rgba(255, 220, 120, 0.85)); }
+#rw-hud .rw-boost.zero .rw-fill { stroke: rgba(255, 140, 70, 0.55); filter: none; }
+#rw-hud .rw-boost-num {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: 31px; font-weight: 800; font-style: italic; padding-bottom: 6px;
+  font-variant-numeric: tabular-nums; text-shadow: 0 0 12px rgba(255, 200, 90, 0.35);
+}
+#rw-hud .rw-boost-label {
+  position: absolute; left: 0; right: 0; bottom: 27px; text-align: center;
+  font-size: 8px; letter-spacing: 3px; color: rgba(234, 246, 255, 0.55);
+}
+#rw-hud .rw-flip-dot {
+  position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%);
+  width: 9px; height: 9px; border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14); transition: background 100ms, box-shadow 100ms;
+}
+#rw-hud .rw-flip-dot.on { background: #57ff9a; box-shadow: 0 0 10px #57ff9a; }
+
+/* ---- speed ---- */
+#rw-hud .rw-speed { position: absolute; left: 26px; bottom: 34px; padding: 8px 16px 9px; min-width: 92px; }
+#rw-hud .rw-speed-num {
+  font-size: 30px; font-weight: 800; font-style: italic; font-variant-numeric: tabular-nums;
+}
+#rw-hud .rw-speed-unit { font-size: 10px; letter-spacing: 2px; opacity: 0.55; margin-left: 5px; }
+#rw-hud .rw-super {
+  display: none; margin-top: 1px; font-size: 11px; font-weight: 800; letter-spacing: 3px;
+  color: #ffd75e; text-shadow: 0 0 12px rgba(255, 200, 80, 0.85);
+  animation: rw-flicker 300ms steps(2) infinite;
+}
+@keyframes rw-flicker { 50% { opacity: 0.6; } }
+#rw-hud .rw-speed.super .rw-super { display: block; }
+#rw-hud .rw-speed.super .rw-speed-num { color: #ffd75e; text-shadow: 0 0 16px rgba(255, 190, 60, 0.7); }
+
+/* ---- ping ---- */
+#rw-hud .rw-ping {
+  position: absolute; right: 12px; bottom: 8px;
+  font-size: 11px; letter-spacing: 1px; font-variant-numeric: tabular-nums; opacity: 0.9;
+}
+#rw-hud .rw-ping.good { color: #6dff9c; }
+#rw-hud .rw-ping.ok   { color: #ffd75e; }
+#rw-hud .rw-ping.bad  { color: #ff5d5d; }
+
+/* ---- kickoff countdown ---- */
+#rw-hud .rw-count {
+  position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%);
+  font-size: min(120px, 18vh); font-weight: 900; font-style: italic; letter-spacing: 4px;
+  opacity: 0; text-shadow: 0 0 44px rgba(120, 200, 255, 0.55), 0 4px 0 rgba(0, 0, 0, 0.35);
+}
+#rw-hud .rw-count.show { animation: rw-pop 850ms cubic-bezier(0.16, 1.4, 0.3, 1) both; }
+@keyframes rw-pop {
+  0%   { transform: translate(-50%, -50%) scale(2.1); opacity: 0; }
+  18%  { opacity: 1; }
+  100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}
+
+/* ---- goal banner ---- */
+#rw-hud .rw-banner {
+  position: absolute; left: 0; right: 0; top: 24%; height: 148px;
+  display: none; flex-direction: column; align-items: center; justify-content: center;
+  overflow: hidden; --rw-banner-c: rgba(150, 210, 255, 0.9);
+}
+#rw-hud .rw-banner.show { display: flex; }
+#rw-hud .rw-banner::before {
+  content: ''; position: absolute; inset: 0; opacity: 0.30;
+  background: linear-gradient(100deg,
+    transparent 6%, var(--rw-banner-c) 30%, var(--rw-banner-c) 70%, transparent 94%);
+  transform: translateX(-100%);
+  animation: rw-sweep 1.1s cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+}
+@keyframes rw-sweep { to { transform: translateX(100%); } }
+#rw-hud .rw-banner-text {
+  position: relative; font-size: 72px; font-weight: 900; font-style: italic; letter-spacing: 7px;
+  color: #fff; text-shadow: 0 0 32px var(--rw-banner-c), 0 4px 0 rgba(0, 0, 0, 0.4);
+  animation: rw-pop 700ms cubic-bezier(0.16, 1.4, 0.3, 1) both;
+}
+#rw-hud .rw-banner-sub {
+  position: relative; margin-top: 2px; font-size: 15px; font-weight: 700; letter-spacing: 4px;
+  color: rgba(234, 246, 255, 0.92); text-shadow: 0 0 14px var(--rw-banner-c);
+}
+
+/* ---- hint (spectate / waiting) ---- */
+#rw-hud .rw-hint {
+  position: absolute; left: 50%; bottom: 17%; transform: translateX(-50%);
+  display: none; padding: 8px 20px; font-size: 13px; letter-spacing: 2px;
+  color: rgba(234, 246, 255, 0.9);
+}
+#rw-hud .rw-hint.show { display: block; }
+
+/* ---- name tags ---- */
+#rw-hud .rw-tags { position: absolute; inset: 0; }
+#rw-hud .rw-tag {
+  position: absolute; left: 0; top: 0; will-change: transform;
+  padding: 2px 8px 3px 10px; white-space: nowrap;
+  font-size: 11px; font-weight: 600; letter-spacing: 0.5px;
+  background: var(--hud-glass); border: 1px solid var(--hud-edge); border-radius: 6px;
+}
+#rw-hud .rw-tag.blue   { box-shadow: inset 3px 0 0 var(--rw-blue, ${BLUE}); }
+#rw-hud .rw-tag.orange { box-shadow: inset 3px 0 0 var(--rw-orange, ${ORANGE}); }
+`;
+
+function injectStyle(doc) {
+  if (doc.getElementById(STYLE_ID)) return;
+  const s = doc.createElement('style');
+  s.id = STYLE_ID;
+  s.textContent = CSS;
+  doc.head.appendChild(s);
+}
+
+function mk(doc, tag, cls, parent, text) {
+  const el = doc.createElement(tag);
+  if (cls) el.className = cls;
+  if (text !== undefined) el.textContent = text;
+  parent.appendChild(el);
+  return el;
+}
+
+function fmtClock(totalSec) {
+  const s = totalSec < 0 ? 0 : totalSec | 0;
+  const sec = s % 60;
+  return ((s / 60) | 0) + ':' + (sec < 10 ? '0' + sec : sec);
+}
+
+function teamName(team) {
+  return (team === 1 || team === 'orange') ? 'orange' : 'blue';
+}
+
+// Boost arc geometry: pathLength=100 circles, 75 units (=270°) visible, rotated
+// so the gap sits at the bottom (gauge fills clockwise from bottom-left).
+const ARC_SPAN = 75;
+
+export class HUD {
+  constructor(root) {
+    const doc = root ? root.ownerDocument
+      : (typeof document !== 'undefined' ? document : null);
+    if (!doc) throw new Error('HUD requires a DOM document');
+    if (!root) root = doc.getElementById('ui') || doc.body;
+    injectStyle(doc);
+    this._doc = doc;
+
+    this.el = mk(doc, 'div', '', root);
+    this.el.id = 'rw-hud';
+
+    // Score pill
+    const score = mk(doc, 'div', 'rw-score rw-glass', this.el);
+    this._scoreBlue = mk(doc, 'div', 'rw-team blue', score, '0');
+    this._clockBox = mk(doc, 'div', 'rw-clock', score, '5:00');
+    this._scoreOrange = mk(doc, 'div', 'rw-team orange', score, '0');
+
+    // Boost gauge
+    this._boostBox = mk(doc, 'div', 'rw-boost', this.el);
+    const SVGNS = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(SVGNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 110 110');
+    const track = doc.createElementNS(SVGNS, 'circle');
+    const fill = doc.createElementNS(SVGNS, 'circle');
+    for (const c of [track, fill]) {
+      c.setAttribute('cx', '55');
+      c.setAttribute('cy', '55');
+      c.setAttribute('r', '46');
+      c.setAttribute('pathLength', '100');
+      c.setAttribute('transform', 'rotate(135 55 55)');
+      svg.appendChild(c);
+    }
+    track.setAttribute('class', 'rw-track');
+    track.setAttribute('stroke-dasharray', ARC_SPAN + ' ' + (100 - ARC_SPAN));
+    fill.setAttribute('class', 'rw-fill');
+    fill.setAttribute('stroke-dasharray', '0 100');
+    this._boostBox.appendChild(svg);
+    this._boostFill = fill;
+    this._boostNum = mk(doc, 'div', 'rw-boost-num', this._boostBox, '0');
+    mk(doc, 'div', 'rw-boost-label', this._boostBox, 'BOOST');
+    this._flipDot = mk(doc, 'div', 'rw-flip-dot', this._boostBox);
+
+    // Speed
+    this._speedBox = mk(doc, 'div', 'rw-speed rw-glass', this.el);
+    this._speedNum = mk(doc, 'span', 'rw-speed-num', this._speedBox, '0');
+    mk(doc, 'span', 'rw-speed-unit', this._speedBox, 'M/S');
+    mk(doc, 'div', 'rw-super', this._speedBox, 'SUPERSONIC');
+
+    // Ping, countdown, banner, hint, name-tag layer
+    this._ping = mk(doc, 'div', 'rw-ping', this.el, '');
+    this._count = mk(doc, 'div', 'rw-count', this.el, '');
+    this._banner = mk(doc, 'div', 'rw-banner', this.el);
+    this._bannerText = mk(doc, 'div', 'rw-banner-text', this._banner, '');
+    this._bannerSub = mk(doc, 'div', 'rw-banner-sub', this._banner, '');
+    this._hint = mk(doc, 'div', 'rw-hint rw-glass', this.el, '');
+    this._tagLayer = mk(doc, 'div', 'rw-tags', this.el);
+    this._tagPool = [];
+
+    // Change caches — steady-state frames touch zero DOM.
+    this._c = {
+      boost: -1, boostCls: 0, speed: -1, super: null, flip: null,
+      blue: -1, orange: -1, clockTxt: '', clockOt: false, clockLow: false,
+      ping: -1, pingCls: '', count: -1, hintTxt: ''
+    };
+    this._lastPhase = null;
+    this._otStart = -1;
+    this._countTimer = null;
+    this._bannerTimer = null;
+  }
+
+  // s: { boost, speed, supersonic, hasFlip, score, clock, phase, count, pingMs } — all optional.
+  update(s) {
+    if (!s) return;
+    const c = this._c;
+
+    if (typeof s.boost === 'number') {
+      let v = Math.round(s.boost);
+      v = v < 0 ? 0 : v > 100 ? 100 : v;
+      if (v !== c.boost) {
+        c.boost = v;
+        const on = (v * ARC_SPAN) / 100;
+        this._boostFill.setAttribute('stroke-dasharray', on.toFixed(1) + ' ' + (100 - on).toFixed(1));
+        this._boostNum.textContent = v;
+        const cls = v >= 100 ? 2 : v <= 0 ? 1 : 0;
+        if (cls !== c.boostCls) {
+          c.boostCls = cls;
+          this._boostBox.classList.toggle('full', cls === 2);
+          this._boostBox.classList.toggle('zero', cls === 1);
+        }
+      }
+    }
+
+    if (typeof s.speed === 'number') {
+      const v = Math.round(s.speed);
+      if (v !== c.speed) { c.speed = v; this._speedNum.textContent = v; }
+    }
+    if (s.supersonic !== undefined && !!s.supersonic !== c.super) {
+      c.super = !!s.supersonic;
+      this._speedBox.classList.toggle('super', c.super);
+    }
+    if (s.hasFlip !== undefined && !!s.hasFlip !== c.flip) {
+      c.flip = !!s.hasFlip;
+      this._flipDot.classList.toggle('on', c.flip);
+    }
+
+    if (Array.isArray(s.score)) {
+      const b = s.score[0] | 0, o = s.score[1] | 0;
+      if (b !== c.blue) { c.blue = b; this._scoreBlue.textContent = b; }
+      if (o !== c.orange) { c.orange = o; this._scoreOrange.textContent = o; }
+    }
+
+    if (typeof s.clock === 'number') {
+      let txt;
+      const ot = s.clock < 0;
+      if (ot) {
+        if (this._otStart < 0) this._otStart = nowMs();
+        txt = 'OT +' + fmtClock((nowMs() - this._otStart) / 1000);
+      } else {
+        this._otStart = -1;
+        txt = fmtClock(Math.ceil(s.clock));
+      }
+      if (txt !== c.clockTxt) { c.clockTxt = txt; this._clockBox.textContent = txt; }
+      if (ot !== c.clockOt) { c.clockOt = ot; this._clockBox.classList.toggle('ot', ot); }
+      const low = !ot && s.clock < 31 && s.phase === 'play';
+      if (low !== c.clockLow) { c.clockLow = low; this._clockBox.classList.toggle('low', low); }
+    }
+
+    if (s.pingMs !== undefined && s.pingMs !== null) {
+      const p = Math.max(0, Math.round(s.pingMs));
+      if (p !== c.ping) {
+        c.ping = p;
+        this._ping.textContent = p + ' ms';
+        const cls = p < 60 ? 'good' : p < 120 ? 'ok' : 'bad';
+        if (cls !== c.pingCls) { c.pingCls = cls; this._ping.className = 'rw-ping ' + cls; }
+      }
+    }
+
+    const phase = s.phase;
+    if (phase !== undefined) {
+      if (phase === 'countdown') {
+        if (typeof s.count === 'number') {
+          const n = Math.max(1, Math.ceil(s.count));
+          if (n !== c.count || this._lastPhase !== 'countdown') {
+            c.count = n;
+            this._flashCount(String(n), 0);
+          }
+        }
+      } else if (this._lastPhase === 'countdown' && (phase === 'kickoff' || phase === 'play')) {
+        c.count = -1;
+        this._flashCount('GO!', 800);
+      } else if (phase !== this._lastPhase && phase !== 'kickoff') {
+        c.count = -1;
+        if (!this._countTimer) this._count.classList.remove('show');
+      }
+      this._lastPhase = phase;
+    }
+  }
+
+  _flashCount(text, autoHideMs) {
+    if (this._countTimer) { clearTimeout(this._countTimer); this._countTimer = null; }
+    const el = this._count;
+    el.textContent = text;
+    el.classList.remove('show');
+    void el.offsetWidth; // restart the pop animation
+    el.classList.add('show');
+    if (autoHideMs > 0) {
+      this._countTimer = setTimeout(() => {
+        el.classList.remove('show');
+        this._countTimer = null;
+      }, autoHideMs);
+    }
+  }
+
+  // tags: [{ name, screenX, screenY, visible, team }] — pooled divs, per frame.
+  updateNameTags(tags) {
+    const pool = this._tagPool;
+    const n = tags ? tags.length : 0;
+    for (let i = 0; i < n; i++) {
+      const t = tags[i];
+      let el = pool[i];
+      if (!el) {
+        el = mk(this._doc, 'div', 'rw-tag', this._tagLayer, '');
+        el._x = 1e9; el._y = 1e9; el._name = ''; el._team = ''; el._on = true;
+        pool.push(el);
+      }
+      if (!t.visible) {
+        if (el._on) { el._on = false; el.style.display = 'none'; }
+        continue;
+      }
+      if (!el._on) { el._on = true; el.style.display = ''; }
+      if (t.name !== el._name) { el._name = t.name; el.textContent = t.name; }
+      const team = teamName(t.team);
+      if (team !== el._team) { el._team = team; el.className = 'rw-tag ' + team; }
+      const x = Math.round(t.screenX), y = Math.round(t.screenY);
+      if (x !== el._x || y !== el._y) {
+        el._x = x; el._y = y;
+        el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0) translate(-50%,-130%)';
+      }
+    }
+    for (let i = n; i < pool.length; i++) {
+      const el = pool[i];
+      if (el._on) { el._on = false; el.style.display = 'none'; }
+    }
+  }
+
+  showGoal(team, scorer) {
+    this.showBanner('GOAL!', scorer ? String(scorer).toUpperCase() : '', teamName(team), 3000);
+  }
+
+  showMatchEnd(winnerTeam, score) {
+    const t = teamName(winnerTeam);
+    const sub = Array.isArray(score) ? score[0] + '  —  ' + score[1] : '';
+    this.showBanner(t.toUpperCase() + ' WINS', sub, t, 6000);
+  }
+
+  showBanner(text, sub, team, holdMs = 3000) {
+    if (this._bannerTimer) { clearTimeout(this._bannerTimer); this._bannerTimer = null; }
+    const b = this._banner;
+    b.style.setProperty('--rw-banner-c',
+      team === 'orange' ? `var(--rw-orange, ${ORANGE})`
+      : team === 'blue' ? `var(--rw-blue, ${BLUE})`
+      : 'rgba(150, 210, 255, 0.9)');
+    this._bannerText.textContent = text;
+    this._bannerSub.textContent = sub || '';
+    this._bannerSub.style.display = sub ? '' : 'none';
+    b.classList.remove('show');
+    void b.offsetWidth; // restart sweep + pop
+    b.classList.add('show');
+    this._bannerTimer = setTimeout(() => {
+      b.classList.remove('show');
+      this._bannerTimer = null;
+    }, holdMs);
+  }
+
+  showHint(text) {
+    if (text !== this._c.hintTxt) { this._c.hintTxt = text; this._hint.textContent = text; }
+    this._hint.classList.add('show');
+  }
+
+  hideHint() {
+    this._hint.classList.remove('show');
+  }
+
+  setVisible(v) {
+    this.el.classList.toggle('rw-hidden', !v);
+  }
+
+  destroy() {
+    if (this._countTimer) clearTimeout(this._countTimer);
+    if (this._bannerTimer) clearTimeout(this._bannerTimer);
+    this._countTimer = this._bannerTimer = null;
+    if (this.el.parentNode) this.el.parentNode.removeChild(this.el);
+  }
+}

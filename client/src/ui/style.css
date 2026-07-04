@@ -1,0 +1,875 @@
+/* Rocket Wake — shared UI stylesheet (lobby, pause menu, HUD hooks).
+   Dark nautical glass theme. Team colors are NOT declared here: settings.js
+   applyTheme() injects --rw-team-blue / --rw-team-orange on <html> from
+   shared/constants.js TEAM_COLORS, so colorblind mode is a single var swap
+   (plus the .rw-colorblind root class for JS material hooks). */
+
+:root {
+  --rw-bg-abyss: #04101b;
+  --rw-bg-deep: #082133;
+  --rw-ink: #eaf6fb;
+  --rw-ink-dim: rgba(234, 246, 251, 0.55);
+  --rw-accent: #59e0c2;      /* sea foam */
+  --rw-accent-2: #8fd8ff;    /* spray */
+  --rw-glass: rgba(9, 28, 42, 0.55);
+  --rw-glass-hi: rgba(15, 42, 60, 0.72);
+  --rw-line: rgba(143, 216, 255, 0.16);
+  --rw-line-strong: rgba(143, 216, 255, 0.32);
+  --rw-danger: #ff5d73;
+  --rw-gold: #ffd873;
+  --rw-radius: 14px;
+  --rw-radius-sm: 9px;
+  --rw-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
+    'Helvetica Neue', Arial, sans-serif;
+}
+
+/* ------------------------------------------------------------------ */
+/* Overlay root + base                                                 */
+/* ------------------------------------------------------------------ */
+
+#ui {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none; /* the 3D canvas stays interactive by default */
+  font-family: var(--rw-font);
+  font-size: 15px;
+  line-height: 1.4;
+  color: var(--rw-ink);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+#ui *,
+#ui *::before,
+#ui *::after {
+  box-sizing: border-box;
+}
+
+#ui ::selection {
+  background: color-mix(in srgb, var(--rw-accent) 40%, transparent);
+}
+
+#ui :focus-visible {
+  outline: 2px solid var(--rw-accent);
+  outline-offset: 2px;
+}
+
+#ui ::-webkit-scrollbar {
+  width: 8px;
+}
+#ui ::-webkit-scrollbar-thumb {
+  background: var(--rw-line-strong);
+  border-radius: 4px;
+}
+#ui ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.rw-hidden {
+  display: none !important;
+}
+
+/* Wave-crest accent motif — the recurring theme line under headings. */
+.rw-crest {
+  height: 8px;
+  margin-top: 6px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='8' viewBox='0 0 36 8'%3E%3Cpath d='M0 6 Q9 0 18 6 T36 6' fill='none' stroke='%2359e0c2' stroke-opacity='0.5' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-position: left center;
+  opacity: 0.9;
+}
+
+/* Glass panel — the building block of every UI surface. */
+.rw-panel {
+  pointer-events: auto;
+  background: linear-gradient(160deg, var(--rw-glass-hi), var(--rw-glass));
+  border: 1px solid var(--rw-line);
+  border-radius: var(--rw-radius);
+  padding: 16px 18px;
+  backdrop-filter: blur(14px) saturate(1.25);
+  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  box-shadow:
+    0 18px 44px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 rgba(234, 246, 251, 0.07);
+}
+
+.rw-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.rw-section-title {
+  margin: 0 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: var(--rw-accent-2);
+}
+
+.rw-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rw-hint {
+  display: block;
+  font-size: 11.5px;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  color: var(--rw-ink-dim);
+}
+
+.rw-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(150px, auto);
+  align-items: center;
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--rw-line);
+}
+
+.rw-row:last-child {
+  border-bottom: none;
+}
+
+.rw-row-label {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* ------------------------------------------------------------------ */
+/* Controls                                                            */
+/* ------------------------------------------------------------------ */
+
+.rw-btn {
+  pointer-events: auto;
+  appearance: none;
+  border: 1px solid var(--rw-line-strong);
+  border-radius: var(--rw-radius-sm);
+  padding: 9px 18px;
+  font: 600 14px/1.2 var(--rw-font);
+  letter-spacing: 0.06em;
+  color: var(--rw-ink);
+  background: rgba(143, 216, 255, 0.08);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease,
+    transform 0.12s ease, box-shadow 0.15s ease;
+}
+
+.rw-btn:hover {
+  background: rgba(143, 216, 255, 0.16);
+  border-color: var(--rw-accent-2);
+  transform: translateY(-1px);
+}
+
+.rw-btn:active {
+  transform: translateY(0);
+}
+
+.rw-btn-primary {
+  border-color: transparent;
+  background: linear-gradient(160deg, var(--rw-accent), #2fae95);
+  color: #04241c;
+}
+
+.rw-btn-primary:hover {
+  background: linear-gradient(160deg, #7cf0d6, var(--rw-accent));
+  border-color: transparent;
+}
+
+.rw-btn-danger {
+  border-color: rgba(255, 93, 115, 0.45);
+  background: rgba(255, 93, 115, 0.1);
+  color: #ffb9c4;
+}
+
+.rw-btn-danger:hover {
+  background: rgba(255, 93, 115, 0.22);
+  border-color: var(--rw-danger);
+}
+
+.rw-btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--rw-ink-dim);
+}
+
+.rw-btn-ghost:hover {
+  background: rgba(143, 216, 255, 0.1);
+  color: var(--rw-ink);
+}
+
+.rw-btn-small {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.rw-input {
+  pointer-events: auto;
+  width: 100%;
+  appearance: none;
+  border: 1px solid var(--rw-line-strong);
+  border-radius: var(--rw-radius-sm);
+  padding: 10px 12px;
+  font: 500 15px/1.3 var(--rw-font);
+  letter-spacing: 0.02em;
+  color: var(--rw-ink);
+  background: rgba(4, 16, 27, 0.55);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.rw-input::placeholder {
+  color: var(--rw-ink-dim);
+}
+
+.rw-input:focus {
+  outline: none;
+  border-color: var(--rw-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rw-accent) 25%, transparent);
+}
+
+.rw-select {
+  pointer-events: auto;
+  appearance: none;
+  min-width: 130px;
+  border: 1px solid var(--rw-line-strong);
+  border-radius: var(--rw-radius-sm);
+  padding: 8px 32px 8px 12px;
+  font: 500 14px/1.2 var(--rw-font);
+  color: var(--rw-ink);
+  background-color: rgba(4, 16, 27, 0.55);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238fd8ff' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  cursor: pointer;
+}
+
+.rw-select option {
+  background: var(--rw-bg-deep);
+  color: var(--rw-ink);
+}
+
+/* Toggle switch (checkbox) */
+.rw-toggle {
+  pointer-events: auto;
+  appearance: none;
+  justify-self: end;
+  width: 44px;
+  height: 24px;
+  border-radius: 12px;
+  border: 1px solid var(--rw-line-strong);
+  background: rgba(4, 16, 27, 0.6);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.rw-toggle::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--rw-ink-dim);
+  transition: transform 0.18s ease, background 0.18s ease;
+}
+
+.rw-toggle:checked {
+  background: color-mix(in srgb, var(--rw-accent) 35%, rgba(4, 16, 27, 0.6));
+  border-color: var(--rw-accent);
+}
+
+.rw-toggle:checked::after {
+  transform: translateX(20px);
+  background: var(--rw-accent);
+}
+
+/* Range slider + readout */
+.rw-sliderwrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 170px;
+}
+
+.rw-range {
+  pointer-events: auto;
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--rw-accent), var(--rw-accent-2));
+  cursor: pointer;
+}
+
+.rw-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid var(--rw-bg-abyss);
+  background: var(--rw-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--rw-accent) 60%, transparent);
+}
+
+.rw-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--rw-bg-abyss);
+  background: var(--rw-accent);
+}
+
+.rw-readout {
+  min-width: 44px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  color: var(--rw-accent-2);
+}
+
+/* Stepper (− n +) */
+.rw-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  justify-self: end;
+}
+
+.rw-stepbtn {
+  pointer-events: auto;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--rw-line-strong);
+  background: rgba(143, 216, 255, 0.08);
+  color: var(--rw-ink);
+  font: 700 15px/1 var(--rw-font);
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.rw-stepbtn:hover {
+  background: rgba(143, 216, 255, 0.18);
+  border-color: var(--rw-accent-2);
+}
+
+.rw-stepval {
+  min-width: 22px;
+  text-align: center;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ------------------------------------------------------------------ */
+/* Lobby                                                               */
+/* ------------------------------------------------------------------ */
+
+.rw-lobby {
+  pointer-events: auto;
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  overflow-y: auto;
+  background:
+    radial-gradient(120% 90% at 50% -10%, rgba(89, 224, 194, 0.10), transparent 55%),
+    linear-gradient(180deg, rgba(4, 16, 27, 0.82), rgba(8, 33, 51, 0.9));
+  animation: rw-fade 0.3s ease;
+}
+
+.rw-lobby-inner {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 42px 24px 56px;
+}
+
+.rw-lobby-head {
+  text-align: center;
+  margin-bottom: 26px;
+}
+
+.rw-wordmark {
+  margin: 0;
+  font-size: clamp(34px, 6vw, 52px);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.rw-wordmark-a {
+  color: var(--rw-ink);
+}
+
+.rw-wordmark-b {
+  background: linear-gradient(160deg, var(--rw-accent), var(--rw-accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.rw-tagline {
+  margin: 2px 0 10px;
+  font-size: 13px;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--rw-ink-dim);
+}
+
+.rw-lobby-head .rw-crest {
+  max-width: 320px;
+  margin: 0 auto;
+}
+
+.rw-lobby-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(280px, 2fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.rw-col {
+  display: grid;
+  gap: 18px;
+}
+
+/* Boat cards */
+.rw-boatgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.rw-boatcard {
+  pointer-events: auto;
+  appearance: none;
+  display: grid;
+  gap: 10px;
+  text-align: left;
+  padding: 13px 14px;
+  border-radius: var(--rw-radius-sm);
+  border: 1.5px solid var(--rw-line);
+  background: rgba(4, 16, 27, 0.4);
+  color: var(--rw-ink);
+  font-family: var(--rw-font);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease,
+    transform 0.12s ease, box-shadow 0.15s ease;
+}
+
+.rw-boatcard:hover {
+  background: rgba(15, 42, 60, 0.55);
+  transform: translateY(-2px);
+}
+
+/* Selected card border takes the chosen team's color (—rw-self-team is set
+   by lobby.js: team color once picked, accent before that). */
+.rw-boatcard.rw-selected {
+  border-color: var(--rw-self-team, var(--rw-accent));
+  background: rgba(15, 42, 60, 0.6);
+  box-shadow:
+    0 0 0 1px var(--rw-self-team, var(--rw-accent)),
+    0 6px 22px color-mix(in srgb, var(--rw-self-team, var(--rw-accent)) 22%, transparent);
+}
+
+.rw-boatname {
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+
+.rw-stats {
+  display: grid;
+  gap: 5px;
+}
+
+.rw-statrow {
+  display: grid;
+  grid-template-columns: 38px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.rw-statlabel {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--rw-ink-dim);
+}
+
+.rw-bar {
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(143, 216, 255, 0.12);
+  overflow: hidden;
+}
+
+.rw-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: linear-gradient(90deg, var(--rw-accent), var(--rw-accent-2));
+  transition: width 0.2s ease;
+}
+
+/* Team picker */
+.rw-teamrow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.rw-teambtn {
+  pointer-events: auto;
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 13px 16px;
+  border-radius: var(--rw-radius-sm);
+  border: 1.5px solid var(--rw-line);
+  background: rgba(4, 16, 27, 0.4);
+  color: var(--rw-ink);
+  font: 700 15px/1.2 var(--rw-font);
+  letter-spacing: 0.12em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.rw-teambtn[data-team='blue'] .rw-teamname { color: var(--rw-team-blue); }
+.rw-teambtn[data-team='orange'] .rw-teamname { color: var(--rw-team-orange); }
+
+.rw-teambtn[data-team='blue']:hover,
+.rw-teambtn[data-team='blue'].rw-selected {
+  border-color: var(--rw-team-blue);
+}
+
+.rw-teambtn[data-team='orange']:hover,
+.rw-teambtn[data-team='orange'].rw-selected {
+  border-color: var(--rw-team-orange);
+}
+
+.rw-teambtn[data-team='blue'].rw-selected {
+  background: color-mix(in srgb, var(--rw-team-blue) 16%, rgba(4, 16, 27, 0.4));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--rw-team-blue) 30%, transparent);
+}
+
+.rw-teambtn[data-team='orange'].rw-selected {
+  background: color-mix(in srgb, var(--rw-team-orange) 16%, rgba(4, 16, 27, 0.4));
+  box-shadow: 0 0 18px color-mix(in srgb, var(--rw-team-orange) 30%, transparent);
+}
+
+.rw-teamcount {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rw-ink-dim);
+}
+
+/* Player list */
+.rw-playerlist {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.rw-player {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: var(--rw-radius-sm);
+  background: rgba(4, 16, 27, 0.35);
+  border: 1px solid transparent;
+}
+
+.rw-player.rw-me {
+  border-color: var(--rw-line-strong);
+}
+
+.rw-teamdot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 7px currentColor;
+}
+
+.rw-playername {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.rw-crown {
+  color: var(--rw-gold);
+  font-size: 14px;
+  text-shadow: 0 0 8px color-mix(in srgb, var(--rw-gold) 55%, transparent);
+}
+
+.rw-chip {
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2.5px 7px;
+  border-radius: 20px;
+  border: 1px solid var(--rw-line-strong);
+  color: var(--rw-ink-dim);
+}
+
+.rw-chip-bot {
+  color: var(--rw-accent-2);
+  border-color: color-mix(in srgb, var(--rw-accent-2) 45%, transparent);
+}
+
+.rw-ready {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  border: 1px solid var(--rw-line-strong);
+  font-size: 11px;
+  color: transparent;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.rw-ready-yes {
+  color: #06281f;
+  background: var(--rw-accent);
+  border-color: var(--rw-accent);
+}
+
+/* Host / start */
+.rw-summary {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  color: var(--rw-ink-dim);
+}
+
+.rw-startarea {
+  display: grid;
+  justify-items: stretch;
+  gap: 8px;
+}
+
+.rw-btn-start {
+  padding: 16px 20px;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  border: none;
+  border-radius: var(--rw-radius);
+  color: #04241c;
+  background: linear-gradient(160deg, var(--rw-accent), #2fae95);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--rw-accent) 30%, transparent);
+  animation: rw-pulse 2.6s ease-in-out infinite;
+}
+
+.rw-btn-start:hover {
+  background: linear-gradient(160deg, #7cf0d6, var(--rw-accent));
+  transform: translateY(-2px);
+}
+
+.rw-wait {
+  margin: 4px 0 0;
+  text-align: center;
+  font-size: 13.5px;
+  letter-spacing: 0.06em;
+  color: var(--rw-ink-dim);
+  animation: rw-breathe 2.4s ease-in-out infinite;
+}
+
+/* ------------------------------------------------------------------ */
+/* Pause menu (settings.js)                                            */
+/* ------------------------------------------------------------------ */
+
+.rw-pause {
+  pointer-events: auto;
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(3, 10, 16, 0.55);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  animation: rw-fade 0.18s ease;
+}
+
+.rw-pause-panel {
+  width: min(560px, 100%);
+  max-height: 88vh;
+  overflow-y: auto;
+  outline: none;
+  animation: rw-rise 0.22s ease;
+}
+
+.rw-pause-head {
+  margin-bottom: 14px;
+}
+
+.rw-section {
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--rw-line);
+}
+
+.rw-bindlist {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 22px;
+}
+
+.rw-bindrow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--rw-line);
+}
+
+.rw-bindlabel {
+  font-size: 13px;
+  color: var(--rw-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rw-key {
+  pointer-events: auto;
+  appearance: none;
+  flex: none;
+  min-width: 64px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--rw-line-strong);
+  border-bottom-width: 2.5px; /* keycap look */
+  background: rgba(4, 16, 27, 0.6);
+  color: var(--rw-accent-2);
+  font: 600 12.5px/1.2 var(--rw-font);
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.rw-key:hover {
+  border-color: var(--rw-accent-2);
+  background: rgba(15, 42, 60, 0.7);
+}
+
+.rw-key.rw-listening {
+  color: var(--rw-accent);
+  border-color: var(--rw-accent);
+  animation: rw-breathe 1s ease-in-out infinite;
+}
+
+.rw-pause-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rw-line);
+}
+
+/* ------------------------------------------------------------------ */
+/* HUD hooks (hud.js / scoreboard.js consume these)                    */
+/* ------------------------------------------------------------------ */
+
+.rw-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+
+/* small glass chip for ping / speed / misc readouts */
+.rw-hud-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 20px;
+  border: 1px solid var(--rw-line);
+  background: var(--rw-glass);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--rw-ink);
+}
+
+.rw-team-blue-text { color: var(--rw-team-blue); }
+.rw-team-orange-text { color: var(--rw-team-orange); }
+.rw-team-blue-bg { background: var(--rw-team-blue); }
+.rw-team-orange-bg { background: var(--rw-team-orange); }
+
+/* ------------------------------------------------------------------ */
+/* Motion + responsive                                                 */
+/* ------------------------------------------------------------------ */
+
+@keyframes rw-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes rw-rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes rw-pulse {
+  0%, 100% { box-shadow: 0 10px 30px color-mix(in srgb, var(--rw-accent) 28%, transparent); }
+  50% { box-shadow: 0 10px 40px color-mix(in srgb, var(--rw-accent) 48%, transparent); }
+}
+
+@keyframes rw-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #ui *,
+  #ui *::before,
+  #ui *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .rw-lobby-grid {
+    grid-template-columns: 1fr;
+  }
+  .rw-boatgrid {
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  }
+  .rw-bindlist {
+    grid-template-columns: 1fr;
+  }
+}

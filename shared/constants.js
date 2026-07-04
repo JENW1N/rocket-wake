@@ -100,6 +100,7 @@ export const MOVE = {
   boostRegen: 4,           // passive per second
   jumpHoldTime: 0.18,      // extra hold-force window after first jump
   jumpHoldAccel: 14,
+  jumpDetachTicks: 6,      // buoyancy/surface reattach suppressed after a jump (spring must not recapture)
   doubleJumpImpulse: 6.5,
   dodgeImpulse: 10,
   backDodgeMul: 1.25,

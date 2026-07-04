@@ -1,0 +1,299 @@
+// Server-authoritative 60 Hz simulation orchestrator. All physics lives in shared/;
+// this file owns entity lifecycles, tick ordering, boost pads and snapshot assembly.
+//
+// tick() order (DESIGN §8): match phase update → phase gate (countdown/goal/over freeze)
+// → bot inputs → stepBoat all → boat-boat OBB pairs → boat-ball OBB-sphere (touch
+// tracking) → wake deposit + step → stepBall → checkGoal → boost pads. Passive boost
+// regen lives inside stepBoat (boatSim contract); only pad pickups happen here.
+
+import { DT, TICK_RATE, MATCH, MOVE, BALL, WAVES } from '../../shared/constants.js';
+import { createWaveField } from '../../shared/waves.js';
+import { WakeField } from '../../shared/wake.js';
+import { stepBoat } from '../../shared/boatSim.js';
+import { stepBall, checkGoal } from '../../shared/ballSim.js';
+import { collideOBBOBB, collideOBBSphere } from '../../shared/physics.js';
+import { encodeBoat, encodeBall, MSG } from '../../shared/protocol.js';
+import { botInput } from './ai.js';
+import { Boat } from './boat.js';
+import { Ball } from './ball.js';
+import { Match } from './match.js';
+
+// Shared frozen opts object so the hot loop never allocates one per call.
+const RESOLVE = Object.freeze({ resolve: true });
+
+// collideOBBSphere wants a full physics body, but ball state is minimal
+// { pos, vel, spin } (ballSim contract). This reusable adapter ALIASES the live
+// state objects each tick, so impulses physics applies (vel kick, spin pickup
+// from off-center touches → Magnus curl) write straight through to ball state.
+// Hollow sphere inertia I = (2/3)·m·r²; identity quat is exact for a sphere.
+const BALL_I = (2 / 3) * BALL.mass * BALL.radius * BALL.radius;
+const _ballBody = {
+  pos: null, vel: null, angVel: null,
+  quat: { x: 0, y: 0, z: 0, w: 1 },
+  mass: BALL.mass, invMass: 1 / BALL.mass,
+  inertia: { x: BALL_I, y: BALL_I, z: BALL_I },
+  invInertia: { x: 1 / BALL_I, y: 1 / BALL_I, z: 1 / BALL_I }
+};
+
+// Pads float at the water surface; a boat collects one when its center is within
+// padRadius horizontally AND within this band of the local surface height (blocks
+// pickups while flying high over a ring, tolerates wave/wake bobbing + hull height).
+const PAD_VERTICAL_BAND = 2.5;
+
+const PAD_COUNT_MASK = (1 << MOVE.pads.length) - 1;
+
+function teamKey(team) {
+  return team === 'orange' || team === 1 ? 'orange' : 'blue';
+}
+
+// Kickoff spots are authored for blue (defends z<0); orange mirrors z and faces −z.
+function spotPosition(team, spot) {
+  const mirror = team === 'orange';
+  return {
+    pos: { x: spot[0], y: 0, z: mirror ? -spot[1] : spot[1] },
+    yaw: mirror ? Math.PI - spot[2] : spot[2]
+  };
+}
+
+export class Simulation {
+  constructor({ waveSeed, waveIntensity, matchSettings } = {}) {
+    this.settings = matchSettings ?? {};
+    this.waveSeed = waveSeed ?? WAVES.defaultSeed;
+    this.waves = createWaveField(this.waveSeed, waveIntensity ?? this.settings.waveIntensity ?? 1);
+    this.wake = new WakeField();
+    this.ball = new Ball();
+    this.botSkill = this.settings.botSkill ?? 'medium';
+
+    this.events = []; // drained by the caller (room) after each broadcast
+    this.match = new Match({
+      lengthSeconds: this.settings.matchLength ?? MATCH.lengthSeconds,
+      onEvent: (evt) => this.events.push({ t: MSG.EVENT, ...evt }),
+      onKickoffReset: () => this.resetKickoff()
+    });
+
+    this.boats = new Map();   // boatId → Boat entity
+    this._boatList = [];      // insertion-ordered dense array for the hot loops
+    this._nextAutoId = 1;     // fallback ids when the caller supplies no playerId
+    this._botOrdinal = 1;     // per-bot counter → deterministic mulberry32 seeds
+
+    this._pads = MOVE.pads.map(([x, z, big]) => ({
+      x, z, big: !!big,
+      amount: big ? MOVE.padBigAmount : MOVE.padSmallAmount,
+      respawnTicks: Math.round((big ? MOVE.padBigRespawn : MOVE.padSmallRespawn) * TICK_RATE),
+      active: true,
+      timer: 0
+    }));
+    this.padMask = PAD_COUNT_MASK; // bit i set ⇔ pad i available
+
+    this._tickCount = 0;
+    this._env = { waves: this.waves, wake: this.wake, t: 0, arena: true };
+  }
+
+  get tickCount() { return this._tickCount; }
+  get simTime() { return this._tickCount * DT; }
+
+  // Spawns at a kickoff spot chosen by current team occupancy (full kickoff reset
+  // re-seats everyone when the match actually starts). Returns the boatId.
+  addBoat({ playerId, name, type = 'jetski', team, bot = false }) {
+    const tk = teamKey(team);
+    const id = playerId ?? `${bot ? 'bot' : 'boat'}-${this._nextAutoId++}`;
+    if (this.boats.has(id)) this.removeBoat(id);
+
+    let teamCount = 0;
+    for (const b of this._boatList) if (b.team === tk) teamCount++;
+    const spots = MATCH.kickoffSpots[Math.min(3, teamCount + 1)];
+    const { pos, yaw } = spotPosition(tk, spots[Math.min(teamCount, spots.length - 1)]);
+
+    // Deterministic per-bot seed: waveSeed × a running bot ordinal (add order is
+    // room-controlled and identical across runs of the headless harness).
+    const botSeed = bot ? (this.waveSeed ^ Math.imul(this._botOrdinal++, 0x9e3779b9)) >>> 0 : 0;
+
+    const boat = new Boat({ id, name, type, team: tk, bot, botSeed, pos, yaw });
+    this.boats.set(id, boat);
+    this._boatList.push(boat);
+    return id;
+  }
+
+  removeBoat(boatId) {
+    const boat = this.boats.get(boatId);
+    if (!boat) return false;
+    this.boats.delete(boatId);
+    this._boatList = this._boatList.filter((b) => b !== boat);
+    return true;
+  }
+
+  getBoat(boatId) { return this.boats.get(boatId); }
+
+  // Host pressed START (room calls this): lobby warmup → opening kickoff countdown.
+  startMatch() { return this.match.start(); }
+
+  // Latest-wins input store; Boat handles seq dedup/ordering and field sanitising.
+  setInput(boatId, decodedInput, seq) {
+    const boat = this.boats.get(boatId);
+    if (boat && decodedInput) boat.setInput(decodedInput, seq);
+  }
+
+  tick() {
+    this._env.t = this._tickCount * DT; // sim seconds for THIS step — never wall clock
+    this.match.tick();                  // may flip phases / trigger kickoff reset
+
+    if (this.match.gatesMovement) {
+      // Countdown / goal freeze / post-match: no physics. Positions stay pinned
+      // (kickoff reset zeroed all velocities; nothing below runs to move them).
+      // Wake keeps decaying so water settles — the client steps its wake every
+      // frame regardless of phase, so both fields stay in agreement.
+      this.wake.step(DT);
+      this._tickCount++;
+      return;
+    }
+
+    const boats = this._boatList;
+    const tick = this._tickCount;
+
+    // 1. Bot inputs — all computed BEFORE any boat steps so bots read a coherent
+    // world state regardless of insertion order. Copied into the boat's own input
+    // object (ai.js may legally reuse one scratch object across calls).
+    for (let i = 0; i < boats.length; i++) {
+      const b = boats[i];
+      if (!b.bot) continue;
+      const inp = botInput(this, b.state, this.ball.state, this.botSkill, tick);
+      if (inp) b.applyInput(inp);
+    }
+
+    // 2. Boat physics (shared step: drive/jump/dodge/boost/buoyancy/arena).
+    for (let i = 0; i < boats.length; i++) {
+      const b = boats[i];
+      stepBoat(b.state, b.input, this._env, DT);
+      b.markProcessed();  // snapshot ack = newest seq that has actually simulated
+      b.consumeEdges();   // jumpPressed fires at most once per client packet
+    }
+
+    // 3. Boat↔boat bumps (SAT OBB pairs, resolved inside physics).
+    for (let i = 0; i < boats.length; i++) {
+      for (let j = i + 1; j < boats.length; j++) {
+        collideOBBOBB(boats[i].state.body, boats[i].halfExtents,
+          boats[j].state.body, boats[j].halfExtents);
+      }
+    }
+
+    // 4. Boat↔ball touches (resolves impulse + RL carry inside physics).
+    const ballState = this.ball.state;
+    _ballBody.pos = ballState.pos;     // re-aliased every tick: ball.reset()
+    _ballBody.vel = ballState.vel;     // swaps in a fresh state object
+    _ballBody.angVel = ballState.spin;
+    for (let i = 0; i < boats.length; i++) {
+      const b = boats[i];
+      const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, RESOLVE);
+      if (hit) this.ball.recordTouch(b, tick);
+    }
+
+    // 5. Wake: deposit behind every stern, then decay+diffuse once.
+    for (let i = 0; i < boats.length; i++) this.wake.depositBoatWake(boats[i].state, DT);
+    this.wake.step(DT);
+
+    // 6. Ball physics.
+    stepBall(ballState, this._env, DT);
+
+    // 7. Goals. Warmup (lobby) goals only re-center the ball — no score, no event.
+    const scored = checkGoal(ballState);
+    if (scored) {
+      if (this.match.phase === 'lobby') {
+        this.ball.reset();
+      } else {
+        const p = ballState.pos;
+        this.match.goalScored(scored, this.ball.scorerFor(scored), { x: p.x, y: p.y, z: p.z });
+      }
+    }
+
+    // 8. Boost pads (regen already applied inside stepBoat).
+    this._updatePads();
+
+    this._tickCount++;
+  }
+
+  _updatePads() {
+    const pads = this._pads;
+    const boats = this._boatList;
+    const r2 = MOVE.padRadius * MOVE.padRadius;
+    let mask = 0;
+    for (let i = 0; i < pads.length; i++) {
+      const pad = pads[i];
+      if (!pad.active && --pad.timer <= 0) pad.active = true;
+      if (pad.active) {
+        let padY = null; // surface height computed lazily, once per pad per tick
+        for (let j = 0; j < boats.length; j++) {
+          const p = boats[j].state.body.pos;
+          const dx = p.x - pad.x;
+          const dz = p.z - pad.z;
+          if (dx * dx + dz * dz > r2) continue;
+          if (padY === null) {
+            padY = this.waves.height(pad.x, pad.z, this._env.t) + this.wake.sample(pad.x, pad.z);
+          }
+          if (Math.abs(p.y - padY) > PAD_VERTICAL_BAND) continue;
+          const st = boats[j].state;
+          st.boost = Math.min(MOVE.boostMax, st.boost + pad.amount);
+          pad.active = false;
+          pad.timer = pad.respawnTicks;
+          break;
+        }
+      }
+      if (pad.active) mask |= 1 << i;
+    }
+    this.padMask = mask;
+  }
+
+  // Rebuild everything at kickoff: boats on MATCH.kickoffSpots (blue as authored,
+  // orange z-mirrored facing center), fresh centered ball, all pads restored.
+  // The wake field is deliberately NOT cleared: clients accumulate their own wake
+  // from rendered states and never reset it, so letting the server's decay naturally
+  // keeps both fields (and thus prediction) in agreement through kickoffs.
+  resetKickoff() {
+    this._placeTeam('blue');
+    this._placeTeam('orange');
+    this.ball.reset();
+    for (const pad of this._pads) {
+      pad.active = true;
+      pad.timer = 0;
+    }
+    this.padMask = PAD_COUNT_MASK;
+  }
+
+  _placeTeam(team) {
+    const members = this._boatList.filter((b) => b.team === team);
+    if (members.length === 0) return;
+    const spots = MATCH.kickoffSpots[Math.min(3, members.length)];
+    for (let i = 0; i < members.length; i++) {
+      const { pos, yaw } = spotPosition(team, spots[Math.min(i, spots.length - 1)]);
+      members[i].respawn(pos, yaw);
+    }
+  }
+
+  // §7 snap payload. ack = newest input seq simulated for THAT player's boat.
+  snapshot(forPlayerId) {
+    const m = this.match;
+    const list = this._boatList;
+    const boats = new Array(list.length);
+    for (let i = 0; i < list.length; i++) boats[i] = encodeBoat(list[i].state, list[i].id);
+
+    const state = {
+      boats,
+      ball: encodeBall(this.ball.state),
+      pads: this.padMask,
+      score: [m.score.blue, m.score.orange],
+      clock: m.clockDisplay,
+      phase: m.snapPhase
+    };
+    if (m.phase === 'countdown') state.count = m.countdownRemaining;
+
+    const own = forPlayerId != null ? this.boats.get(forPlayerId) : undefined;
+    return { t: MSG.SNAP, tick: this._tickCount, ack: own ? own.ackSeq : 0, state };
+  }
+
+  // Convenience for callers that prefer take-and-clear over mutating .events.
+  drainEvents() {
+    if (this.events.length === 0) return this.events;
+    const out = this.events.slice();
+    this.events.length = 0;
+    return out;
+  }
+}

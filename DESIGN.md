@@ -8,8 +8,11 @@ change an interface.
 ## 0. Ground rules
 
 - Pure ESM everywhere (`"type": "module"`). Node ≥ 20 on the server, Vite on the client.
-- Client imports shared code via the `@shared` alias (e.g. `import { BOATS } from '@shared/constants.js'`).
-  Server imports it relatively (`../../shared/constants.js`).
+- ALL imports of shared code are **relative paths** (e.g. from `client/src/`:
+  `import { BOATS } from '../../shared/constants.js'`; from `server/game/`:
+  `../../shared/constants.js`). No bundler aliases — every module must be importable in
+  plain Node for smoke tests (client modules therefore do NOT touch `document`/`window` at
+  module top level; DOM work happens inside constructors/functions).
 - **Three.js math is the math library everywhere, including the server**: `Vector3`,
   `Quaternion`, `Matrix3`, `Euler` from `'three'`. No homegrown vec libs.
 - **Determinism**: nothing under `shared/` may call `Math.random`, `Date.now`, or

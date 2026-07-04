@@ -1,0 +1,624 @@
+// Rocket Wake — client-side prediction & interpolation (DESIGN.md §9 prediction.js).
+//
+// Own boat: replay-based reconciliation. Every predicted tick stores
+// { seq, input, stateSnapshotAfter } in a ring buffer; on each server snap we restore
+// the full local state snapshot at the acked seq (timers/dodge state the wire doesn't
+// carry), overwrite the body + boost with the authoritative values, then re-run
+// stepBoat — the *same* function the server runs — for every unacked input against the
+// local waves + wake. The difference between what we were displaying and the corrected
+// result is folded into a smoothing offset that decays ~90% per 100 ms (instant snap
+// when > 3 m), so corrections are invisible instead of teleports.
+//
+// Remotes + ball: snapshots buffered by tick and sampled interpDelayMs in the past
+// (lerp pos / slerp quat, hermite for the ball since velocities ride the wire),
+// extrapolating up to 100 ms when the buffer runs dry.
+//
+// Client-only module, but nothing here reads wall clocks: time comes in as arguments,
+// so replays stay bit-identical with the server sim.
+
+import { Vector3, Quaternion } from 'three';
+import { NET, TICK_RATE, DT, MATCH, BALL, WAVES } from '../../shared/constants.js';
+import { createWaveField } from '../../shared/waves.js';
+import { WakeField } from '../../shared/wake.js';
+import { decodeBoat, decodeBall, BOAT_FLAGS } from '../../shared/protocol.js';
+import { createBoatState, stepBoat } from '../../shared/boatSim.js';
+
+const INPUT_CAP = 128; // ≥ 2 s of unacked input at 60 Hz; beyond that replay is hopeless anyway
+const MAX_BOATS = MATCH.maxPerTeam * 2;
+const SNAP_CAP = NET.snapshotBufferSize;
+const INTERP_DELAY_S = NET.interpDelayMs / 1000;
+const MAX_EXTRAP_S = 0.1;
+const SNAP_ERROR_SQ = 3 * 3; // hard-snap threshold (meters²)
+const OFFSET_RETAIN = 0.1; // fraction of the smoothing offset surviving…
+const OFFSET_WINDOW_S = 0.1; // …after this many seconds
+const EMPTY_ARR = [];
+
+const _v1 = new Vector3();
+const _q1 = new Quaternion();
+const _q2 = new Quaternion();
+const _prevPos = new Vector3();
+const _prevQuat = new Quaternion();
+const _errPos = new Vector3();
+const _IDENTITY = new Quaternion();
+
+// Deep field-copy that preserves object identity in dst (nested objects are written
+// into, never replaced) — allocation only the first time a slot is populated, so
+// ring-buffer snapshots are allocation-free in steady state. Handles any extra fields
+// boatSim keeps in its state without this file needing to know them.
+function copyState(src, dst) {
+  for (const k in src) {
+    const v = src[k];
+    if (v !== null && typeof v === 'object') {
+      let d = dst[k];
+      if (d === null || typeof d !== 'object') {
+        d = Array.isArray(v) ? [] : {};
+        dst[k] = d;
+      }
+      copyState(v, d);
+    } else {
+      dst[k] = v;
+    }
+  }
+  return dst;
+}
+
+function makeDecodedBoat() {
+  return {
+    id: -1,
+    pos: { x: 0, y: 0, z: 0 },
+    quat: { x: 0, y: 0, z: 0, w: 1 },
+    vel: { x: 0, y: 0, z: 0 },
+    angVel: { x: 0, y: 0, z: 0 },
+    boost: 0,
+    flags: 0
+  };
+}
+
+function makeSlot() {
+  const boats = [];
+  for (let i = 0; i < MAX_BOATS; i++) boats.push(makeDecodedBoat());
+  return {
+    tick: -1,
+    time: 0,
+    boats,
+    boatCount: 0,
+    ball: {
+      pos: { x: 0, y: BALL.spawnHeight, z: 0 },
+      vel: { x: 0, y: 0, z: 0 },
+      spin: { x: 0, y: 0, z: 0 }
+    },
+    hasBall: false,
+    padMask: 0,
+    phase: '',
+    count: 0,
+    clock: 0,
+    score0: 0,
+    score1: 0
+  };
+}
+
+function findBoat(slot, id) {
+  const boats = slot.boats;
+  for (let i = 0; i < slot.boatCount; i++) {
+    if (boats[i].id === id) return boats[i];
+  }
+  return null;
+}
+
+// Server-authoritative overwrite of everything a snapshot carries for a boat body.
+// Quat renormalized: wire values are rounded to 3 decimals.
+function setBody(body, d) {
+  body.pos.x = d.pos.x; body.pos.y = d.pos.y; body.pos.z = d.pos.z;
+  body.vel.x = d.vel.x; body.vel.y = d.vel.y; body.vel.z = d.vel.z;
+  body.angVel.x = d.angVel.x; body.angVel.y = d.angVel.y; body.angVel.z = d.angVel.z;
+  const qx = d.quat.x, qy = d.quat.y, qz = d.quat.z, qw = d.quat.w;
+  const len = Math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+  const inv = len > 1e-8 ? 1 / len : 1;
+  body.quat.x = qx * inv; body.quat.y = qy * inv; body.quat.z = qz * inv; body.quat.w = qw * inv;
+}
+
+// Fold the wire flag bits back into the sim state after a server overwrite so
+// hasFlip/surface drift can't accumulate (e.g. server ate a jump the client granted).
+// dodge axis/timer aren't on the wire, so an active local dodge is kept unless the
+// server says the dodge ended.
+function applyFlags(state, flags) {
+  state.supersonic = (flags & BOAT_FLAGS.SUPERSONIC) !== 0;
+  state.hasFlip = (flags & BOAT_FLAGS.HAS_FLIP) !== 0;
+  state.jumpHeld = (flags & BOAT_FLAGS.JUMP_HELD) !== 0;
+  if ((flags & BOAT_FLAGS.DODGING) === 0 && state.dodge && state.dodge.active) {
+    state.dodge.active = false;
+    state.dodge.timer = 0;
+  }
+  if ((flags & BOAT_FLAGS.ON_WATER) !== 0) {
+    state.surface = 'water';
+    state.onSurface = true;
+  } else if ((flags & BOAT_FLAGS.ON_WALL) !== 0) {
+    // The wire can't distinguish wall from ceiling — keep the local guess if it's one of them.
+    if (state.surface !== 'wall' && state.surface !== 'ceiling') state.surface = 'wall';
+    state.onSurface = true;
+  } else {
+    state.surface = 'air';
+    state.onSurface = false;
+  }
+}
+
+function flagsFor(state) {
+  let f = 0;
+  if (state.surface === 'water') f |= BOAT_FLAGS.ON_WATER;
+  if (state.surface === 'wall' || state.surface === 'ceiling') f |= BOAT_FLAGS.ON_WALL;
+  if (state.supersonic) f |= BOAT_FLAGS.SUPERSONIC;
+  if (state.hasFlip) f |= BOAT_FLAGS.HAS_FLIP;
+  if (state.dodge && state.dodge.active) f |= BOAT_FLAGS.DODGING;
+  if (state.boosting) f |= BOAT_FLAGS.BOOSTING;
+  if (state.jumpHeld) f |= BOAT_FLAGS.JUMP_HELD;
+  return f;
+}
+
+function lerp3(out, a, b, s) {
+  out.set(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z + (b.z - a.z) * s);
+}
+
+export class Predictor {
+  constructor(net) {
+    this.net = net;
+    this.wake = new WakeField(); // local, non-networked; fed below from rendered boats
+    this._waveSeed = WAVES.defaultSeed;
+    this._waveIntensity = 1;
+    this.waves = createWaveField(this._waveSeed, this._waveIntensity);
+    this._env = { waves: this.waves, wake: this.wake, t: 0, arena: true };
+
+    // own boat
+    this._own = null;
+    this._ownId = null;
+    this._offPos = new Vector3();
+    this._offQuat = new Quaternion();
+    this._hasPredicted = false;
+    this._frozen = false;
+
+    // input ring buffer: { seq, tick, input, state (snapshot AFTER applying input) }
+    this._seq = -1;
+    this._entries = [];
+    for (let i = 0; i < INPUT_CAP; i++) {
+      this._entries.push({
+        seq: -1,
+        tick: 0,
+        hasState: false,
+        state: {},
+        input: {
+          throttle: 0, steer: 0, pitch: 0, yaw: 0, roll: 0,
+          boost: false, jump: false, jumpPressed: false, slide: false
+        }
+      });
+    }
+    this._latest = null;
+    this._sampleOut = { input: null, seq: 0, tick: 0 };
+
+    // snapshot interpolation buffer
+    this._slots = [];
+    for (let i = 0; i < SNAP_CAP; i++) this._slots.push(makeSlot());
+    this._slotHead = 0; // next write index
+    this._slotCount = 0;
+    this._lastSnapTick = -1;
+
+    // remote render pool + reusable render result
+    this._meta = new Map(); // playerId → { type, team } from lobby messages
+    this._remotePool = new Map();
+    this._poolList = [];
+    this._remotes = [];
+    this._ownRender = {
+      id: null, type: '', team: 0,
+      pos: new Vector3(), quat: new Quaternion(), vel: new Vector3(),
+      boost: 0, supersonic: false, surface: 'air', flags: 0, state: null
+    };
+    this._ballRender = {
+      pos: new Vector3(0, BALL.spawnHeight, 0),
+      vel: new Vector3(),
+      spin: new Vector3()
+    };
+    this._result = {
+      own: null,
+      remotes: this._remotes,
+      ball: this._ballRender,
+      padMask: 0,
+      hud: { boost: 0, flags: 0, score: [0, 0], clock: 0, phase: '', count: 0, padMask: 0, ping: 0 }
+    };
+
+    if (net && typeof net.on === 'function') {
+      net.on('welcome', (w) => {
+        this._applyWaves(w.waveSeed, w.settings ? w.settings.waveIntensity : undefined);
+        if (w.lobby && Array.isArray(w.lobby.players)) this._applyPlayers(w.lobby.players);
+      });
+      net.on('lobby', (l) => {
+        if (Array.isArray(l.players)) this._applyPlayers(l.players);
+        if (l.settings) this._applyWaves(undefined, l.settings.waveIntensity);
+      });
+      // Tick-guarded, so an additional manual onSnapshot() wiring in main.js is harmless.
+      net.on('snap', (s) => this.onSnapshot(s));
+    }
+  }
+
+  setOwnBoat(id, type, team) {
+    this._ownId = id;
+    this._own = { id, type, team, state: createBoatState(type, { x: 0, y: 0, z: 0 }, 0, team) };
+    this._ownRender.id = id;
+    this._ownRender.type = type;
+    this._ownRender.team = team;
+    this._ownRender.state = this._own.state;
+    this._offPos.set(0, 0, 0);
+    this._offQuat.identity();
+    this._hasPredicted = false;
+    this._clearInputs();
+  }
+
+  // Record the current input in the ring buffer under a fresh seq. Returns a reused
+  // { input, seq, tick } object for net.sendInput(...).
+  sampleInput(inputMgr, tick) {
+    const raw = inputMgr.sample();
+    const seq = ++this._seq;
+    const e = this._entries[seq % INPUT_CAP];
+    const inp = e.input;
+    inp.throttle = raw.throttle || 0;
+    inp.steer = raw.steer || 0;
+    inp.pitch = raw.pitch || 0;
+    inp.yaw = raw.yaw || 0;
+    inp.roll = raw.roll || 0;
+    inp.boost = !!raw.boost;
+    inp.jump = !!raw.jump;
+    inp.jumpPressed = !!raw.jumpPressed;
+    inp.slide = !!raw.slide;
+    e.seq = seq;
+    e.tick = tick | 0;
+    e.hasState = false;
+    this._latest = e;
+    const out = this._sampleOut;
+    out.input = inp;
+    out.seq = seq;
+    out.tick = e.tick;
+    return out;
+  }
+
+  // One fixed 60 Hz step of local simulation with the freshest sampled input.
+  predictTick(dt) {
+    const own = this._own;
+    // Phase gate: countdown/goal freeze mirrors simulation.js — the server isn't
+    // stepping boats either, so predicting here only manufactures rubber-banding.
+    if (own && this._latest && !this._frozen) {
+      const e = this._latest;
+      this._env.t = e.tick / TICK_RATE; // sim time = tick/TICK_RATE, never wall clock
+      stepBoat(own.state, e.input, this._env, dt);
+      copyState(own.state, e.state);
+      e.hasState = true;
+      this.wake.depositBoatWake(own.state, dt);
+    }
+    // Remote wakes from the last interpolated render states (same deposit rules as
+    // the server, so the local field is visually indistinguishable).
+    const remotes = this._remotes;
+    for (let i = 0; i < remotes.length; i++) {
+      this.wake.depositBoatWake(remotes[i].wakeState, dt);
+    }
+    this.wake.step(dt);
+    // Reconciliation smoothing offset: ~90% gone per 100 ms.
+    const f = Math.pow(OFFSET_RETAIN, dt / OFFSET_WINDOW_S);
+    this._offPos.multiplyScalar(f);
+    this._offQuat.slerp(_IDENTITY, 1 - f);
+  }
+
+  onSnapshot(snap) {
+    if (!snap || !snap.state || typeof snap.tick !== 'number') return;
+    const tick = snap.tick | 0;
+    if (tick <= this._lastSnapTick) return; // dedup / ordering guard
+    this._lastSnapTick = tick;
+    const st = snap.state;
+
+    // --- buffer for remote/ball interpolation ---
+    const slot = this._slots[this._slotHead];
+    this._slotHead = (this._slotHead + 1) % SNAP_CAP;
+    if (this._slotCount < SNAP_CAP) this._slotCount++;
+    slot.tick = tick;
+    slot.time = tick / TICK_RATE;
+    const boats = Array.isArray(st.boats) ? st.boats : EMPTY_ARR;
+    slot.boatCount = Math.min(boats.length, MAX_BOATS);
+    for (let i = 0; i < slot.boatCount; i++) decodeBoat(boats[i], slot.boats[i]);
+    slot.hasBall = Array.isArray(st.ball);
+    if (slot.hasBall) decodeBall(st.ball, slot.ball);
+    slot.padMask = st.pads | 0;
+    slot.phase = typeof st.phase === 'string' ? st.phase : 'play';
+    slot.count = typeof st.count === 'number' ? st.count : 0;
+    slot.clock = typeof st.clock === 'number' ? st.clock : 0;
+    if (Array.isArray(st.score)) {
+      slot.score0 = st.score[0] | 0;
+      slot.score1 = st.score[1] | 0;
+    }
+
+    const frozen = slot.phase === 'countdown' || slot.phase === 'goal';
+    this._frozen = frozen;
+
+    // --- own boat reconciliation ---
+    const own = this._own;
+    if (!own) return;
+    const d = findBoat(slot, this._ownId);
+    if (!d) return;
+    const state = own.state;
+    const body = state.body;
+
+    if (frozen) {
+      // Pin to server state exactly: kickoff/goal resets teleport the boat and the
+      // server ignores movement inputs, so buffered inputs are meaningless now.
+      setBody(body, d);
+      state.boost = d.boost;
+      applyFlags(state, d.flags);
+      this._offPos.set(0, 0, 0);
+      this._offQuat.identity();
+      this._hasPredicted = false;
+      this._clearInputs();
+      return;
+    }
+
+    // What we were displaying before the rewind (prediction + smoothing offset).
+    const hadDisplay = this._hasPredicted;
+    _prevPos.set(
+      body.pos.x + this._offPos.x,
+      body.pos.y + this._offPos.y,
+      body.pos.z + this._offPos.z
+    );
+    _q1.set(body.quat.x, body.quat.y, body.quat.z, body.quat.w);
+    _prevQuat.copy(this._offQuat).multiply(_q1);
+
+    // Rewind: restore the full local snapshot taken right after the acked input —
+    // it carries the timers/dodge/jump bookkeeping the wire doesn't.
+    const ack = typeof snap.ack === 'number' ? snap.ack | 0 : -1;
+    if (ack >= 0) {
+      const base = this._entries[ack % INPUT_CAP];
+      if (base.seq === ack && base.hasState) copyState(base.state, state);
+    }
+    setBody(body, d);
+    state.boost = d.boost; // server-side: pad pickups the client can't predict
+    applyFlags(state, d.flags);
+
+    // Replay every unacked input through the shared sim against local waves + wake.
+    const env = this._env;
+    for (let s = ack + 1; s <= this._seq; s++) {
+      const e = this._entries[s % INPUT_CAP];
+      if (e.seq !== s) break; // gap: cleared or overwritten by ring wrap
+      env.t = e.tick / TICK_RATE;
+      stepBoat(state, e.input, env, DT);
+      copyState(state, e.state); // refresh snapshotAfter for future rewinds
+      e.hasState = true;
+    }
+
+    // Fold the correction into the smoothing offset so the rendered boat glides to
+    // the fixed trajectory instead of teleporting.
+    if (hadDisplay) {
+      _errPos.set(
+        _prevPos.x - body.pos.x,
+        _prevPos.y - body.pos.y,
+        _prevPos.z - body.pos.z
+      );
+      if (_errPos.lengthSq() > SNAP_ERROR_SQ) {
+        this._offPos.set(0, 0, 0);
+        this._offQuat.identity();
+      } else {
+        this._offPos.copy(_errPos);
+        _q1.set(body.quat.x, body.quat.y, body.quat.z, body.quat.w).invert();
+        this._offQuat.copy(_prevQuat).multiply(_q1); // displayed = off * predicted
+      }
+    } else {
+      this._offPos.set(0, 0, 0);
+      this._offQuat.identity();
+    }
+    this._hasPredicted = true;
+  }
+
+  // Interpolated/predicted render states at the given (estimated) server time.
+  // Returns one reused structure — consume it before the next call.
+  renderStates(nowServerTime) {
+    const res = this._result;
+    const hud = res.hud;
+
+    // own boat: predicted state + decaying smoothing offset
+    if (this._own) {
+      const or = this._ownRender;
+      const state = this._own.state;
+      const body = state.body;
+      or.pos.set(
+        body.pos.x + this._offPos.x,
+        body.pos.y + this._offPos.y,
+        body.pos.z + this._offPos.z
+      );
+      or.quat.set(body.quat.x, body.quat.y, body.quat.z, body.quat.w).premultiply(this._offQuat);
+      or.vel.set(body.vel.x, body.vel.y, body.vel.z);
+      or.boost = state.boost;
+      or.supersonic = !!state.supersonic;
+      or.surface = state.surface;
+      or.flags = flagsFor(state);
+      res.own = or;
+    } else {
+      res.own = null;
+    }
+
+    const remotes = this._remotes;
+    remotes.length = 0;
+    const pool = this._poolList;
+    for (let i = 0; i < pool.length; i++) pool[i].active = false;
+
+    if (this._slotCount > 0) {
+      const rt = nowServerTime - INTERP_DELAY_S;
+      const newestIdx = (this._slotHead - 1 + SNAP_CAP) % SNAP_CAP;
+      const newest = this._slots[newestIdx];
+
+      // Bracket rt: a = newest slot with time ≤ rt, b = the one after it.
+      let a = null, b = null;
+      let idx = newestIdx;
+      for (let k = 0; k < this._slotCount; k++) {
+        const s = this._slots[idx];
+        if (s.time <= rt) { a = s; break; }
+        b = s;
+        idx = (idx - 1 + SNAP_CAP) % SNAP_CAP;
+      }
+      if (!a) { a = b; b = null; } // rt precedes the whole buffer → hold the oldest
+
+      let s = 0, g = 0;
+      if (b) {
+        const span = b.time - a.time;
+        s = span > 1e-6 ? (rt - a.time) / span : 1;
+        if (s < 0) s = 0; else if (s > 1) s = 1;
+      } else {
+        g = rt - a.time; // buffer ran dry → extrapolate, capped
+        if (g < 0) g = 0; else if (g > MAX_EXTRAP_S) g = MAX_EXTRAP_S;
+      }
+
+      // Remotes: roster comes from the newest snap (who exists right now).
+      for (let i = 0; i < newest.boatCount; i++) {
+        const nb = newest.boats[i];
+        if (nb.id === this._ownId) continue;
+        const r = this._getRemote(nb.id);
+        const da = findBoat(a, nb.id);
+        const db = b ? findBoat(b, nb.id) : null;
+        if (da && db) {
+          lerp3(r.pos, da.pos, db.pos, s);
+          lerp3(r.vel, da.vel, db.vel, s);
+          _q1.set(da.quat.x, da.quat.y, da.quat.z, da.quat.w);
+          _q2.set(db.quat.x, db.quat.y, db.quat.z, db.quat.w);
+          r.quat.copy(_q1.slerp(_q2, s));
+          r.boost = db.boost;
+          r.flags = db.flags;
+        } else {
+          const src = da || db || nb; // late joiner may miss older slots
+          const ex = src === da && !b ? g : 0;
+          r.pos.set(
+            src.pos.x + src.vel.x * ex,
+            src.pos.y + src.vel.y * ex,
+            src.pos.z + src.vel.z * ex
+          );
+          r.vel.set(src.vel.x, src.vel.y, src.vel.z);
+          _q1.set(src.quat.x, src.quat.y, src.quat.z, src.quat.w);
+          if (ex > 0) {
+            const wx = src.angVel.x, wy = src.angVel.y, wz = src.angVel.z;
+            const wm = Math.sqrt(wx * wx + wy * wy + wz * wz);
+            if (wm > 1e-4) {
+              _v1.set(wx / wm, wy / wm, wz / wm);
+              _q2.setFromAxisAngle(_v1, wm * ex);
+              _q1.premultiply(_q2); // angVel is world-space
+            }
+          }
+          r.quat.copy(_q1);
+          r.boost = src.boost;
+          r.flags = src.flags;
+        }
+        r.active = true;
+        r.wakeState.surface = (r.flags & BOAT_FLAGS.ON_WATER) !== 0 ? 'water' : 'air';
+        remotes.push(r);
+      }
+
+      // Ball: hermite between bracketing snaps (pos + vel on the wire ⇒ real tangents).
+      const br = this._ballRender;
+      const ba = a.hasBall ? a.ball : null;
+      const bb = b && b.hasBall ? b.ball : null;
+      if (ba && bb) {
+        const span = b.time - a.time;
+        const s2 = s * s, s3 = s2 * s;
+        const h00 = 2 * s3 - 3 * s2 + 1;
+        const h10 = s3 - 2 * s2 + s;
+        const h01 = -2 * s3 + 3 * s2;
+        const h11 = s3 - s2;
+        br.pos.set(
+          h00 * ba.pos.x + h10 * span * ba.vel.x + h01 * bb.pos.x + h11 * span * bb.vel.x,
+          h00 * ba.pos.y + h10 * span * ba.vel.y + h01 * bb.pos.y + h11 * span * bb.vel.y,
+          h00 * ba.pos.z + h10 * span * ba.vel.z + h01 * bb.pos.z + h11 * span * bb.vel.z
+        );
+        lerp3(br.vel, ba.vel, bb.vel, s);
+        lerp3(br.spin, ba.spin, bb.spin, s);
+      } else if (ba || bb) {
+        const src = ba || bb;
+        const ex = src === ba && !b ? g : 0;
+        br.pos.set(src.pos.x + src.vel.x * ex, src.pos.y + src.vel.y * ex, src.pos.z + src.vel.z * ex);
+        br.vel.set(src.vel.x, src.vel.y, src.vel.z);
+        br.spin.set(src.spin.x, src.spin.y, src.spin.z);
+      }
+
+      res.padMask = newest.padMask;
+      hud.padMask = newest.padMask;
+      hud.phase = newest.phase;
+      hud.count = newest.count;
+      hud.clock = newest.clock;
+      hud.score[0] = newest.score0;
+      hud.score[1] = newest.score1;
+    }
+
+    hud.ping = this.net && typeof this.net.rttMs === 'number' ? this.net.rttMs : 0;
+    hud.boost = res.own ? res.own.boost : 0;
+    hud.flags = res.own ? res.own.flags : 0;
+    return res;
+  }
+
+  // --- internals ---------------------------------------------------------
+
+  _applyWaves(seed, intensity) {
+    if (seed === undefined || seed === null) seed = this._waveSeed;
+    if (intensity === undefined || intensity === null) intensity = this._waveIntensity;
+    if (seed === this._waveSeed && intensity === this._waveIntensity && this.waves) return;
+    this._waveSeed = seed;
+    this._waveIntensity = intensity;
+    this.waves = createWaveField(seed, intensity);
+    this._env.waves = this.waves;
+  }
+
+  _applyPlayers(players) {
+    for (let i = 0; i < players.length; i++) {
+      const p = players[i];
+      if (!p || p.id === undefined || p.id === null) continue;
+      let m = this._meta.get(p.id);
+      if (!m) {
+        m = { type: 'jetski', team: 0 };
+        this._meta.set(p.id, m);
+      }
+      if (p.boat) m.type = p.boat;
+      if (p.team !== undefined) m.team = p.team;
+      const r = this._remotePool.get(p.id);
+      if (r) {
+        r.type = m.type;
+        r.team = m.team;
+        r.wakeState.type = m.type;
+      }
+    }
+  }
+
+  _getRemote(id) {
+    let r = this._remotePool.get(id);
+    if (!r) {
+      r = {
+        id,
+        type: 'jetski',
+        team: 0,
+        pos: new Vector3(),
+        quat: new Quaternion(),
+        vel: new Vector3(),
+        boost: 0,
+        flags: 0,
+        active: false,
+        wakeState: null
+      };
+      // depositBoatWake reads body.{pos,vel,quat} + surface + type; the Vector3s /
+      // Quaternion above expose x,y,z(,w), so the render vectors double as the body.
+      r.wakeState = { type: r.type, surface: 'air', body: { pos: r.pos, vel: r.vel, quat: r.quat } };
+      const m = this._meta.get(id);
+      if (m) {
+        r.type = m.type;
+        r.team = m.team;
+        r.wakeState.type = m.type;
+      }
+      this._remotePool.set(id, r);
+      this._poolList.push(r);
+    }
+    return r;
+  }
+
+  _clearInputs() {
+    const entries = this._entries;
+    for (let i = 0; i < INPUT_CAP; i++) {
+      entries[i].seq = -1;
+      entries[i].hasState = false;
+    }
+    this._latest = null; // NOTE: _seq keeps counting — the server dedups by seq
+  }
+}

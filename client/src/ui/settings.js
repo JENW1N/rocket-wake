@@ -1,0 +1,418 @@
+// Rocket Wake — client settings store + Esc pause menu (DESIGN.md §9 settings.js).
+//
+// `settings` is a reactive store persisted to localStorage "rw.settings".
+// The store is import-safe in plain Node (all localStorage/document access is
+// guarded or deferred); DOM work happens only inside createPauseMenu()/applyTheme().
+
+import { TEAM_COLORS } from '../../../shared/constants.js';
+
+const STORAGE_KEY = 'rw.settings';
+
+export const QUALITY_LEVELS = Object.freeze(['low', 'med', 'high']);
+export const FOV_MIN = 60;
+export const FOV_MAX = 110;
+export const WAVE_DETAIL_MAX = 2;
+
+export const SETTINGS_DEFAULTS = Object.freeze({
+  quality: 'med',       // 'low' | 'med' | 'high' (main.js maps to renderer preset)
+  fov: 75,              // degrees, FOV_MIN..FOV_MAX
+  cameraShake: true,
+  waveDetail: 1,        // VISUAL wave detail scale 0..2 — never physics (that's the lobby host setting)
+  colorblind: false,    // blue/orange → cyan/magenta (TEAM_COLORS.colorblind)
+  name: '',
+  pingGraph: false
+});
+
+function clampNum(v, lo, hi, fallback) {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback;
+}
+
+function sanitize(key, value) {
+  switch (key) {
+    case 'quality':
+      return QUALITY_LEVELS.includes(value) ? value : SETTINGS_DEFAULTS.quality;
+    case 'fov':
+      return Math.round(clampNum(value, FOV_MIN, FOV_MAX, SETTINGS_DEFAULTS.fov));
+    case 'waveDetail':
+      return clampNum(value, 0, WAVE_DETAIL_MAX, SETTINGS_DEFAULTS.waveDetail);
+    case 'cameraShake':
+    case 'colorblind':
+    case 'pingGraph':
+      return !!value;
+    case 'name':
+      return String(value ?? '').slice(0, 24);
+    default:
+      return value;
+  }
+}
+
+function storageRead() {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null; // corrupt JSON / private-mode / Node — fall back to defaults
+  }
+}
+
+function storageWrite(values) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(values));
+  } catch {
+    /* quota / private mode: settings simply don't persist */
+  }
+}
+
+function createStore() {
+  const values = { ...SETTINGS_DEFAULTS };
+  const persisted = storageRead();
+  if (persisted && typeof persisted === 'object') {
+    for (const key of Object.keys(SETTINGS_DEFAULTS)) {
+      if (key in persisted) values[key] = sanitize(key, persisted[key]);
+    }
+  }
+  const subscribers = new Set();
+
+  return {
+    get(key) {
+      return values[key];
+    },
+    getAll() {
+      return { ...values };
+    },
+    /** Set one key; sanitized, persisted, subscribers notified (key, value, all). */
+    set(key, value) {
+      if (!(key in SETTINGS_DEFAULTS)) return;
+      const v = sanitize(key, value);
+      if (values[key] === v) return;
+      values[key] = v;
+      storageWrite(values);
+      for (const fn of subscribers) fn(key, v, values);
+    },
+    /** subscribe(fn) → unsubscribe. fn(key, value, allValues) on every change. */
+    subscribe(fn) {
+      subscribers.add(fn);
+      return () => subscribers.delete(fn);
+    },
+    reset() {
+      for (const key of Object.keys(SETTINGS_DEFAULTS)) this.set(key, SETTINGS_DEFAULTS[key]);
+    }
+  };
+}
+
+export const settings = createStore();
+
+function hexCss(n) {
+  return '#' + (n >>> 0).toString(16).padStart(6, '0');
+}
+
+/**
+ * Push the active team palette into CSS custom properties + a root class.
+ * Team color hex values live ONLY in shared/constants.js (TEAM_COLORS); the
+ * stylesheet consumes `--rw-team-blue` / `--rw-team-orange` and never hardcodes
+ * them, so colorblind mode is exactly this one var swap. Called by both the
+ * lobby and the pause menu at creation and on every `colorblind` change.
+ */
+export function applyTheme(doc) {
+  const d = doc ?? (typeof document === 'undefined' ? null : document);
+  if (!d) return;
+  const colorblind = settings.get('colorblind');
+  const palette = colorblind ? TEAM_COLORS.colorblind : TEAM_COLORS.default;
+  const rootEl = d.documentElement;
+  rootEl.style.setProperty('--rw-team-blue', hexCss(palette.blue));
+  rootEl.style.setProperty('--rw-team-orange', hexCss(palette.orange));
+  rootEl.classList.toggle('rw-colorblind', colorblind); // hook for material swaps elsewhere
+}
+
+// ---------------------------------------------------------------------------
+// Pause menu
+// ---------------------------------------------------------------------------
+
+const QUALITY_LABELS = { low: 'Low', med: 'Medium', high: 'High' };
+
+const ACTION_LABELS = {
+  throttle: 'Throttle / pitch down',
+  forward: 'Throttle / pitch down',
+  reverse: 'Reverse / pitch up',
+  back: 'Reverse / pitch up',
+  steerLeft: 'Steer left / yaw left',
+  left: 'Steer left / yaw left',
+  steerRight: 'Steer right / yaw right',
+  right: 'Steer right / yaw right',
+  jump: 'Jump / dodge',
+  boost: 'Boost',
+  slide: 'Powerslide',
+  slideAlt: 'Powerslide (alt)',
+  airRollLeft: 'Air roll left',
+  airRollRight: 'Air roll right',
+  ballcam: 'Ball cam',
+  scoreboard: 'Scoreboard',
+  menu: 'Menu'
+};
+
+const KEY_NAMES = {
+  Space: 'Space', Escape: 'Esc', Tab: 'Tab', Enter: 'Enter', Backspace: 'Bksp',
+  ShiftLeft: 'L Shift', ShiftRight: 'R Shift',
+  ControlLeft: 'L Ctrl', ControlRight: 'R Ctrl',
+  AltLeft: 'L Alt', AltRight: 'R Alt', CapsLock: 'Caps',
+  ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→',
+  Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+  Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/', Backslash: '\\'
+};
+
+function formatKey(code) {
+  if (code == null || code === '') return '—';
+  const c = String(code);
+  if (c.startsWith('Key') && c.length === 4) return c.slice(3);
+  if (c.startsWith('Digit') && c.length === 6) return c.slice(5);
+  return KEY_NAMES[c] ?? c;
+}
+
+function actionLabel(action) {
+  if (ACTION_LABELS[action]) return ACTION_LABELS[action];
+  // prettify unknown camelCase action ids from the InputManager
+  const words = String(action).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function readBindings(inputManager) {
+  if (!inputManager) return null;
+  if (typeof inputManager.getBindings === 'function') return inputManager.getBindings();
+  if (inputManager.bindings && typeof inputManager.bindings === 'object') return inputManager.bindings;
+  return null;
+}
+
+/**
+ * createPauseMenu({ root, inputManager, onResume, onLeave })
+ *   → { el, open(), close(), toggle(), get isOpen, destroy() }
+ *
+ * root: the #ui overlay element. inputManager: client/src/input.js InputManager
+ * (rebind rows call inputManager.listenForRebind(action, done) — done receives
+ * the new key code, or null on cancel; a returned Promise is honored too).
+ * Esc handling lives in main.js (InputManager `menuPressed`) — it calls toggle().
+ */
+export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) {
+  if (!root) throw new Error('createPauseMenu: root element required');
+  const doc = root.ownerDocument;
+
+  const el = (tag, cls, text) => {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+
+  const overlay = el('div', 'rw-pause rw-hidden');
+  const panel = el('div', 'rw-panel rw-pause-panel');
+  panel.tabIndex = -1;
+  overlay.appendChild(panel);
+
+  const head = el('header', 'rw-pause-head');
+  head.appendChild(el('h2', 'rw-title', 'Paused'));
+  head.appendChild(el('div', 'rw-crest'));
+  panel.appendChild(head);
+
+  const row = (labelText, control, hint) => {
+    const r = el('div', 'rw-row');
+    const lab = el('label', 'rw-row-label', labelText);
+    if (hint) lab.appendChild(el('span', 'rw-hint', hint));
+    r.appendChild(lab);
+    r.appendChild(control);
+    return r;
+  };
+
+  // --- settings controls -------------------------------------------------
+  const settingsSection = el('section', 'rw-section');
+  settingsSection.appendChild(el('h3', 'rw-section-title', 'Settings'));
+
+  const qualitySelect = el('select', 'rw-select');
+  for (const q of QUALITY_LEVELS) {
+    const opt = el('option', null, QUALITY_LABELS[q]);
+    opt.value = q;
+    qualitySelect.appendChild(opt);
+  }
+  qualitySelect.addEventListener('change', () => settings.set('quality', qualitySelect.value));
+  settingsSection.appendChild(row('Quality preset', qualitySelect));
+
+  const fovWrap = el('div', 'rw-sliderwrap');
+  const fovSlider = el('input', 'rw-range');
+  fovSlider.type = 'range';
+  fovSlider.min = String(FOV_MIN);
+  fovSlider.max = String(FOV_MAX);
+  fovSlider.step = '1';
+  const fovOut = el('output', 'rw-readout');
+  fovSlider.addEventListener('input', () => settings.set('fov', fovSlider.value));
+  fovWrap.append(fovSlider, fovOut);
+  settingsSection.appendChild(row('Field of view', fovWrap));
+
+  const makeToggle = (key) => {
+    const t = el('input', 'rw-toggle');
+    t.type = 'checkbox';
+    t.addEventListener('change', () => settings.set(key, t.checked));
+    return t;
+  };
+  const shakeToggle = makeToggle('cameraShake');
+  settingsSection.appendChild(row('Camera shake', shakeToggle));
+  const colorblindToggle = makeToggle('colorblind');
+  settingsSection.appendChild(row('Colorblind palette', colorblindToggle, 'cyan / magenta teams'));
+  const pingToggle = makeToggle('pingGraph');
+  settingsSection.appendChild(row('Ping graph', pingToggle));
+
+  const waveWrap = el('div', 'rw-sliderwrap');
+  const waveSlider = el('input', 'rw-range');
+  waveSlider.type = 'range';
+  waveSlider.min = '0';
+  waveSlider.max = String(WAVE_DETAIL_MAX);
+  waveSlider.step = '0.1';
+  const waveOut = el('output', 'rw-readout');
+  waveSlider.addEventListener('input', () => settings.set('waveDetail', waveSlider.value));
+  waveWrap.append(waveSlider, waveOut);
+  settingsSection.appendChild(row('Wave visual detail', waveWrap, 'visual only — never physics'));
+
+  panel.appendChild(settingsSection);
+
+  // --- key rebinding ------------------------------------------------------
+  const bindsSection = el('section', 'rw-section');
+  const bindsHead = el('div', 'rw-section-head');
+  bindsHead.appendChild(el('h3', 'rw-section-title', 'Controls'));
+  if (inputManager && typeof inputManager.resetBindings === 'function') {
+    const resetBtn = el('button', 'rw-btn rw-btn-ghost rw-btn-small', 'Reset');
+    resetBtn.type = 'button';
+    resetBtn.addEventListener('click', () => {
+      inputManager.resetBindings();
+      renderBindings();
+    });
+    bindsHead.appendChild(resetBtn);
+  }
+  bindsSection.appendChild(bindsHead);
+  const bindsList = el('div', 'rw-bindlist');
+  bindsSection.appendChild(bindsList);
+  panel.appendChild(bindsSection);
+
+  let listeningAction = null;
+
+  function renderBindings() {
+    bindsList.textContent = '';
+    listeningAction = null;
+    const bindings = readBindings(inputManager);
+    if (!bindings) {
+      bindsList.appendChild(el('p', 'rw-hint', 'Controls unavailable — input manager not connected.'));
+      return;
+    }
+    for (const action of Object.keys(bindings)) {
+      const r = el('div', 'rw-bindrow');
+      r.appendChild(el('span', 'rw-bindlabel', actionLabel(action)));
+      const keyBtn = el('button', 'rw-key', formatKey(bindings[action]));
+      keyBtn.type = 'button';
+      keyBtn.addEventListener('click', () => beginRebind(action, keyBtn));
+      r.appendChild(keyBtn);
+      bindsList.appendChild(r);
+    }
+  }
+
+  function beginRebind(action, keyBtn) {
+    if (listeningAction === action) {
+      // second click cancels, if the InputManager supports it
+      if (typeof inputManager.cancelRebind === 'function') inputManager.cancelRebind();
+      return;
+    }
+    if (listeningAction !== null || typeof inputManager?.listenForRebind !== 'function') return;
+    listeningAction = action;
+    keyBtn.classList.add('rw-listening');
+    keyBtn.textContent = 'press a key…';
+
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      listeningAction = null;
+      keyBtn.classList.remove('rw-listening');
+      const bindings = readBindings(inputManager);
+      keyBtn.textContent = formatKey(code ?? bindings?.[action]);
+    };
+    try {
+      const res = inputManager.listenForRebind(action, finish);
+      if (res && typeof res.then === 'function') res.then(finish, () => finish(null));
+    } catch {
+      finish(null);
+    }
+  }
+
+  // --- footer -------------------------------------------------------------
+  const footer = el('footer', 'rw-pause-footer');
+  const resumeBtn = el('button', 'rw-btn rw-btn-primary', 'Resume');
+  resumeBtn.type = 'button';
+  resumeBtn.addEventListener('click', () => {
+    close();
+    onResume?.();
+  });
+  const leaveBtn = el('button', 'rw-btn rw-btn-danger', 'Leave match');
+  leaveBtn.type = 'button';
+  leaveBtn.addEventListener('click', () => {
+    close();
+    onLeave?.();
+  });
+  footer.append(resumeBtn, leaveBtn);
+  panel.appendChild(footer);
+
+  // --- store <-> control sync ----------------------------------------------
+  function syncControls() {
+    if (doc.activeElement !== qualitySelect) qualitySelect.value = settings.get('quality');
+    const fov = settings.get('fov');
+    if (doc.activeElement !== fovSlider) fovSlider.value = String(fov);
+    fovOut.textContent = `${fov}°`;
+    shakeToggle.checked = settings.get('cameraShake');
+    colorblindToggle.checked = settings.get('colorblind');
+    pingToggle.checked = settings.get('pingGraph');
+    const wd = settings.get('waveDetail');
+    if (doc.activeElement !== waveSlider) waveSlider.value = String(wd);
+    waveOut.textContent = `${Number(wd).toFixed(1)}×`;
+  }
+
+  const unsubscribe = settings.subscribe((key) => {
+    syncControls();
+    if (key === 'colorblind') applyTheme(doc);
+  });
+
+  applyTheme(doc);
+  syncControls();
+  renderBindings();
+  root.appendChild(overlay);
+
+  let openState = false;
+
+  function open() {
+    if (openState) return;
+    openState = true;
+    syncControls();
+    renderBindings(); // bindings may have changed since last open
+    overlay.classList.remove('rw-hidden');
+    panel.focus({ preventScroll: true });
+  }
+
+  function close() {
+    if (!openState) return;
+    openState = false;
+    overlay.classList.add('rw-hidden');
+  }
+
+  return {
+    el: overlay,
+    open,
+    close,
+    toggle() {
+      if (openState) close();
+      else open();
+    },
+    get isOpen() {
+      return openState;
+    },
+    destroy() {
+      unsubscribe();
+      overlay.remove();
+    }
+  };
+}
