@@ -39,6 +39,7 @@
 
 import { settings, applyTheme } from './settings.js';
 import { BOATS, STYLE } from '../../../shared/constants.js';
+import { getBoatThumbnail, getPennantThumbnail } from '../rendering/boats.js';
 
 const NAME_MAX = 24;
 const CODE_LEN = 4;
@@ -288,16 +289,6 @@ export function createMenu({
   const emitGarage = (patch) => onGarage?.(patch);
   const emitStyle = () => emitGarage({ style: JSON.parse(JSON.stringify(g.style)) });
 
-  const boatRow = el('div', 'rw-garage-row');
-  const boatBtns = new Map();
-  for (const [type, st] of Object.entries(BOATS)) {
-    const b = el('button', 'rw-garage-pill', st.label);
-    b.type = 'button';
-    b.addEventListener('click', () => { g.boat = type; syncGarage(); emitGarage({ boat: type }); });
-    boatRow.appendChild(b);
-    boatBtns.set(type, b);
-  }
-  gBody.appendChild(boatRow);
 
   // RL paint block: team toggle, then team-locked PRIMARY grid + free ACCENT grid
   // + finish — each team keeps its own loadout (blue can never wear orange).
@@ -376,20 +367,123 @@ export function createMenu({
     return btns;
   };
 
-  const trailBtns = swatchRow('trail', STYLE.trails, 'r');
-  const penBtns = pillRow('pennant', STYLE.pennants, 'pen');
-  const engBtns = pillRow('engine', STYLE.engines, 'eng');
+  // ---- RL garage browser: tab bar + item-card grids (John) --------------------
+  // Everything currently in the game is COMMON rarity (baseline for future drops).
+  const tabsBar = el('div', 'rw-gtabs');
+  const tabPanes = new Map();
+  const tabBtns = new Map();
+  function addTab(id, label) {
+    const b = el('button', 'rw-gtab', label);
+    b.type = 'button';
+    const pane = el('div', 'rw-gpane rw-hidden');
+    b.addEventListener('click', () => selectTab(id));
+    tabsBar.appendChild(b);
+    gBody.appendChild(pane);
+    tabPanes.set(id, pane);
+    tabBtns.set(id, b);
+    return pane;
+  }
+  function selectTab(id) {
+    tabPanes.forEach((p2, k) => p2.classList.toggle('rw-hidden', k !== id));
+    tabBtns.forEach((b, k) => b.classList.toggle('rw-on', k === id));
+  }
+  gBody.insertBefore(tabsBar, gBody.firstChild);
+
+  function itemCard(pane, { name, img, color, selected, onPick }) {
+    const card = el('button', 'rw-gcard');
+    card.type = 'button';
+    const cell = el('div', 'rw-gcard-cell');
+    if (img) {
+      const im = el('img', 'rw-gcard-img');
+      im.src = img;
+      im.alt = name;
+      im.draggable = false;
+      cell.appendChild(im);
+    } else if (color != null) {
+      const chip = el('div', 'rw-gcard-chip');
+      chip.style.background = '#' + color.toString(16).padStart(6, '0');
+      cell.appendChild(chip);
+    } else {
+      cell.appendChild(el('div', 'rw-gcard-glyph', name.slice(0, 1)));
+    }
+    const tip = el('div', 'rw-gcard-tip');
+    tip.append(el('span', 'rw-gcard-tipname', name), el('span', 'rw-gcard-rarity', 'COMMON'));
+    card.append(cell, el('span', 'rw-gcard-name', name), tip);
+    card.classList.toggle('rw-on', !!selected);
+    card.addEventListener('click', onPick);
+    pane.appendChild(card);
+    return card;
+  }
+
+  // BODY tab (first, RL order) — rendered boat thumbnails on gray cells.
+  const bodyPane = addTab('body', 'BODY');
+  const bodyGrid = el('div', 'rw-gcards');
+  bodyPane.appendChild(bodyGrid);
+  const bodyCards = new Map();
+  for (const [type, st] of Object.entries(BOATS)) {
+    const card = itemCard(bodyGrid, {
+      name: st.label,
+      img: '',
+      selected: type === g.boat,
+      onPick: () => { g.boat = type; syncGarage(); emitGarage({ boat: type }); }
+    });
+    bodyCards.set(type, card);
+    getBoatThumbnail(type).then((url) => {
+      const im = card.querySelector('.rw-gcard-img') ?? card.querySelector('.rw-gcard-cell').appendChild(el('img', 'rw-gcard-img'));
+      im.src = url;
+      im.alt = st.label;
+    }).catch(() => {});
+  }
+
+  // PAINT tab — the RL color-picker screens live here (team toggle + grids).
+  const paintPane = addTab('paint', 'PAINT');
+  paintPane.append(teamRow, priRow, accRow, finRow);
+
+  // TRAIL tab — color items as cards.
+  const trailPane = addTab('trail', 'TRAIL');
+  const trailGrid = el('div', 'rw-gcards');
+  trailPane.appendChild(trailGrid);
+  const trailCards = STYLE.trails.map((hex, i) => itemCard(trailGrid, {
+    name: STYLE.trailNames[i] ?? 'Trail',
+    color: hex,
+    selected: g.style.r === i,
+    onPick: () => { g.style.r = i; syncGarage(); emitStyle(); }
+  }));
+
+  // FLAG tab — pennant designs rendered as card images.
+  const flagPane = addTab('flag', 'FLAG');
+  const flagGrid = el('div', 'rw-gcards');
+  flagPane.appendChild(flagGrid);
+  const flagCards = STYLE.pennants.map((nm, i) => itemCard(flagGrid, {
+    name: nm[0].toUpperCase() + nm.slice(1),
+    img: getPennantThumbnail(i),
+    selected: g.style.pen === i,
+    onPick: () => { g.style.pen = i; syncGarage(); emitStyle(); }
+  }));
+
+  // ENGINE tab — sound picks as cards.
+  const enginePane = addTab('engine', 'ENGINE');
+  const engineGrid = el('div', 'rw-gcards');
+  enginePane.appendChild(engineGrid);
+  const engineCards = STYLE.engines.map((nm, i) => itemCard(engineGrid, {
+    name: nm[0].toUpperCase() + nm.slice(1),
+    selected: g.style.eng === i,
+    onPick: () => { g.style.eng = i; syncGarage(); emitStyle(); }
+  }));
+
+  selectTab('body');
 
   function syncGarage() {
-    boatBtns.forEach((b, type) => b.classList.toggle('rw-on', type === g.boat));
+    bodyCards.forEach((c, type) => c.classList.toggle('rw-on', type === g.boat));
     teamBlueBtn.classList.toggle('rw-on', g.team === 'blue');
     teamOrangeBtn.classList.toggle('rw-on', g.team === 'orange');
     const part = g.style[g.team];
     priBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.pri));
     accBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.acc));
     finBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.fin));
-    const mark = (btns, idx2) => btns.forEach((b, i) => b.classList.toggle('rw-on', i === idx2));
-    mark(trailBtns, g.style.r); mark(penBtns, g.style.pen); mark(engBtns, g.style.eng);
+    trailCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.r));
+    flagCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.pen));
+    engineCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.eng));
   }
   rebuildPaintRows();
   gBody.classList.remove('rw-hidden');

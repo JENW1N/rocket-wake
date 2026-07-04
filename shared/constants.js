@@ -274,6 +274,18 @@ export const STYLE = Object.freeze({
   }),
   accents: Object.freeze([0xffffff, 0x22303a, 0xdfe6ea, 0xffe14d, 0x59d6a8, 0x35c4e8,
     0xff5d8a, 0x8a6cff, 0x00d4ff, 0xff8a3d, 0x123a8c, 0x4a1b0c]),
+  // Display names (garage item cards; RL-style). EVERYTHING ships as COMMON
+  // rarity for now (John: future items won't be, so tag the baseline).
+  teamPaintNames: Object.freeze({
+    blue: Object.freeze(['Team Blue', 'Lagoon', 'Cyan Surge', 'Regatta', 'Deep Navy', 'Seafoam',
+      'Tidepool', 'Skybreak', 'Violet Reef', 'Twilight', 'Abyss', 'Pearl Mist']),
+    orange: Object.freeze(['Team Orange', 'Sunrise', 'Apricot', 'Ember', 'Rust', 'Goldrush',
+      'Solar', 'Coral Flare', 'Crimson Tide', 'Clay', 'Mahogany', 'Sandbar'])
+  }),
+  accentNames: Object.freeze(['White', 'Ink', 'Silver', 'Gold', 'Seafoam', 'Lagoon',
+    'Pink Buoy', 'Violet', 'Cyan', 'Sunset', 'Navy', 'Driftwood']),
+  trailNames: Object.freeze(['Whitewash', 'Cyan Jet', 'Sunset Spray', 'Gold Rush', 'Sea Glow',
+    'Pink Wake', 'Violet Stream', 'Blue Streak']),
   finishes: Object.freeze(['gloss', 'matte', 'flake']),
   trails: Object.freeze([0xffffff, 0x00d4ff, 0xff8a3d, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x2277ff]),
   pennants: Object.freeze(['stripes', 'shark', 'wave', 'skull', 'bolt', 'anchor']),

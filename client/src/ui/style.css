@@ -2336,3 +2336,95 @@
   letter-spacing: 2px;
   color: #cfeefb;
 }
+
+/* --- RL garage browser: tabs + item cards --------------------------------- */
+
+.rw-gtabs { display: flex; gap: 6px; margin-bottom: 4px; }
+.rw-gtab {
+  background: rgba(255, 255, 255, .06);
+  border: 1.5px solid rgba(127, 231, 255, .25);
+  border-radius: 10px 10px 3px 3px;
+  color: #9fd8ee;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 1.5px;
+  padding: 7px 13px;
+  cursor: pointer;
+  transition: transform .12s cubic-bezier(.34, 1.56, .64, 1), border-color .12s, background .12s;
+}
+.rw-gtab:hover { transform: translateY(-2px); border-color: var(--rw-cyan, #00d4ff); }
+.rw-gtab.rw-on { background: rgba(0, 212, 255, .2); border-color: var(--rw-cyan, #00d4ff); color: #eafcff; }
+
+.rw-gpane { display: flex; flex-direction: column; gap: 8px; }
+.rw-gpane.rw-hidden { display: none; }
+
+.rw-gcards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(86px, 1fr));
+  gap: 8px;
+}
+
+.rw-gcard {
+  position: relative;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: transform .12s cubic-bezier(.34, 1.56, .64, 1);
+}
+.rw-gcard:hover { transform: scale(1.05); z-index: 3; }
+.rw-gcard:active { transform: scale(.95); }
+
+.rw-gcard-cell {
+  aspect-ratio: 8 / 5;
+  border-radius: 10px;
+  border: 2px solid rgba(148, 168, 180, .35);
+  background: linear-gradient(160deg, #55636e, #39454e 70%, #2c363e);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.rw-gcard.rw-on .rw-gcard-cell {
+  border-color: var(--rw-cyan, #00d4ff);
+  box-shadow: 0 0 12px rgba(0, 212, 255, .35), inset 0 0 0 1px rgba(0, 212, 255, .3);
+}
+.rw-gcard-img { width: 92%; height: 92%; object-fit: contain; filter: drop-shadow(0 3px 5px rgba(0, 0, 0, .4)); }
+.rw-gcard-chip { width: 58%; height: 58%; border-radius: 10px; box-shadow: inset 0 2px 6px rgba(255, 255, 255, .35), 0 3px 6px rgba(0, 0, 0, .35); }
+.rw-gcard-glyph { font-size: 26px; font-weight: 900; color: #cfeefb; }
+.rw-gcard-name {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .5px;
+  color: #cfeefb;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rw-gcard-tip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%) scale(.9);
+  opacity: 0;
+  pointer-events: none;
+  background: rgba(10, 22, 32, .95);
+  border: 1.5px solid rgba(148, 168, 180, .5);
+  border-radius: 10px;
+  padding: 7px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  align-items: center;
+  transition: opacity .12s, transform .12s;
+  z-index: 5;
+  white-space: nowrap;
+}
+.rw-gcard:hover .rw-gcard-tip { opacity: 1; transform: translateX(-50%) scale(1); }
+.rw-gcard-tipname { font-size: 12px; font-weight: 800; color: #fff; }
+.rw-gcard-rarity { font-size: 9px; font-weight: 900; letter-spacing: 2px; color: #b8c6cf; }

@@ -937,11 +937,9 @@ function grayMapFor(type) {
 
 const _pennantTexCache = new Map(); // `${design}:${color}` -> CanvasTexture
 
-function pennantTexture(designIdx, colorHex) {
+function drawPennantCanvas(designIdx, colorHex) {
+  if (typeof document === 'undefined') return null;
   const design = STYLE.pennants[designIdx] ?? STYLE.pennants[0];
-  const key = design + ':' + colorHex;
-  let tex = _pennantTexCache.get(key);
-  if (tex || typeof document === 'undefined') return tex ?? null;
   const cv = document.createElement('canvas');
   cv.width = 96; cv.height = 64;
   const cx = cv.getContext('2d');
@@ -950,6 +948,11 @@ function pennantTexture(designIdx, colorHex) {
   cx.fillStyle = 'rgba(255,255,255,0.92)';
   cx.strokeStyle = 'rgba(255,255,255,0.92)';
   cx.lineWidth = 6;
+  drawPennantDesign(cx, design, col);
+  return cv;
+}
+
+function drawPennantDesign(cx, design, col) {
   switch (design) {
     case 'stripes':
       for (let i = 0; i < 3; i++) cx.fillRect(0, 6 + i * 20, 96, 8);
@@ -978,6 +981,21 @@ function pennantTexture(designIdx, colorHex) {
       cx.beginPath(); cx.arc(48, 46, 14, Math.PI * 0.15, Math.PI * 0.85); cx.stroke();
       break;
   }
+}
+
+// Garage item cards (RL browser): the flag design as a small transparent-bg dataURL.
+export function getPennantThumbnail(designIdx, colorHex = 0x35c4e8) {
+  const cv = drawPennantCanvas(designIdx, colorHex);
+  return cv ? cv.toDataURL('image/png') : '';
+}
+
+function pennantTexture(designIdx, colorHex) {
+  const design = STYLE.pennants[designIdx] ?? STYLE.pennants[0];
+  const key = design + ':' + colorHex;
+  let tex = _pennantTexCache.get(key);
+  if (tex || typeof document === 'undefined') return tex ?? null;
+  const cv = drawPennantCanvas(designIdx, colorHex);
+  if (!cv) return null;
   tex = new CanvasTexture(cv);
   tex.colorSpace = SRGBColorSpace;
   _pennantTexCache.set(key, tex);
