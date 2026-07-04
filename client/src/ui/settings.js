@@ -4,7 +4,7 @@
 // The store is import-safe in plain Node (all localStorage/document access is
 // guarded or deferred); DOM work happens only inside createPauseMenu()/applyTheme().
 
-import { TEAM_COLORS } from '../../../shared/constants.js';
+import { TEAM_COLORS, AUDIO } from '../../../shared/constants.js';
 
 const STORAGE_KEY = 'rw.settings';
 
@@ -20,7 +20,13 @@ export const SETTINGS_DEFAULTS = Object.freeze({
   waveDetail: 1,        // VISUAL wave detail scale 0..2 — never physics (that's the lobby host setting)
   colorblind: false,    // blue/orange → cyan/magenta (TEAM_COLORS.colorblind)
   name: '',
-  pingGraph: false
+  pingGraph: false,
+  // V2 — audio.js reads these (AUDIO constants are the factory defaults)
+  'audio.master': AUDIO.master,
+  'audio.sfx': AUDIO.sfx,
+  'audio.crowd': AUDIO.crowd,
+  // V2 — replay.js consults this before taking over the camera on goals
+  'replay.enabled': true
 });
 
 function clampNum(v, lo, hi, fallback) {
@@ -39,7 +45,12 @@ function sanitize(key, value) {
     case 'cameraShake':
     case 'colorblind':
     case 'pingGraph':
+    case 'replay.enabled':
       return !!value;
+    case 'audio.master':
+    case 'audio.sfx':
+    case 'audio.crowd':
+      return clampNum(value, 0, 1, SETTINGS_DEFAULTS[key]);
     case 'name':
       return String(value ?? '').slice(0, 24);
     default:
@@ -260,6 +271,8 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   settingsSection.appendChild(row('Colorblind palette', colorblindToggle, 'cyan / magenta teams'));
   const pingToggle = makeToggle('pingGraph');
   settingsSection.appendChild(row('Ping graph', pingToggle));
+  const replayToggle = makeToggle('replay.enabled');
+  settingsSection.appendChild(row('Goal replays', replayToggle, 'cinematic replay after every goal'));
 
   const waveWrap = el('div', 'rw-sliderwrap');
   const waveSlider = el('input', 'rw-range');
@@ -273,6 +286,28 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   settingsSection.appendChild(row('Wave visual detail', waveWrap, 'visual only — never physics'));
 
   panel.appendChild(settingsSection);
+
+  // --- audio ---------------------------------------------------------------
+  const audioSection = el('section', 'rw-section');
+  audioSection.appendChild(el('h3', 'rw-section-title', 'Audio'));
+  const audioSliders = {}; // key -> { slider, out }
+  const makeVolume = (key, labelText, hint) => {
+    const wrap = el('div', 'rw-sliderwrap');
+    const slider = el('input', 'rw-range');
+    slider.type = 'range';
+    slider.min = '0';
+    slider.max = '1';
+    slider.step = '0.05';
+    const out = el('output', 'rw-readout');
+    slider.addEventListener('input', () => settings.set(key, slider.value));
+    wrap.append(slider, out);
+    audioSection.appendChild(row(labelText, wrap, hint));
+    audioSliders[key] = { slider, out };
+  };
+  makeVolume('audio.master', 'Master volume');
+  makeVolume('audio.sfx', 'Effects', 'engine · splashes · ball · boost');
+  makeVolume('audio.crowd', 'Crowd');
+  panel.appendChild(audioSection);
 
   // --- key rebinding ------------------------------------------------------
   const bindsSection = el('section', 'rw-section');
@@ -380,9 +415,16 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     shakeToggle.checked = settings.get('cameraShake');
     colorblindToggle.checked = settings.get('colorblind');
     pingToggle.checked = settings.get('pingGraph');
+    replayToggle.checked = settings.get('replay.enabled');
     const wd = settings.get('waveDetail');
     if (doc.activeElement !== waveSlider) waveSlider.value = String(wd);
     waveOut.textContent = `${Number(wd).toFixed(1)}×`;
+    for (const key of Object.keys(audioSliders)) {
+      const { slider, out } = audioSliders[key];
+      const v = Number(settings.get(key));
+      if (doc.activeElement !== slider) slider.value = String(v);
+      out.textContent = `${Math.round(v * 100)}%`;
+    }
   }
 
   const unsubscribe = settings.subscribe((key) => {

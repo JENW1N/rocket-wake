@@ -38,6 +38,9 @@ import { createSky } from './rendering/sky.js';
 import { createBoatMesh } from './rendering/boats.js';
 import { createBallMesh } from './rendering/ball.js';
 import { createArena } from './rendering/arena.js';
+import { createAmbient } from './rendering/ambient.js';
+import { createReplay } from './replay.js';
+import { createAudio } from './audio.js';
 
 // ---------------------------------------------------------------------------
 // Quality presets (DESIGN §9). Keys match settings.js QUALITY_LEVELS; water.js
@@ -73,6 +76,45 @@ const CAM_ORBIT_RADIUS = ARENA.halfLength * 1.25;
 const CAM_ORBIT_HEIGHT = ARENA.ceiling * 1.15;
 const CAM_ORBIT_RATE = 0.05; // rad/s — slow lobby drift around the arena
 const SHAKE_DECAY = 3.5; // 1/s exponential
+
+// V2 §9 FOV kicks: supersonic +6° (150 ms in / 400 ms out), boosting +3°.
+// Replay and lobby are excluded; base FOV comes from settings.
+const FOV_KICK_SUPER = 6;
+const FOV_KICK_BOOST = 3;
+const FOV_KICK_IN_RATE = FOV_KICK_SUPER / 0.15; // deg/s
+const FOV_KICK_OUT_RATE = FOV_KICK_SUPER / 0.4;
+
+// V2 §2 waterline lock: rendered hull y nudged toward the VISIBLE surface
+// (ambient waves + wake) by up to this much while flags say onWater. Render
+// only — sim state is never touched.
+const WATERLINE_LOCK_MAX = 0.25;
+// Rest height of each hull's center above the surface at design draft (the
+// buoy points sit `draft` below the surface when floating level).
+const WATERLINE_REST = (() => {
+  const o = {};
+  for (const k of Object.keys(BOATS)) o[k] = -BOATS[k].buoyPoints[0][1] - BOATS[k].draft;
+  return o;
+})();
+
+// V2 §5 wall splash probes: 8 fixed points just inside the glass. End-wall
+// probes clear the goal mouth (|x| = 16 > goal.width/2 = 9).
+const WALL_PROBES = [
+  [-(ARENA.halfWidth - 0.6), -30], [ARENA.halfWidth - 0.6, -30],
+  [-(ARENA.halfWidth - 0.6), 30], [ARENA.halfWidth - 0.6, 30],
+  [-16, -(ARENA.halfLength - 0.6)], [16, -(ARENA.halfLength - 0.6)],
+  [-16, ARENA.halfLength - 0.6], [16, ARENA.halfLength - 0.6]
+];
+const WALL_SPLASH_THRESH = 0.55; // total crest height (m) that reads as a wall slap
+const WALL_SPLASH_COOLDOWN = 1.3; // s per probe
+
+// V2 §5 crowd mood envelope (arena.update's `mood` argument).
+const EXCITE_TAU = 2.0; // goal eruption decays over ~6 s
+const EXCITE_TEAM_HOLD = 6; // scoring team's banks stay hot this long (s)
+const EXCITE_TOUCH_POP = 0.35; // small pop on ball touches
+const TOUCH_DV = 6; // ball Δv in one frame that reads as a touch (m/s)
+const WAVE_GAP_MIN = 22; // stadium-wave scheduling during quiet play (s)
+const WAVE_GAP_MAX = 45;
+const WAVE_DURATION = 9;
 
 // ---------------------------------------------------------------------------
 // Helpers (module scope, no DOM).
@@ -135,6 +177,7 @@ const _look = new Vector3();
 const _lookVel = new Vector3();
 const _shake = new Vector3();
 const _size2 = new Vector2();
+const EMPTY_REMOTES = []; // name-tag suppression during replays
 
 // ---------------------------------------------------------------------------
 // boot()
@@ -202,14 +245,23 @@ function boot() {
   }
   buildWater();
 
-  const arena = createArena();
+  let arena = createArena(cfg.quality);
   scene.add(arena.group);
+
+  function applyArenaPalette() {
+    const palette = cfg.colorblind ? TEAM_COLORS.colorblind : TEAM_COLORS.default;
+    arena.setTeamColors(palette.blue, palette.orange);
+  }
+  applyArenaPalette();
 
   const ballMesh = createBallMesh();
   scene.add(ballMesh);
 
   let effects = createEffects(scene, cfg.quality);
   effects.setPixelScale(window.innerHeight, cfg.fov);
+  effects.setSunDir(sky.sunDir); // spray rim tint tracks the actual sun (E1 API)
+
+  let ambient = createAmbient(scene, cfg.quality); // gulls / mist / motes (§10)
 
   // --- input -----------------------------------------------------------------
   const input = new InputManager();
@@ -238,6 +290,10 @@ function boot() {
   let lobbyPhase = ''; // room-level phase from lobby msgs; 'lobby' = pre-start
   let mode = 'connecting'; // 'connecting' | 'lobby' | 'game'
   let matchOver = false;
+  // V2 §9 SPA leave: true = user chose LEAVE — show the lobby overlay and force
+  // 'lobby' mode while the websocket (and the room's match) keeps running.
+  let leftMatch = false;
+  let prevHudPhase = '';
   let ownKey = '';
   let ownType = 'jetski';
   let ownTeam = TEAMS.blue;
@@ -289,6 +345,41 @@ function boot() {
   const hud = new HUD(uiRoot);
   const scoreboard = new Scoreboard(uiRoot);
 
+  // --- goal replay (V2 §7) — hud provides showReplay/hideReplay ------------------
+  const replay = createReplay({ hud });
+  // Reused wrapper so effects can track boats/splashes during replay playback
+  // (renderStates shape: effects only reads own/remotes).
+  const replayRemotes = [];
+  const replayStates = { own: null, remotes: replayRemotes, ball: null, padMask: 0, hud: null };
+
+  // --- procedural audio (V2 §8) ----------------------------------------------------
+  const audio = createAudio(settings);
+  // WebAudio unlock: first user gesture of any kind, then the listeners retire.
+  function unlockAudio() {
+    audio.resume();
+    window.removeEventListener('pointerdown', unlockAudio);
+    window.removeEventListener('keydown', unlockAudio);
+  }
+  window.addEventListener('pointerdown', unlockAudio);
+  window.addEventListener('keydown', unlockAudio);
+  // Menu tick: lobby / pause-menu / end-screen clicks all bubble to the UI root.
+  uiRoot.addEventListener('click', (e) => {
+    const el = e.target;
+    if (el && el.closest && el.closest('button, input, select, [data-type], [data-team]')) {
+      audio.uiTick('click');
+    }
+  });
+
+  // --- crowd mood state (V2 §5; consumed by arena.update) --------------------------
+  const mood = { excite: 0, team: null, wave: 0, score: null, clock: 0 };
+  let moodExcite = 0;
+  let moodTeam = null;
+  let moodTeamTimer = 0;
+  let waveGapTimer = WAVE_GAP_MIN + Math.random() * (WAVE_GAP_MAX - WAVE_GAP_MIN);
+  let waveRunTimer = 0;
+  const _prevBallVel = new Vector3();
+  let ballVelInit = false;
+
   const lobby = createLobby({
     root: uiRoot,
     onConfig: (c) => net.sendConfig(c),
@@ -314,9 +405,9 @@ function boot() {
     inputManager: input,
     onResume: () => {},
     onLeave: () => {
-      // Leave = clean disconnect + fresh boot; the reconnect token dies with the page.
-      net.close();
-      window.location.reload();
+      // V2 §9: clean SPA transition back to the lobby overlay — the websocket
+      // (and reconnect token) stay alive; NO location.reload().
+      leaveToLobby();
     }
   });
 
@@ -349,6 +440,7 @@ function boot() {
   const boatRigs = new Map(); // id → { group, key, stamp }
   const boatGroups = new Map(); // id → THREE.Group (the shape effects.js consumes)
   let frameStamp = 0;
+  let frameT = 0; // render-frame world time — upsertRig samples the surface with it
   const staleRigIds = [];
 
   function destroyRig(id) {
@@ -380,6 +472,17 @@ function boot() {
     rig.stamp = frameStamp;
     rig.group.position.copy(r.pos);
     rig.group.quaternion.copy(r.quat);
+    // V2 §2 waterline lock: while the sim says onWater, pin the RENDERED hull to
+    // the visible surface (ambient waves + local wake) by up to ±0.25 m. Kills
+    // residual hull/wave clipping from interp delay and smoothing offsets;
+    // corrections beyond the cap (real jumps/launches) still read fully.
+    if ((r.flags | 0) & BOAT_FLAGS.ON_WATER) {
+      const surf = waves.height(r.pos.x, r.pos.z, frameT) + predictor.wake.sample(r.pos.x, r.pos.z);
+      let dy = surf + WATERLINE_REST[type] - r.pos.y;
+      if (dy > WATERLINE_LOCK_MAX) dy = WATERLINE_LOCK_MAX;
+      else if (dy < -WATERLINE_LOCK_MAX) dy = -WATERLINE_LOCK_MAX;
+      rig.group.position.y += dy;
+    }
   }
 
   function sweepRigCb(rig, id) {
@@ -448,7 +551,21 @@ function boot() {
       if (effects.systems.glow) effects.systems.glow.dispose();
     }
     effects = createEffects(scene, cfg.quality);
-    effects.setPixelScale(window.innerHeight, cfg.fov);
+    effects.setPixelScale(window.innerHeight, camera.fov); // camera.fov includes any live kick
+    effects.setSunDir(sky.sunDir);
+  }
+
+  function rebuildAmbient() {
+    ambient.dispose(); // removes its own group from the scene
+    ambient = createAmbient(scene, cfg.quality);
+  }
+
+  function rebuildArena() {
+    scene.remove(arena.group);
+    disposeObject3D(arena.group);
+    arena = createArena(cfg.quality); // crowd count follows the preset (L2)
+    scene.add(arena.group);
+    applyArenaPalette();
   }
 
   function applyQuality(rebuildWorld) {
@@ -473,6 +590,8 @@ function boot() {
     if (rebuildWorld) {
       buildWater();
       rebuildEffects();
+      rebuildAmbient();
+      rebuildArena();
     }
     buildComposer();
     onResize();
@@ -482,6 +601,7 @@ function boot() {
   settings.subscribe((key) => {
     readSettings();
     if (key === 'quality') applyQuality(true);
+    if (key === 'colorblind') applyArenaPalette(); // goal trim/flags/crowd banks (L2)
     // colorblind → boat rigs rebuild lazily via their palette key; fov/shake apply per frame
   });
 
@@ -512,12 +632,19 @@ function boot() {
     if (lobbyPhase === 'lobby' || (matchOver && lobbyPhase !== 'over')) {
       matchOver = false;
       goalsById.clear();
+      hud.hideMatchEnd();
     }
+    if (lobbyPhase === 'lobby') leftMatch = false; // genuine lobby: SPA leave reconciled
+    if (matchOver) hud.setMatchEndHost(isSelfHost()); // host may have migrated mid-over
     maybeSetOwnBoat();
     lobby.update(msg);
+    // X3 rebroadcasts lobby (ping refresh) with non-'lobby' phases, which makes
+    // update() auto-hide the overlay — re-show it while the user has left.
+    if (leftMatch) lobby.show();
   });
 
-  net.on('snap', () => {
+  net.on('snap', (snap) => {
+    replay.onSnapshot(snap); // ring-buffers the decoded window for goal replays
     lastSnapAt = performance.now() / 1000;
     if (!lobbyPhase) lobbyPhase = 'started'; // reconnected mid-match: snaps are the only phase source
   });
@@ -528,18 +655,49 @@ function boot() {
     return byId && byId.name ? byId.name : String(scorer);
   }
 
+  // Host flag follows lobby broadcasts (host migration); welcome is the fallback.
+  function isSelfHost() {
+    const me = net.id !== null && net.id !== undefined ? roster.get(net.id) : null;
+    return me && me.host !== undefined ? !!me.host : !!net.isHost;
+  }
+
+  // V2 §9 LEAVE: tear down the game VIEW only. The websocket stays connected,
+  // the room keeps running; the lobby overlay comes back over the live arena.
+  function leaveToLobby() {
+    leftMatch = true;
+    matchOver = false;
+    goalsById.clear();
+    hud.hideMatchEnd();
+    pauseMenu.close();
+    scoreboard.hide();
+    lobby.show();
+    syncUiMode();
+  }
+
   net.on('event', (evt) => {
     const mag = effects.onEvent(evt) || 0;
     if (cfg.shake && mag > shakeMag) shakeMag = mag;
+    audio.onEvent(evt); // horn/eruption/kickoff whoosh etc. (§8)
     if (evt.kind === 'goal') {
-      hud.showGoal(evt.team, scorerName(evt.scorer));
+      const name = scorerName(evt.scorer);
+      evt.scorerName = name || ''; // replay.js reads this for the scorer line
+      hud.showGoal(evt.team, name);
       if (evt.scorer !== undefined && evt.scorer !== null) {
         goalsById.set(evt.scorer, (goalsById.get(evt.scorer) || 0) + 1);
       }
+      // Crowd erupts: scoring team's banks jump for ~6 s (V2 §5).
+      moodExcite = 1;
+      moodTeam = typeof evt.team === 'string' || typeof evt.team === 'number' ? evt.team : null;
+      moodTeamTimer = EXCITE_TEAM_HOLD;
     } else if (evt.kind === 'matchEnd') {
       matchOver = true;
-      hud.showMatchEnd(evt.winner, evt.score);
+      hud.showMatchEnd(evt.winner, evt.score, {
+        isHost: isSelfHost(),
+        onRematch: () => net.sendStart(), // over-window start = instant rematch (X3)
+        onLeave: leaveToLobby
+      });
     }
+    replay.onEvent(evt); // after scorerName attach; also exits on kickoff/matchEnd
   });
 
   net.on('close', (info) => {
@@ -594,7 +752,7 @@ function boot() {
     return t;
   }
 
-  function updateHud(res, now) {
+  function updateHud(res, now, replayOwns) {
     const h = res.hud;
     const own = res.own;
     const flags = own ? own.flags : 0;
@@ -610,10 +768,11 @@ function boot() {
     hud.update(hudFrame);
 
     // Name tags: remote boats projected to CSS pixels. Camera matrices are current —
-    // updateCamera ran just before this.
+    // updateCamera ran just before this. During a replay the rigs ride the replay
+    // timeline, not res.remotes, so tags would float over nothing — hide them.
     const w = renderer.domElement.clientWidth || window.innerWidth;
     const hgt = renderer.domElement.clientHeight || window.innerHeight;
-    const remotes = res.remotes;
+    const remotes = replayOwns ? EMPTY_REMOTES : res.remotes;
     let n = 0;
     for (let i = 0; i < remotes.length; i++) {
       const r = remotes[i];
@@ -658,9 +817,12 @@ function boot() {
     row.name = e.name || 'Player';
     row.team = teamIndex(e.team);
     row.goals = goalsById.get(id) || 0;
-    // Only our own ping is measured client-side; null renders as '—' instead of a
-    // fake green 0 for every remote/bot.
-    row.ping = id === net.id ? Math.round(net.rttMs) : null;
+    // Own ping is measured client-side (fresher); remotes use the server-measured
+    // RTT from the lobby payload (X3). null (bots/unmeasured) renders as '—'
+    // instead of a fake green 0.
+    row.ping = id === net.id
+      ? Math.round(net.rttMs)
+      : Number.isFinite(e.ping) ? Math.round(e.ping) : null;
     row.self = id === net.id;
     row.bot = !!e.bot;
     return row;
@@ -682,7 +844,8 @@ function boot() {
 
   // --- UI mode -----------------------------------------------------------------------------
   function syncUiMode() {
-    const m = !welcomed ? 'connecting' : lobbyPhase === 'lobby' || lobbyPhase === '' ? 'lobby' : 'game';
+    const m = !welcomed ? 'connecting'
+      : leftMatch || lobbyPhase === 'lobby' || lobbyPhase === '' ? 'lobby' : 'game';
     if (m === mode) return;
     mode = m;
     hud.setVisible(m === 'game');
@@ -705,15 +868,34 @@ function boot() {
   // --- camera --------------------------------------------------------------------------------
   let orbitAngle = Math.PI;
   let camInit = false;
+  let fovKick = 0;
 
-  function updateCamera(dt, res) {
-    if (camera.fov !== cfg.fov) {
-      camera.fov = cfg.fov;
+  // V2 §9 FOV kicks: supersonic widens the lens +6° (150 ms in / 400 ms out),
+  // boosting +3°; replay and lobby excluded; base FOV lives in settings.
+  function updateFov(dt, res, replayOwns) {
+    let target = 0;
+    if (!replayOwns && mode === 'game' && res.own) {
+      const flags = res.own.flags | 0;
+      if (flags & BOAT_FLAGS.SUPERSONIC) target = FOV_KICK_SUPER;
+      else if (flags & BOAT_FLAGS.BOOSTING) target = FOV_KICK_BOOST;
+    }
+    if (fovKick < target) {
+      fovKick += FOV_KICK_IN_RATE * dt;
+      if (fovKick > target) fovKick = target;
+    } else if (fovKick > target) {
+      fovKick -= FOV_KICK_OUT_RATE * dt;
+      if (fovKick < target) fovKick = target;
+    }
+    const want = cfg.fov + fovKick;
+    if (camera.fov !== want) {
+      camera.fov = want;
       camera.updateProjectionMatrix();
       // Particle sprite sizes are projected with the same perspective factor.
-      effects.setPixelScale(window.innerHeight, cfg.fov);
+      effects.setPixelScale(renderer.domElement.clientHeight || window.innerHeight, want);
     }
+  }
 
+  function updateCamera(dt, res) {
     const own = res.own;
     let posSmooth;
     if (!own || mode !== 'game') {
@@ -801,8 +983,9 @@ function boot() {
 
   // --- resize ------------------------------------------------------------------------------
   function onResize() {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    // The canvas container is the source of truth (V2 §9); window is the fallback.
+    const w = appEl.clientWidth || window.innerWidth;
+    const h = appEl.clientHeight || window.innerHeight;
     renderer.setSize(w, h);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
@@ -810,9 +993,14 @@ function boot() {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);
     }
-    effects.setPixelScale(h, cfg.fov);
+    effects.setPixelScale(h, camera.fov);
   }
   window.addEventListener('resize', onResize);
+  // ResizeObserver catches container-only resizes (dev tools, split views) that
+  // never fire window.resize; the window listener stays as a belt-and-braces path.
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(onResize).observe(appEl);
+  }
 
   // --- render loop -----------------------------------------------------------------------------
   let acc = 0;
@@ -825,6 +1013,70 @@ function boot() {
     return st > 0 ? st : now;
   }
 
+  // --- crowd mood (V2 §5) — envelope for arena.update's `mood` argument ----------
+  function updateMood(dt, res) {
+    moodExcite *= Math.exp(-dt / EXCITE_TAU);
+    if (moodExcite < 1e-3) moodExcite = 0;
+    if (moodTeamTimer > 0) {
+      moodTeamTimer -= dt;
+      if (moodTeamTimer <= 0) moodTeam = null;
+    }
+
+    // Small pop on ball touches: a one-frame Δv spike is the cheapest reliable
+    // touch signal the client has (there is no touch event on the wire). Gated
+    // to 'play' so kickoff resets / goal freezes never read as touches.
+    const bv = res.ball.vel;
+    if (ballVelInit && res.hud.phase === 'play') {
+      const dvx = bv.x - _prevBallVel.x;
+      const dvy = bv.y - _prevBallVel.y;
+      const dvz = bv.z - _prevBallVel.z;
+      if (dvx * dvx + dvy * dvy + dvz * dvz > TOUCH_DV * TOUCH_DV && moodExcite < EXCITE_TOUCH_POP) {
+        moodExcite = EXCITE_TOUCH_POP;
+      }
+    }
+    _prevBallVel.copy(bv);
+    ballVelInit = true;
+
+    // Occasional traveling stadium wave while play is quiet.
+    if (waveRunTimer > 0) {
+      waveRunTimer -= dt;
+    } else if (mode === 'game' && res.hud.phase === 'play' && moodExcite < 0.15) {
+      waveGapTimer -= dt;
+      if (waveGapTimer <= 0) {
+        waveRunTimer = WAVE_DURATION;
+        waveGapTimer = WAVE_GAP_MIN + Math.random() * (WAVE_GAP_MAX - WAVE_GAP_MIN);
+      }
+    }
+
+    mood.excite = moodExcite;
+    mood.team = moodTeam;
+    mood.wave = waveRunTimer > 0 && moodExcite < 0.3 ? 1 : 0;
+    mood.score = res.hud.score;
+    mood.clock = res.hud.clock;
+  }
+
+  // --- wall splash probes (V2 §5) --------------------------------------------------
+  // 8 fixed points along the glass; when the total surface (ambient + wake)
+  // crests past the threshold, a foam burst slaps the wall. Per-probe cooldown.
+  const probeCooldown = new Float32Array(WALL_PROBES.length);
+
+  function updateWallSplashes(dt, t) {
+    for (let i = 0; i < WALL_PROBES.length; i++) {
+      if (probeCooldown[i] > 0) {
+        probeCooldown[i] -= dt;
+        continue;
+      }
+      const px = WALL_PROBES[i][0];
+      const pz = WALL_PROBES[i][1];
+      const h = waves.height(px, pz, t) + predictor.wake.sample(px, pz);
+      if (h > WALL_SPLASH_THRESH) {
+        _v1.set(px, h, pz);
+        effects.splashAt(_v1, Math.min(0.3 + (h - WALL_SPLASH_THRESH) * 2.2, 2));
+        probeCooldown[i] = WALL_SPLASH_COOLDOWN + Math.random() * 0.4;
+      }
+    }
+  }
+
   function renderFrame(dt, now) {
     const res = predictor.renderStates(welcomed ? net.serverTime() : 0);
 
@@ -835,26 +1087,59 @@ function boot() {
     }
 
     const t = worldTime(now);
+    frameT = t;
 
-    // Boats: create/update/destroy by id from own + interpolated remotes.
+    // Rematch kicked off while we sat out after LEAVE (over → countdown): rejoin
+    // the game view. Mid-match goal countdowns never match — those need prior 'over'.
+    if (leftMatch && prevHudPhase === 'over' && res.hud.phase === 'countdown') leftMatch = false;
+    prevHudPhase = res.hud.phase;
+
+    // Goal replay (V2 §7): while active it owns the camera AND the rendered world.
+    const replayOwns = replay.update(dt, camera);
+
+    // Boats: create/update/destroy by id — live prediction or the replay timeline.
     frameStamp++;
-    if (res.own && net.id !== null && net.id !== undefined) {
-      upsertRig(net.id, ownType, ownTeam, res.own);
+    if (replayOwns) {
+      const rf = replay.frame;
+      replayRemotes.length = 0;
+      for (let i = 0; i < rf.boatCount; i++) {
+        const b = rf.boats[i];
+        const entry = roster.get(b.id);
+        upsertRig(
+          b.id,
+          entry ? entry.boat : b.id === net.id ? ownType : 'jetski',
+          entry ? entry.team : 0,
+          b
+        );
+        replayRemotes.push(b); // effects track replayed hulls (spray/trails/splashes)
+      }
+      sweepRigs();
+      if (rf.hasBall) ballMesh.update(rf.ball, dt);
+      replayStates.ball = rf.ball;
+      replayStates.hud = res.hud;
+      shakeMag = 0; // replay cam is shake-free; nothing carries into the return cut
+    } else {
+      if (res.own && net.id !== null && net.id !== undefined) {
+        upsertRig(net.id, ownType, ownTeam, res.own);
+      }
+      const remotes = res.remotes;
+      for (let i = 0; i < remotes.length; i++) {
+        const r = remotes[i];
+        upsertRig(r.id, r.type, r.team, r);
+      }
+      sweepRigs();
+      ballMesh.update(res.ball, dt);
     }
-    const remotes = res.remotes;
-    for (let i = 0; i < remotes.length; i++) {
-      const r = remotes[i];
-      upsertRig(r.id, r.type, r.team, r);
-    }
-    sweepRigs();
 
-    ballMesh.update(res.ball, dt);
-    arena.update(t, res.padMask);
+    updateMood(dt, res);
+    arena.update(t, res.padMask, mood, waves, predictor.wake);
     water.update(t, predictor.wake, sky.sunDir);
     sky.update(t);
-    effects.update(dt, res, boatGroups);
+    effects.update(dt, replayOwns ? replayStates : res, boatGroups);
+    updateWallSplashes(dt, t);
 
-    // UI-only input bits (latched in the fixed loop, consumed here).
+    // UI-only input bits (latched in the fixed loop, consumed here). Ballcam
+    // still toggles during a replay (applies on return); menu always works.
     if (uiBits.ballcamPressed) {
       uiBits.ballcamPressed = false;
       ballcam = !ballcam;
@@ -864,11 +1149,14 @@ function boot() {
       pauseMenu.toggle();
     }
 
-    updateCamera(dt, res);
+    updateFov(dt, res, replayOwns);
+    if (!replayOwns) updateCamera(dt, res); // replay placed the camera already
+    ambient.update(dt, t, camera); // after camera settles — motes wrap around it
     syncUiMode();
-    updateHud(res, now);
+    updateHud(res, now, replayOwns);
     updateScoreboard(res);
     updateChip(now);
+    audio.update(dt, res, res.own ? res.own.flags : 0, camera.position);
 
     if (composer) composer.render();
     else renderer.render(scene, camera);

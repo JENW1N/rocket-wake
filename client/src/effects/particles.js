@@ -13,6 +13,7 @@ import {
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
+  Color,
   DataTexture,
   DynamicDrawUsage,
   LinearFilter,
@@ -20,12 +21,22 @@ import {
   Points,
   RGBAFormat,
   ShaderMaterial,
-  UnsignedByteType
+  UnsignedByteType,
+  Vector3
 } from 'three';
 import { mulberry32 } from '../../../shared/waves.js';
 import { GRAVITY, WATER } from '../../../shared/constants.js';
 
 const FLAG_DIE_BELOW_WATER = 1;
+const FLAG_POP = 2; // lingering surface bubble: holds alpha, then swells + vanishes
+
+// Fraction of a pop-particle's life spent bursting (the "pop" itself).
+const POP_FRAC = 0.12;
+const INV_POP_FRAC = 1 / POP_FRAC;
+
+// Default sun matches sky.js (elevation 35°, azimuth −2.35 rad) so spray reads
+// sun-lit even before the caller wires setSunDir.
+const DEFAULT_SUN = new Vector3(-0.5752, 0.5736, -0.5831).normalize();
 
 // Spray that dips this far under the mean water line is considered "absorbed".
 const WATER_KILL_Y = WATER.level - 0.05;
@@ -81,9 +92,12 @@ const VERT = /* glsl */ `
 attribute float aSize;
 attribute vec4 aColor;
 uniform float uScale;
+uniform vec3 uSunDir;
 varying vec4 vColor;
+varying vec3 vSun;
 void main() {
   vColor = aColor;
+  vSun = (viewMatrix * vec4(uSunDir, 0.0)).xyz; // sun in view space for screen-space rim
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   float ps = aSize * (uScale / max(0.1, -mv.z));
   gl_PointSize = clamp(ps, 0.0, 256.0);
@@ -93,11 +107,25 @@ void main() {
 
 const FRAG = /* glsl */ `
 uniform sampler2D uMap;
+uniform vec3 uSunColor;
+uniform float uSunRim;
 varying vec4 vColor;
+varying vec3 vSun;
 void main() {
   float a = vColor.a * texture2D(uMap, gl_PointCoord).a;
   if (a < 0.004) discard;
-  gl_FragColor = vec4(vColor.rgb, a);
+  vec3 rgb = vColor.rgb;
+  // V2 §10: sun-facing rim tint — warm the sprite edge that faces the sun in
+  // screen space. Cheap "lit spray" without normals; uSunRim = 0 disables (glow).
+  vec2 pc = vec2(gl_PointCoord.x - 0.5, 0.5 - gl_PointCoord.y); // y-up
+  float pr = length(pc);
+  float sl = length(vSun.xy);
+  if (uSunRim > 0.0 && sl > 1e-4 && pr > 1e-4) {
+    float facing = max(dot(pc / pr, vSun.xy / sl), 0.0);
+    float rim = smoothstep(0.18, 0.5, pr) * facing * facing;
+    rgb += uSunColor * (uSunRim * rim);
+  }
+  gl_FragColor = vec4(rgb, a);
   // Match every other material when rendering straight to the canvas (LOW preset:
   // no composer): ACES tone map + linear→sRGB. Both chunks compile to no-ops when
   // the target is the composer's linear render target, so MED/HIGH are unchanged.
@@ -125,9 +153,15 @@ void main() {
  *   gravityMul       × world GRAVITY (0 = none, negative = buoyant heat)
  *   drag             linear drag coefficient (1/s)
  *   dieBelowWater    kill the particle when it sinks past the mean water line
+ *   pop              lingering-bubble mode: alpha holds through life, then the
+ *                    sprite swells ~1.7× and vanishes over the last 12% (a pop)
+ *
+ * Constructor opts additionally take `sunRim` (0..1, default 0): strength of the
+ * screen-space sun-facing rim tint (foam/spray systems set it; additive systems
+ * leave it 0). setSunDir(x, y, z) feeds the world-space sun direction.
  */
 export class ParticleSystem {
-  constructor(scene, { capacity = 2048, blending = 'alpha', seed = 0x5eed } = {}) {
+  constructor(scene, { capacity = 2048, blending = 'alpha', seed = 0x5eed, sunRim = 0 } = {}) {
     const cap = Math.max(64, capacity | 0);
     this.capacity = cap;
     this.alive = 0;
@@ -162,7 +196,10 @@ export class ParticleSystem {
     this._material = new ShaderMaterial({
       uniforms: {
         uMap: { value: getSprite() },
-        uScale: { value: 300 }
+        uScale: { value: 300 },
+        uSunDir: { value: DEFAULT_SUN.clone() },
+        uSunColor: { value: new Color(1.0, 0.78, 0.5) }, // golden-hour warm
+        uSunRim: { value: Math.max(0, Math.min(1, sunRim)) }
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -189,6 +226,14 @@ export class ParticleSystem {
         : canvasHeightPx * 0.5;
   }
 
+  // World-space sun direction for the rim tint (numbers, allocation-free).
+  setSunDir(x, y, z) {
+    const v = this._material.uniforms.uSunDir.value;
+    v.set(x, y, z);
+    if (v.lengthSq() > 1e-8) v.normalize();
+    else v.copy(DEFAULT_SUN);
+  }
+
   spawn(origin, o) {
     const cap = this.capacity;
     let count = (o.count ?? 1) | 0;
@@ -209,7 +254,7 @@ export class ParticleSystem {
     const grow = o.grow ?? 0;
     const grav = GRAVITY * (o.gravityMul ?? 1);
     const drag = o.drag ?? 0;
-    const flags = o.dieBelowWater ? FLAG_DIE_BELOW_WATER : 0;
+    const flags = (o.dieBelowWater ? FLAG_DIE_BELOW_WATER : 0) | (o.pop ? FLAG_POP : 0);
 
     const bvx = o.vel ? (o.vel.x ?? 0) : 0;
     const bvy = o.vel ? (o.vel.y ?? 0) : 0;
@@ -353,9 +398,22 @@ export class ParticleSystem {
 
       life[i] = l;
       const t = l * invLife[i];        // 1 → 0 over the particle's life
-      col[i4 + 3] = baseAlpha[i] * t * (2 - t); // ease-out fade
-      const s = baseSize[i] + grow[i] * (lifeTotal[i] - l);
-      sizes[i] = s > 0 ? s : 0;
+      let s = baseSize[i] + grow[i] * (lifeTotal[i] - l);
+      if (s < 0) s = 0;
+      if ((flags[i] & FLAG_POP) !== 0) {
+        // Bubble: hold (gently dimming) until the last POP_FRAC of life, then
+        // swell and vanish fast — reads as a surface bubble popping.
+        if (t > POP_FRAC) {
+          col[i4 + 3] = baseAlpha[i] * (0.45 + 0.55 * t);
+        } else {
+          const k = t * INV_POP_FRAC;  // 1 → 0 through the pop
+          col[i4 + 3] = baseAlpha[i] * 0.45 * k;
+          s *= 1 + (1 - k) * 0.7;
+        }
+      } else {
+        col[i4 + 3] = baseAlpha[i] * t * (2 - t); // ease-out fade
+      }
+      sizes[i] = s;
       alive++;
     }
 

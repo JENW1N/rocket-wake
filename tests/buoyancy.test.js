@@ -21,7 +21,7 @@ const env = (tick) => ({ waves: calm, wake: null, t: tick / TICK_RATE, arena: fa
 
 // COM height at which a level hull's buoy points sit exactly at design draft:
 // point world y = comY + localY = −draft  ⇒  comY = −localY − draft.
-// (All four buoyPoints share one y per boat — see shared/constants.js.)
+// (All six buoyPoints share one y per boat — see shared/constants.js.)
 function equilibriumY(type) {
   const b = BOATS[type];
   return -b.buoyPoints[0][1] - b.draft;
@@ -86,13 +86,13 @@ describe('buoyancy: hull settling', () => {
     for (let i = 0; i < ticks; i++) {
       stepBoat(st, neutral, env(i), DT);
       if (i >= ticks - TICK_RATE) {
-        // Measured draft = mean submersion of the four hull sample points.
+        // Measured draft = mean submersion across ALL hull sample points (V2: six).
         let d = 0;
         for (const p of stats.buoyPoints) {
           const w = applyQuat(st.body.quat, { x: p[0], y: p[1], z: p[2] });
           d += 0 - (st.body.pos.y + w.y); // calm water surface is y = 0
         }
-        draftSum += d / 4;
+        draftSum += d / stats.buoyPoints.length;
         n++;
       }
     }

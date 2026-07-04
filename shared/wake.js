@@ -1,77 +1,234 @@
-// Boat wake heightfield — DESIGN.md §3.
-// A WAKE.gridW × WAKE.gridH Float32Array mapped over the arena footprint
-// (x ∈ [−halfWidth, halfWidth], z ∈ [−halfLength, halfLength]). Wake is PHYSICAL:
-// total water height = waves.height(x,z,t) + wake.sample(x,z), and buoyancy samples
-// that sum — so server and client must run identical deposit/decay rules. Nothing in
-// here reads wall clocks or Math.random; time only ever enters via dt.
+// Boat wake field — V2: a true 2D wave-equation ripple solver (DESIGN-V2 §4).
+//
+// The classic two-buffer scheme next = (l+r+u+d)/2 − prev is the special case
+// C = c·dt/dx = 1/√2 of the general damped leapfrog
+//   next = damp · ( 2·cur − prev + C²·∇²cur )
+// so we scale the laplacian term by the TRUE Courant number derived from
+// WAKE.waveSpeed (CFL-asserted at module init). Ripples genuinely travel at
+// waveSpeed, REFLECT off the arena walls and goal-cavity outlines (Neumann
+// boundary mask precomputed from ARENA — outside-wall ghosts mirror their inner
+// neighbor), interfere and disperse.
+//
+// Damping is VELOCITY-proportional (h_tt = c²∇²h − 2σ·h_t with σ = ln2 /
+// WAKE.dampingHalfLife, discretized centrally): the recurrence's conjugate root
+// pair has |γ|² = (1−σΔt)/(1+σΔt) for EVERY wave mode, so amplitude halves in
+// dampingHalfLife while propagation speed stays c. (Multiplying the whole RHS
+// by a decay factor instead — the classic cheap form — opens a Klein-Gordon
+// mass gap ω₀ = √(1−d)/Δt that visibly slows long ripples; measured ~26% under
+// waveSpeed, which would fail this module's own propagation contract.) The one
+// mode velocity damping cannot touch is k = 0: all-positive stern deposits
+// would slowly raise the mean water level forever, so the spatial mean (an
+// exact k = 0 projection, invisible to every traveling mode) leaks out with the
+// same half-life.
+//
+// The solver domain EXTENDS behind both end walls to cover the goal cavities
+// (|x| < goal.width/2, halfLength ≤ |z| < halfLength + goal.depth), so wakes
+// roll in through the mouth, bounce off the cavity back/side walls and roll
+// back out. The public `data` buffer stays exactly gridW×gridH over the arena
+// footprint with a stable identity — the client uploads it as a DataTexture —
+// and is republished from the live buffer at the end of every step().
+//
+// Wake is PHYSICAL: total water height = waves.height(x,z,t) + wake.sample(x,z);
+// buoyancy samples the sum on both ends, so server and client must run identical
+// injection rules. Nothing here reads wall clocks or Math.random; time only ever
+// enters via dt, loops run in fixed order, and step() allocates nothing.
 
 import { Vector3, Quaternion } from 'three';
-import { ARENA, WAKE, BOATS } from './constants.js';
+import { ARENA, DT, WAKE, BOATS } from './constants.js';
+
+// ---------------------------------------------------------------------------
+// Module-init grid derivation + CFL assertions (identical on server and client).
+// ---------------------------------------------------------------------------
+
+const W = WAKE.gridW;
+const H = WAKE.gridH;
+const CELL_X = (2 * ARENA.halfWidth) / W;   // derived from ARENA so the mapping
+const CELL_Z = (2 * ARENA.halfLength) / H;  // stays exact under grid retunes
+
+const CFL = (WAKE.waveSpeed * DT) / Math.min(CELL_X, CELL_Z);
+if (!(CFL < 0.7)) {
+  throw new Error(
+    `shared/wake.js: CFL violated — waveSpeed·DT/cellSize = ${CFL.toFixed(3)}, must be < 0.7`
+  );
+}
+// Von Neumann bound for the anisotropic 2D form: (c·dt)²·(1/dx² + 1/dz²) ≤ 1.
+const CFL_2D = WAKE.waveSpeed * DT * Math.sqrt(1 / (CELL_X * CELL_X) + 1 / (CELL_Z * CELL_Z));
+if (!(CFL_2D < 1)) {
+  throw new Error(`shared/wake.js: 2D stability bound violated (${CFL_2D.toFixed(3)} ≥ 1)`);
+}
+
+// Goal cavities: extra solver rows behind each end wall (goal.depth is an exact
+// multiple of the cell size with current constants; round defensively otherwise).
+const CAVITY_ROWS = Math.max(0, Math.round(ARENA.goal.depth / CELL_Z));
+const EXT_H = H + 2 * CAVITY_ROWS;
+const Z_ORIGIN = -ARENA.halfLength - CAVITY_ROWS * CELL_Z; // z of the extended grid's low edge
+const CELLS = W * EXT_H;
+const ARENA_OFFSET = CAVITY_ROWS * W; // first cell of the arena window inside the extended grid
+
+// Values below this flush to exact 0: kills float32 denormal churn and keeps
+// long-settled regions bitwise-stable. 1 nm of water is far below anything
+// buoyancy or the shader can perceive.
+const FLUSH = 1e-9;
+
+// Kelvin-V geometry: each side lobe sits WAKE.vHalfAngleDeg off the (backward)
+// velocity axis at lateral offset width·lobeSideFrac, i.e. this far behind per
+// meter of side offset.
+const LOBE_BACK_PER_SIDE = 1 / Math.tan((WAKE.vHalfAngleDeg * Math.PI) / 180);
+
+// ---------------------------------------------------------------------------
+// Boundary mask + neighbor tables (shared, read-only — one build per process).
+// MASK: 1 = water cell, 0 = solid (outside walls / behind cavity outline).
+// N?[k] holds the index of the neighbor in each direction, or k itself when the
+// neighbor is solid/off-grid: the ghost mirrors the inner neighbor (Neumann),
+// which is exactly what makes the walls reflective.
+// ---------------------------------------------------------------------------
+
+const MASK = new Float32Array(CELLS);
+{
+  const hw = ARENA.halfWidth;
+  const hl = ARENA.halfLength;
+  const cr = ARENA.cornerRadius;
+  const mouth = ARENA.goal.width * 0.5;
+  for (let j = 0; j < EXT_H; j++) {
+    const z = Z_ORIGIN + (j + 0.5) * CELL_Z;
+    const az = Math.abs(z);
+    for (let i = 0; i < W; i++) {
+      const x = -hw + (i + 0.5) * CELL_X;
+      const ax = Math.abs(x);
+      let wet;
+      if (az < hl) {
+        // Inside the arena; carve the rounded wall-wall corners (quarter-cylinder
+        // ramps in collideArena — the waterline outline is a quarter circle).
+        wet = ax < hw;
+        if (wet && ax > hw - cr && az > hl - cr) {
+          const dx = ax - (hw - cr);
+          const dz = az - (hl - cr);
+          wet = dx * dx + dz * dz <= cr * cr;
+        }
+      } else {
+        // Behind an end wall: water only inside the goal cavity outline.
+        wet = ax < mouth;
+      }
+      MASK[j * W + i] = wet ? 1 : 0;
+    }
+  }
+}
+
+const NL = new Int32Array(CELLS);
+const NR = new Int32Array(CELLS);
+const NU = new Int32Array(CELLS);
+const ND = new Int32Array(CELLS);
+let wetCells = 0;
+for (let j = 0; j < EXT_H; j++) {
+  for (let i = 0; i < W; i++) {
+    const k = j * W + i;
+    if (MASK[k] === 0) {
+      NL[k] = k; NR[k] = k; NU[k] = k; ND[k] = k;
+      continue;
+    }
+    wetCells++;
+    NL[k] = i > 0 && MASK[k - 1] !== 0 ? k - 1 : k;
+    NR[k] = i < W - 1 && MASK[k + 1] !== 0 ? k + 1 : k;
+    NU[k] = j > 0 && MASK[k - W] !== 0 ? k - W : k;
+    ND[k] = j < EXT_H - 1 && MASK[k + W] !== 0 ? k + W : k;
+  }
+}
+const INV_WET = 1 / wetCells;
+const SIGMA = Math.LN2 / WAKE.dampingHalfLife; // velocity-damping rate (1/s)
 
 const _q = new Quaternion();
 const _fwd = new Vector3();
 
 export class WakeField {
   constructor() {
-    this.gridW = WAKE.gridW;
-    this.gridH = WAKE.gridH;
-    // Row-major, z-major rows: index = j * gridW + i (i↔x, j↔z). The client uploads
-    // this exact buffer as a DataTexture, so the reference must stay stable — step()
-    // therefore diffuses in place with rolling row buffers instead of double-buffering.
-    this.data = new Float32Array(this.gridW * this.gridH);
+    this.gridW = W;
+    this.gridH = H;
+    // Public arena-footprint window (row-major, z-major rows: index = j·gridW + i).
+    // Identity is stable — the client wraps this exact buffer in a DataTexture.
+    this.data = new Float32Array(W * H);
+    // Two-buffer leapfrog state over the EXTENDED domain (arena + goal cavities).
+    const a = new Float32Array(CELLS);
+    const b = new Float32Array(CELLS);
+    this._cur = a;
+    this._prev = b;
+    // Persistent arena-window views (one per buffer) so publishing to `data`
+    // after a step is a single allocation-free memcpy whichever buffer is live.
+    this._curWin = a.subarray(ARENA_OFFSET, ARENA_OFFSET + W * H);
+    this._prevWin = b.subarray(ARENA_OFFSET, ARENA_OFFSET + W * H);
     this._halfW = ARENA.halfWidth;
-    this._halfL = ARENA.halfLength;
-    // Node (i, j) sits at the cell CENTER: x = −halfW + (i + 0.5)·cellX. Derived from
-    // ARENA so the mapping stays exact even if grid resolution is retuned.
-    this._cellX = (2 * ARENA.halfWidth) / this.gridW;
-    this._cellZ = (2 * ARENA.halfLength) / this.gridH;
-    this._invCellX = 1 / this._cellX;
-    this._invCellZ = 1 / this._cellZ;
-    this._rowPrev = new Float32Array(this.gridW);
-    this._rowCur = new Float32Array(this.gridW);
+    this._invCellX = 1 / CELL_X;
+    this._invCellZ = 1 / CELL_Z;
+    this._mean = 0; // spatial mean over wet cells, refreshed every sub-step
   }
 
   clear() {
+    this._cur.fill(0);
+    this._prev.fill(0);
     this.data.fill(0);
+    this._mean = 0;
   }
 
-  // Stamp a smooth cosine-falloff bump: full `amount` at the center, 0 at `radius`.
-  // Cell values clamp to WAKE.maxHeight so stacked wakes saturate instead of exploding.
-  deposit(x, z, amount, radius) {
-    if (amount === 0 || !(radius > 0)) return;
-    const W = this.gridW, H = this.gridH, d = this.data;
+  // Height injection: stamp a cosine-falloff bump (full `amount` at the center,
+  // 0 at `radius`) into BOTH leapfrog sheets — a pure displacement with zero
+  // initial field velocity, the classic pebble-drop initial condition. A one-
+  // sheet stamp would be a velocity impulse instead, and the 2D wave equation
+  // answers those with a heavy ringing tail at the source; the displacement
+  // form radiates a clean expanding ring. Cells clamp to ±WAKE.maxHeight so
+  // stacked injections saturate instead of exploding; solid cells never accept
+  // energy.
+  inject(x, z, amount, radius) {
+    if (!(radius > 0) || amount === 0) return;
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(amount)) return;
+    const cur = this._cur;
+    const prev = this._prev;
     const gx = (x + this._halfW) * this._invCellX - 0.5;
-    const gz = (z + this._halfL) * this._invCellZ - 0.5;
-    const i0 = Math.max(0, Math.ceil(gx - radius * this._invCellX));
-    const i1 = Math.min(W - 1, Math.floor(gx + radius * this._invCellX));
-    const j0 = Math.max(0, Math.ceil(gz - radius * this._invCellZ));
-    const j1 = Math.min(H - 1, Math.floor(gz + radius * this._invCellZ));
+    const gz = (z - Z_ORIGIN) * this._invCellZ - 0.5;
+    const ri = radius * this._invCellX;
+    const rj = radius * this._invCellZ;
+    const i0 = Math.max(0, Math.ceil(gx - ri));
+    const i1 = Math.min(W - 1, Math.floor(gx + ri));
+    const j0 = Math.max(0, Math.ceil(gz - rj));
+    const j1 = Math.min(EXT_H - 1, Math.floor(gz + rj));
     const invR = 1 / radius;
     const max = WAKE.maxHeight;
     for (let j = j0; j <= j1; j++) {
-      const dz = (j - gz) * this._cellZ;
+      const dz = (j - gz) * CELL_Z;
       const base = j * W;
       for (let i = i0; i <= i1; i++) {
-        const dx = (i - gx) * this._cellX;
+        const k = base + i;
+        if (MASK[k] === 0) continue;
+        const dx = (i - gx) * CELL_X;
         const r = Math.sqrt(dx * dx + dz * dz) * invR;
         if (r >= 1) continue;
-        const v = d[base + i] + amount * 0.5 * (1 + Math.cos(Math.PI * r));
-        d[base + i] = v > max ? max : v;
+        const bump = amount * 0.5 * (1 + Math.cos(Math.PI * r));
+        let v = cur[k] + bump;
+        if (v > max) v = max;
+        else if (v < -max) v = -max;
+        cur[k] = v;
+        let p = prev[k] + bump;
+        if (p > max) p = max;
+        else if (p < -max) p = -max;
+        prev[k] = p;
       }
     }
   }
 
-  // Bilinear height; fades to 0 across the half-cell margin and is 0 outside the grid.
+  // Pre-V2 name kept as a straight alias — every legacy call site is an inject.
+  deposit(x, z, amount, radius) {
+    this.inject(x, z, amount, radius);
+  }
+
+  // Bilinear height off the live sheet (goal cavities included); fades across the
+  // half-cell margin and is 0 outside the extended grid / behind solid cells.
   sample(x, z) {
-    const W = this.gridW, H = this.gridH;
     const gx = (x + this._halfW) * this._invCellX - 0.5;
-    const gz = (z + this._halfL) * this._invCellZ - 0.5;
-    if (gx <= -1 || gx >= W || gz <= -1 || gz >= H) return 0;
+    const gz = (z - Z_ORIGIN) * this._invCellZ - 0.5;
+    if (gx <= -1 || gx >= W || gz <= -1 || gz >= EXT_H) return 0;
     const i0 = Math.floor(gx), j0 = Math.floor(gz);
     const i1 = i0 + 1, j1 = j0 + 1;
     const fx = gx - i0, fz = gz - j0;
-    const d = this.data;
-    const in0 = i0 >= 0, in1 = i1 < W, jn0 = j0 >= 0, jn1 = j1 < H;
+    const d = this._cur;
+    const in0 = i0 >= 0, in1 = i1 < W, jn0 = j0 >= 0, jn1 = j1 < EXT_H;
     const h00 = in0 && jn0 ? d[j0 * W + i0] : 0;
     const h10 = in1 && jn0 ? d[j0 * W + i1] : 0;
     const h01 = in0 && jn1 ? d[j1 * W + i0] : 0;
@@ -81,18 +238,17 @@ export class WakeField {
 
   // Analytic gradient of the bilinear surface: out2 = [dH/dx, dH/dz]. Zero outside.
   gradient(x, z, out2 = [0, 0]) {
-    const W = this.gridW, H = this.gridH;
     const gx = (x + this._halfW) * this._invCellX - 0.5;
-    const gz = (z + this._halfL) * this._invCellZ - 0.5;
-    if (gx <= -1 || gx >= W || gz <= -1 || gz >= H) {
+    const gz = (z - Z_ORIGIN) * this._invCellZ - 0.5;
+    if (gx <= -1 || gx >= W || gz <= -1 || gz >= EXT_H) {
       out2[0] = 0; out2[1] = 0;
       return out2;
     }
     const i0 = Math.floor(gx), j0 = Math.floor(gz);
     const i1 = i0 + 1, j1 = j0 + 1;
     const fx = gx - i0, fz = gz - j0;
-    const d = this.data;
-    const in0 = i0 >= 0, in1 = i1 < W, jn0 = j0 >= 0, jn1 = j1 < H;
+    const d = this._cur;
+    const in0 = i0 >= 0, in1 = i1 < W, jn0 = j0 >= 0, jn1 = j1 < EXT_H;
     const h00 = in0 && jn0 ? d[j0 * W + i0] : 0;
     const h10 = in1 && jn0 ? d[j0 * W + i1] : 0;
     const h01 = in0 && jn1 ? d[j1 * W + i0] : 0;
@@ -102,53 +258,85 @@ export class WakeField {
     return out2;
   }
 
-  // Exponential decay (WAKE.decayTau) + one 4-neighbor diffusion pass (WAKE.diffusion),
-  // fused into a single in-place sweep. Rolling row buffers hold the OLD values of rows
-  // j−1 and j while row j is overwritten (row j+1 in `data` is still old) — zero per-call
-  // allocation and `data` keeps its identity for the client's DataTexture. Boundaries are
-  // no-flux (edge cells see themselves as the outside neighbor) so wake doesn't drain at
-  // the walls. Tiny values flush to 0 to avoid denormal churn.
+  // Advance the wave equation. The solver step is the fixed sim tick DT; larger
+  // dt (client frame stall) subdivides into equal sub-steps so the Courant number
+  // never exceeds the asserted bound. Zero allocation: the previous sheet is
+  // overwritten in place as the next one, then the references swap.
   step(dt) {
-    const W = this.gridW, H = this.gridH, d = this.data;
-    const decay = Math.exp(-dt / WAKE.decayTau);
-    const k = WAKE.diffusion * 0.25;
-    let prev = this._rowPrev; // old row j−1
-    let cur = this._rowCur;   // old row j
-    for (let i = 0; i < W; i++) prev[i] = d[i]; // j=0's "up" neighbor = itself (no-flux)
-    for (let j = 0; j < H; j++) {
-      const base = j * W;
-      for (let i = 0; i < W; i++) cur[i] = d[base + i];
-      const lastRow = j === H - 1;
-      for (let i = 0; i < W; i++) {
-        const h = cur[i];
-        const left = i > 0 ? cur[i - 1] : h;
-        const right = i < W - 1 ? cur[i + 1] : h;
-        const up = prev[i];
-        const down = lastRow ? h : d[base + W + i];
-        const n = (h + k * (left + right + up + down - 4 * h)) * decay;
-        d[base + i] = n < 1e-7 ? 0 : n;
-      }
-      const t = prev; prev = cur; cur = t;
-    }
+    if (!(dt > 0)) return;
+    const n = dt > DT * 1.000001 ? Math.ceil(dt / DT - 1e-9) : 1;
+    const h = dt / n;
+    // Central discretization of −2σ·h_t: next·(1+σh) = 2·cur − prev·(1−σh) + lap.
+    const sh = SIGMA * h;
+    const A = 1 / (1 + sh);
+    const B = 1 - sh;
+    const cx = WAKE.waveSpeed * h * this._invCellX;
+    const cz = WAKE.waveSpeed * h * this._invCellZ;
+    const kx = cx * cx;
+    const kz = cz * cz;
+    // k = 0 leak: drain the (traveling-mode-invisible) spatial mean with the
+    // same half-life, using the mean measured on the previous sub-step.
+    const dcLeak = 1 - Math.pow(2, -h / WAKE.dampingHalfLife);
+    for (let s = 0; s < n; s++) this._substep(A, B, kx, kz, dcLeak);
+    this.data.set(this._curWin); // republish the arena window for the DataTexture
   }
 
-  // Deposit behind the stern ∝ speed, only while riding the water (DESIGN §3).
-  // stern = pos − forward · hitbox[0]/2, forward = boat local +Z rotated by its quat.
+  _substep(A, B, kx, kz, dcLeak) {
+    const cur = this._cur;
+    const prev = this._prev;
+    const next = prev; // prev[k] is read before next[k] is written at the same k
+    const dc = this._mean * dcLeak;
+    let sum = 0;
+    for (let k = 0; k < CELLS; k++) {
+      const c = cur[k];
+      let v = MASK[k] * (A * (
+        2 * c - B * prev[k]
+        + kx * (cur[NL[k]] + cur[NR[k]] - 2 * c)
+        + kz * (cur[NU[k]] + cur[ND[k]] - 2 * c)
+      ) - dc);
+      if (!(v > FLUSH || v < -FLUSH)) v = 0;
+      next[k] = v;
+      sum += v;
+    }
+    this._mean = sum * INV_WET;
+    this._prev = cur;
+    this._cur = next;
+    const w = this._prevWin;
+    this._prevWin = this._curWin;
+    this._curWin = w;
+  }
+
+  // Kelvin-V stern injection ∝ speed, only while riding the water (V2 §4):
+  // two lobes offset ±width·lobeSideFrac laterally, seated vHalfAngleDeg off the
+  // backward VELOCITY axis, plus centerFrac turbulence straight behind the stern.
+  // The moving injections at boat speed > waveSpeed then paint the familiar V
+  // interference pattern on their own — that part is real wave physics.
   depositBoatWake(boatState, dt) {
     if (boatState.surface !== 'water') return;
     const body = boatState.body;
     const v = body.vel;
     const speed = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     if (speed <= WAKE.depositMinSpeed) return;
+    const vh = Math.sqrt(v.x * v.x + v.z * v.z);
+    if (vh < 1e-6) return;
     const stats = BOATS[boatState.type];
     _q.set(body.quat.x, body.quat.y, body.quat.z, body.quat.w);
     _fwd.set(0, 0, 1).applyQuaternion(_q);
     const halfLen = stats.hitbox[0] * 0.5;
-    this.deposit(
-      body.pos.x - _fwd.x * halfLen,
-      body.pos.z - _fwd.z * halfLen,
-      WAKE.depositRate * speed * dt,
-      stats.hitbox[1] * WAKE.radiusScale
-    );
+    const sternX = body.pos.x - _fwd.x * halfLen;
+    const sternZ = body.pos.z - _fwd.z * halfLen;
+    const bx = -v.x / vh;                       // backward along the velocity axis
+    const bz = -v.z / vh;
+    const side = stats.hitbox[1] * WAKE.lobeSideFrac;
+    const lx = sternX + bx * (side * LOBE_BACK_PER_SIDE); // lobe row anchor
+    const lz = sternZ + bz * (side * LOBE_BACK_PER_SIDE);
+    const px = -bz;                             // lateral unit vector
+    const pz = bx;
+    const total = WAKE.depositRate * speed * dt;
+    const lobe = total / (2 + WAKE.centerFrac); // 2 lobes + centerFrac·lobe = total
+    const radius = stats.hitbox[1] * WAKE.radiusScale;
+    this.inject(lx + px * side, lz + pz * side, lobe, radius);
+    this.inject(lx - px * side, lz - pz * side, lobe, radius);
+    this.inject(sternX, sternZ, lobe * WAKE.centerFrac, radius);
   }
 }

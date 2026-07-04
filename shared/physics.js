@@ -233,7 +233,7 @@ const _sphereOut = { normal: new Vector3(), depth: 0, point: new Vector3() };
 // { normal, depth, point } — normal points boat → ball, point is the deepest surface
 // point on the OBB, all world space. Resolves both bodies unless opts.resolve === false.
 // opts: { resolve, restitution=BALL.restitution, hitElasticity=BALL.hitElasticity,
-//         carryFactor=BALL.carryFactor }.
+//         carryFactor=BALL.carryFactor, loftCarry=BALL.loftCarry }.
 export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, opts = _NO_OPTS) {
   const hx = halfExtents.x, hy = halfExtents.y, hz = halfExtents.z;
   const q = boatBody.quat;
@@ -293,6 +293,7 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
     const e = opts.restitution ?? BALL.restitution;
     const elast = opts.hitElasticity ?? BALL.hitElasticity;
     const carry = opts.carryFactor ?? BALL.carryFactor;
+    const loft = opts.loftCarry ?? BALL.loftCarry;
 
     // Positional split, weighted by inverse mass.
     const wSum = boatBody.invMass + ballBody.invMass;
@@ -316,6 +317,10 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
       ballBody.vel.x += boatBody.vel.x * carry;
       ballBody.vel.y += boatBody.vel.y * carry;
       ballBody.vel.z += boatBody.vel.z * carry;
+      // V2 loft (DESIGN-V2 §3): upward bias ∝ impulse magnitude, so boat touches
+      // launch the ball skyward like RL. Straight velocity add (no torque), same
+      // gating as the carry — the j > 0 gate keeps dribbles from levitating it.
+      ballBody.vel.y += loft * j * ballBody.invMass;
     }
   }
   return _sphereOut;

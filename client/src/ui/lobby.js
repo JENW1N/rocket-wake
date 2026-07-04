@@ -12,6 +12,7 @@
 
 import { BOATS, MATCH, AI } from '../../../shared/constants.js';
 import { settings, applyTheme } from './settings.js';
+import { getBoatThumbnail } from '../rendering/boats.js';
 
 const BOAT_TYPES = Object.keys(BOATS);
 const STAT_KEYS = ['speed', 'turn', 'mass', 'size'];
@@ -19,6 +20,8 @@ const STAT_LABELS = { speed: 'SPD', turn: 'TRN', mass: 'MASS', size: 'SIZE' };
 const BOT_SKILLS = Object.keys(AI); // easy | medium | hard, single source: AI constants
 const MATCH_LENGTHS = [...new Set([60, 120, MATCH.lengthSeconds, 600])].sort((a, b) => a - b);
 const NAME_MAX = 24;
+// "MATCH STARTING" flourish length — must comfortably beat the 3 s server countdown.
+const START_TRANSITION_MS = 1500;
 
 // Normalized 0..1 stat bars per boat, derived once from BOATS (never hardcoded).
 // Each stat maps min→max across the roster onto 0.16..1 so the weakest bar is
@@ -98,6 +101,13 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
 
   // ---- skeleton -----------------------------------------------------------
   const overlay = el('div', 'rw-lobby');
+
+  // slanted team-color split panels behind everything (RL splash energy);
+  // pure CSS transforms, colors ride --rw-team-* so colorblind swap Just Works
+  const bg = el('div', 'rw-lobby-bg');
+  bg.append(el('div', 'rw-split rw-split-blue'), el('div', 'rw-split rw-split-orange'));
+  overlay.appendChild(bg);
+
   const inner = el('div', 'rw-lobby-inner');
   overlay.appendChild(inner);
 
@@ -106,8 +116,19 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
   h1.append(el('span', 'rw-wordmark-a', 'Rocket'), el('span', 'rw-wordmark-b', ' Wake'));
   head.appendChild(h1);
   head.appendChild(el('p', 'rw-tagline', 'multiplayer boat soccer'));
-  head.appendChild(el('div', 'rw-crest'));
+  head.appendChild(el('div', 'rw-wavedivider'));
   inner.appendChild(head);
+
+  // MATCH STARTING transition flourish — hidden until the phase leaves 'lobby'
+  const startFlash = el('div', 'rw-startflash rw-hidden');
+  startFlash.append(el('div', 'rw-slash rw-slash-blue'), el('div', 'rw-slash rw-slash-orange'));
+  const startFlashCenter = el('div', 'rw-startflash-center');
+  startFlashCenter.append(
+    el('div', 'rw-startflash-text', 'Match starting'),
+    el('div', 'rw-startflash-sub', 'good luck, captains')
+  );
+  startFlash.appendChild(startFlashCenter);
+  overlay.appendChild(startFlash);
 
   const grid = el('div', 'rw-lobby-grid');
   inner.appendChild(grid);
@@ -137,11 +158,23 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
   boatPanel.appendChild(boatGrid);
   colMain.appendChild(boatPanel);
 
+  let destroyed = false;
   const boatCards = {};
   for (const type of BOAT_TYPES) {
     const card = el('button', 'rw-boatcard');
     card.type = 'button';
     card.dataset.type = type;
+
+    // real model thumbnail (async fill below); while it loads the card is the
+    // classic stat-bar look with a shimmering water placeholder in the slot
+    const thumb = el('span', 'rw-boatthumb');
+    const img = doc.createElement('img');
+    img.className = 'rw-boatthumb-img';
+    img.alt = '';
+    img.draggable = false;
+    thumb.appendChild(img);
+    card.appendChild(thumb);
+
     card.appendChild(el('span', 'rw-boatname', BOATS[type].label));
     const stats = el('span', 'rw-stats');
     for (const key of STAT_KEYS) {
@@ -162,6 +195,19 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
     });
     boatGrid.appendChild(card);
     boatCards[type] = card;
+
+    getBoatThumbnail(type).then(
+      (url) => {
+        if (destroyed || !url) return;
+        img.addEventListener('load', () => card.classList.add('rw-thumb-ready'), { once: true });
+        img.src = url;
+      },
+      () => {
+        // thumbnail renderer unavailable — collapse the slot back to the pure
+        // stat-bar card (the pre-V2 look); nothing else changes
+        if (!destroyed) card.classList.add('rw-nothumb');
+      }
+    );
   }
 
   // ---- team picker -----------------------------------------------------------
@@ -391,12 +437,50 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
       ` · ${cfg('botSkill', 'medium')} bots`;
   }
 
+  // ---- phase visibility + MATCH STARTING flourish ---------------------------
+  // Leaving 'lobby' after a real lobby stint plays the transition (skewed
+  // team slashes + "MATCH STARTING") before hiding; joining mid-match or a
+  // manual hide() snaps instantly. Returning to 'lobby' (rematch) cancels.
+  let transitionTimer = null;
+  let sawLobbyPhase = false; // only flourish after we actually showed a lobby
+
+  function cancelTransition() {
+    if (transitionTimer !== null) {
+      clearTimeout(transitionTimer);
+      transitionTimer = null;
+    }
+    overlay.classList.remove('rw-leaving');
+    startFlash.classList.add('rw-hidden');
+  }
+
+  function applyPhaseVisibility() {
+    if (state.phase === 'lobby') {
+      cancelTransition();
+      overlay.classList.remove('rw-hidden');
+      return;
+    }
+    if (overlay.classList.contains('rw-hidden') || transitionTimer !== null) return;
+    if (!sawLobbyPhase) {
+      // reconnected straight into a live match — no fanfare
+      overlay.classList.add('rw-hidden');
+      return;
+    }
+    overlay.classList.add('rw-leaving');
+    startFlash.classList.remove('rw-hidden'); // display flip restarts the CSS animations
+    transitionTimer = setTimeout(() => {
+      transitionTimer = null;
+      overlay.classList.remove('rw-leaving');
+      startFlash.classList.add('rw-hidden');
+      overlay.classList.add('rw-hidden');
+    }, START_TRANSITION_MS);
+  }
+
   function renderAll() {
     renderPlayers();
     renderTeams();
     renderHost();
     renderSummary();
-    overlay.classList.toggle('rw-hidden', state.phase !== 'lobby');
+    applyPhaseVisibility();
   }
 
   // ---- public API ---------------------------------------------------------------
@@ -407,6 +491,7 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
       state.settings = { ...lobbyState.settings };
     }
     if (lobbyState.phase) state.phase = lobbyState.phase;
+    if (state.phase === 'lobby') sawLobbyPhase = true;
     // server truth wins for our own boat/team once it knows us
     const me = selfEntry();
     if (me) {
@@ -435,12 +520,16 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
       renderAll();
     },
     show() {
+      cancelTransition();
       overlay.classList.remove('rw-hidden');
     },
     hide() {
+      cancelTransition();
       overlay.classList.add('rw-hidden');
     },
     destroy() {
+      destroyed = true;
+      cancelTransition();
       unsubscribe();
       overlay.remove();
     }

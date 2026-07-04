@@ -24,12 +24,23 @@ const STALL_ANGVEL = MOVE.dodgeAngVel * 0.1;
 const EPS = 1e-9;
 const IDLE_INPUT = 0.05; // below this an axis counts as "no input" for air ang. damping
 
-// Rotation conventions (right-handed; body forward = +Z, up = +Y, right = +X):
-// ω along body +right pitches the nose DOWN, so pitch input +1 (nose-up, S key) maps
-// to a torque of −pitch·airTorque about +right; roll input +1 (roll-right, E key) is
-// likewise −roll about +fwd. Yaw/steer +1 means turn RIGHT (D key), which IS positive
-// rotation about +up (+Z sweeps toward +X), so yaw maps positively. These signs match
-// client/input.js — server and client share this exact code, so prediction agrees.
+// Car-like reverse steering (V2 §1): local forward velocity at/below
+// −REVERSE_STEER_SPEED fully flips the effective steer sign (back up like a car, not a
+// tank); the flip ramps in linearly across [−REVERSE_STEER_SPEED, 0] so the yaw rate
+// is continuous and never flaps as vF crosses zero.
+const REVERSE_STEER_SPEED = 0.5; // m/s
+
+// Rotation conventions (right-handed; body forward = +Z, up = +Y; note +X is the PORT
+// side — facing +Z with +Y up, the pilot's right hand points toward −X):
+// ω along body +X pitches the nose DOWN, so pitch input +1 (nose-up, S key) maps to a
+// torque of −pitch·airTorque about +X; roll input +1 (roll-right, E key) is likewise
+// −roll about +fwd.
+// STEERING CANON (V2 §1): steer/yaw +1 (D key / stick right) turns the nose toward
+// SCREEN RIGHT for the chase camera = CLOCKWISE seen from above = NEGATIVE rotation
+// about +up (+Z sweeps toward −X; cross(fwdBefore, fwdAfter).y < 0). This applies to
+// the surface (water/wall) yaw rate, the air yaw torque, and the side-dodge direction.
+// These signs match client/input.js A=−1/D=+1 — server and client share this exact
+// code, so prediction agrees.
 
 const _q = new Quaternion();
 const _fwd = new Vector3();
@@ -240,9 +251,11 @@ export function stepBoat(state, input, env, dt) {
         state.flipTimer = 0;
       } else {
         // Dodge/flip. Local stick direction: dz=+1 is a front flip (pitch pushed
-        // forward = −1); dx from yaw|steer. Flip axis = up × dir = (dz, 0, −dx).
+        // forward = −1); dx from yaw|steer, NEGATED per the steering canon: side +1
+        // dodges toward the pilot's right = body −X, the same side steer/yaw +1 turns
+        // toward. Flip axis = up × dir = (dz, 0, −dx).
         const inv = 1 / dirMag;
-        const dx = side * inv;
+        const dx = -side * inv;
         const dz = -inPitch * inv;
         dodge.axis.x = _right.x * dz - _fwd.x * dx;
         dodge.axis.y = _right.y * dz - _fwd.y * dx;
@@ -308,9 +321,15 @@ export function stepBoat(state, input, env, dt) {
         body.vel.x += _t1.x * a; body.vel.y += _t1.y * a; body.vel.z += _t1.z * a;
       }
       // Steering SETS the yaw rate about the surface normal, blended by speed.
+      // Canon (V2 §1): steer +1 = clockwise from above = NEGATIVE rotation about the
+      // normal. Reversing flips the sign car-style, ramped over the deadband so the
+      // rate is continuous through vF = 0 (no flapping).
       const blend = Math.min(1, Math.abs(vF) / stats.maxSpeed);
       const rate = stats.turnRate + (stats.turnRateHighSpeed - stats.turnRate) * blend;
-      const wWant = inSteer * rate;
+      const steerDir = vF >= 0 ? 1
+        : vF <= -REVERSE_STEER_SPEED ? -1
+        : 1 + (2 / REVERSE_STEER_SPEED) * vF;
+      const wWant = -inSteer * steerDir * rate;
       const wHave = body.angVel.x * _n.x + body.angVel.y * _n.y + body.angVel.z * _n.z;
       const dw = wWant - wHave;
       body.angVel.x += _n.x * dw; body.angVel.y += _n.y * dw; body.angVel.z += _n.z * dw;
@@ -349,8 +368,9 @@ export function stepBoat(state, input, env, dt) {
     }
   } else {
     // Air control (rule 6): body-axis torques, suppressed along the dodge axis.
+    // Yaw sign per the steering canon: +1 = clockwise from above (−rotation about up).
     const tp = -inPitch * stats.airTorque.pitch;
-    const ty = inYaw * stats.airTorque.yaw;
+    const ty = -inYaw * stats.airTorque.yaw;
     const tr = -inRoll * stats.airTorque.roll;
     let ax = _right.x * tp + _up.x * ty + _fwd.x * tr;
     let ay = _right.y * tp + _up.y * ty + _fwd.y * tr;

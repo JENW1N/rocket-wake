@@ -157,7 +157,8 @@ function flagsFor(state) {
   return f;
 }
 
-function lerp3(out, a, b, s) {
+// Exported (V2 §7): replay.js interpolates its snapshot ring with the same math.
+export function lerp3(out, a, b, s) {
   out.set(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z + (b.z - a.z) * s);
 }
 
@@ -644,4 +645,41 @@ export class Predictor {
     }
     this._latest = null; // NOTE: _seq keeps counting — the server dedups by seq
   }
+}
+
+// ---------------------------------------------------------------------------
+// V2 §7 additive exports — replay.js re-runs buffered snapshots with the SAME
+// interpolation math renderStates uses (lerp3 above; the quat slerp and ball
+// hermite are mirrored here verbatim so there is one codepath, zero drift).
+// Module-scope temps: callers consume `out` before the next call, same
+// convention as the rest of this file. Nothing above this line changed.
+// ---------------------------------------------------------------------------
+
+const _sqA = new Quaternion();
+const _sqB = new Quaternion();
+
+/** Slerp plain {x,y,z,w} quats a→b by s into `out` (a THREE.Quaternion). */
+export function slerpQuat(out, a, b, s) {
+  _sqA.set(a.x, a.y, a.z, a.w);
+  _sqB.set(b.x, b.y, b.z, b.w);
+  return out.copy(_sqA.slerp(_sqB, s));
+}
+
+/**
+ * Cubic hermite pa→pb with wire velocities as tangents over `span` seconds,
+ * sampled at s ∈ [0,1] into `out` (a Vector3) — exactly the ball-path basis
+ * used in renderStates.
+ */
+export function hermite3(out, pa, va, pb, vb, span, s) {
+  const s2 = s * s, s3 = s2 * s;
+  const h00 = 2 * s3 - 3 * s2 + 1;
+  const h10 = s3 - 2 * s2 + s;
+  const h01 = -2 * s3 + 3 * s2;
+  const h11 = s3 - s2;
+  out.set(
+    h00 * pa.x + h10 * span * va.x + h01 * pb.x + h11 * span * vb.x,
+    h00 * pa.y + h10 * span * va.y + h01 * pb.y + h11 * span * vb.y,
+    h00 * pa.z + h10 * span * va.z + h01 * pb.z + h11 * span * vb.z
+  );
+  return out;
 }

@@ -1,23 +1,41 @@
-// Rocket Wake — effects facade (DESIGN.md §9).
-// createEffects(scene, quality) → { update(dt, renderStates, boatVisuals), onEvent(evt),
-// goalExplosion(pos, colorHex) }. Two pooled particle systems back everything:
-// 'foam' (alpha-blended spray/splash/rings) and 'glow' (additive flames/streaks/bursts).
-// Steady-state zero allocation: all spawn options, vectors and per-boat scratch live at
-// module scope or in a small per-boat tracker created once when a boat first appears.
+// Rocket Wake — effects facade (DESIGN.md §9 + DESIGN-V2.md §4/§10).
+// createEffects(scene, quality, opts?) → { update(dt, renderStates, boatVisuals),
+// onEvent(evt), goalExplosion(pos, colorHex), splashAt(pos, intensity), setSunDir(dir),
+// setPixelScale(h, fov) }. Two pooled particle systems back everything:
+// 'foam' (alpha-blended spray/splash/rings/bubbles, sun-rim tinted) and 'glow'
+// (additive flames/streaks/bursts). V2 adds: rooster-tail stern spray >20 m/s,
+// landing splash crown ∝ impact, lingering popping foam bubbles after big splashes,
+// wall-splash bursts via splashAt, and an expanding goal shockwave foam ring synced
+// to the wake-field physics ring (same origin, WAKE.waveSpeed front, dampingHalfLife
+// fade). Steady-state zero allocation: all spawn options, vectors, ring slots and
+// per-boat scratch live at module scope or in structures created once.
 
 import { Quaternion, Vector3 } from 'three';
 import { ParticleSystem } from './particles.js';
-import { TEAM_COLORS } from '../../../shared/constants.js';
+import { ARENA, TEAM_COLORS, WAKE } from '../../../shared/constants.js';
 import { BOAT_FLAGS } from '../../../shared/protocol.js';
+import { mulberry32 } from '../../../shared/waves.js';
 
 // --- visual-only tuning (gameplay numbers stay in shared/constants.js) -----
 const SPRAY_MIN_SPEED = 12;    // horizontal m/s before the bow throws spray (§9)
+const ROOSTER_MIN_SPEED = 20;  // horizontal m/s before the stern throws a rooster tail (V2 §4)
 const SPLASH_MIN_IMPACT = 3;   // downward m/s before an air→water landing splashes
+const BUBBLE_MIN_IMPACT = 7;   // downward m/s before a landing leaves lingering bubbles
 const GOAL_SHAKE = 1.0;        // camera-shake magnitude returned to the caller
 const FOAM_COLOR = 0xeef6fb;   // near-white sea foam
+const BUBBLE_COLOR = 0xe4f2fa; // lingering surface bubbles, a touch cooler
 const STREAK_COLOR = 0xcfe8ff; // supersonic speed lines
 const OWN_ID = '__own';        // tracker key when the predicted own state carries no id
 const TRACKER_TTL = 600;       // frames a boat may vanish before its tracker is purged
+const TWO_PI = Math.PI * 2;
+
+// Goal shockwave ring: visual front synced to the physics ring the sim injects at
+// the goal mouth (server/game/simulation.js: inject(0, ±halfLength, injectGoal,
+// goal.width/2)). Radius = r0 + WAKE.waveSpeed·age; amplitude halves every
+// WAKE.dampingHalfLife seconds, same as the wave-equation field.
+const RING_SLOTS = 3;          // concurrent shockwaves (goals can't overlap faster)
+const RING_LIFE = 4.2;         // s — front has crossed most of the arena and faded
+const RING_R0 = ARENA.goal.width * 0.5;
 
 const PRESET_MULT = { low: 0.4, med: 1, medium: 1, high: 1.6 };
 
@@ -60,7 +78,7 @@ const O = {
   count: 0, vel: { x: 0, y: 0, z: 0 }, velJitter: 0, posJitter: 0,
   radial: 0, radialFlat: false, life: 1, lifeJitter: 0,
   size: 0.3, sizeJitter: 0, grow: 0, color: 0xffffff, colorJitter: 0,
-  alpha: 1, gravityMul: 1, drag: 0, dieBelowWater: false
+  alpha: 1, gravityMul: 1, drag: 0, dieBelowWater: false, pop: false
 };
 
 function resetOpts() {
@@ -71,7 +89,7 @@ function resetOpts() {
   O.life = 1; O.lifeJitter = 0;
   O.size = 0.3; O.sizeJitter = 0; O.grow = 0;
   O.color = 0xffffff; O.colorJitter = 0; O.alpha = 1;
-  O.gravityMul = 1; O.drag = 0; O.dieBelowWater = false;
+  O.gravityMul = 1; O.drag = 0; O.dieBelowWater = false; O.pop = false;
 }
 
 // Normalized boat view, reused for every boat every frame. Accepts either a decoded
@@ -121,15 +139,23 @@ function resolveVisual(visuals, id, isOwn) {
   return isOwn && visuals.own ? visuals.own : null;
 }
 
-export function createEffects(scene, quality) {
+export function createEffects(scene, quality, opts) {
   const mult = particleMultiplier(quality);
-  // Foam carries the bulk (spray + splashes + goal water); glow is flames/streaks.
+  // Foam carries the bulk (spray + splashes + rings + bubbles); glow is flames/streaks.
+  // Foam gets the sun-facing rim tint (V2 §10); additive glow is self-lit.
   const foam = new ParticleSystem(scene, {
-    capacity: Math.round(4096 * mult), blending: 'alpha', seed: 0xf0a301
+    capacity: Math.round(4096 * mult), blending: 'alpha', seed: 0xf0a301, sunRim: 0.85
   });
   const glow = new ParticleSystem(scene, {
     capacity: Math.round(2048 * mult), blending: 'additive', seed: 0x610a37
   });
+
+  // Effect-level randomness (ring/crown angles) — mulberry32, project rule.
+  const rng = mulberry32(0xeffec75);
+
+  // Preallocated goal-shockwave ring slots (V2 §4) — zero steady-state allocation.
+  const rings = [];
+  for (let i = 0; i < RING_SLOTS; i++) rings.push({ active: false, x: 0, z: 0, age: 0, acc: 0 });
 
   // Per-boat scratch: previous-frame water contact + vertical velocity (landing
   // detection), fractional-emission accumulators, alternating spray side.
@@ -141,7 +167,7 @@ export function createEffects(scene, quality) {
     if (!tr) {
       tr = {
         seen: false, onWater: false, velY: 0, side: 1, lastSeen: 0,
-        spray: 0, boost: 0, heat: 0, streak: 0
+        spray: 0, rooster: 0, boost: 0, heat: 0, streak: 0
       };
       trackers.set(id, tr);
     }
@@ -190,6 +216,23 @@ export function createEffects(scene, quality) {
     return _anchor.applyQuaternion(_q).add(_pos);
   }
 
+  // Lingering foam bubbles after big splashes (V2 §10): a handful of slow-fade
+  // surface sprites that pop (particles.js FLAG_POP). Pooled with all other foam.
+  function spawnBubbles(x, z, n) {
+    if (!(n > 0)) return;
+    resetOpts();
+    O.count = Math.min(n | 0, 24);
+    _posJit.x = 1.3; _posJit.y = 0.04; _posJit.z = 1.3;
+    O.posJitter = _posJit;
+    O.life = 2.4; O.lifeJitter = 1.1;
+    O.size = 0.16; O.sizeJitter = 0.07; O.grow = 0.03;
+    O.color = BUBBLE_COLOR; O.alpha = 0.5;
+    O.gravityMul = 0; O.drag = 0;
+    O.pop = true;
+    _tmp.set(x, 0.09, z);
+    foam.spawn(_tmp, O);
+  }
+
   function landingSplash(bs, impact) {
     const count = Math.max(6, Math.min(110, Math.round((8 + impact * 6) * mult)));
     resetOpts();
@@ -209,6 +252,110 @@ export function createEffects(scene, quality) {
     O.dieBelowWater = true;
     _tmp.set(bs.px, Math.min(bs.py, 0.35), bs.pz);
     foam.spawn(_tmp, O);
+
+    // Worthington crown (V2 §4/§10): a ring of droplets kicked up around the hull
+    // rim, height and count scaled by impact speed. Per-droplet spawn calls stay
+    // allocation-free (shared O + _tmp); landings are events, not steady state.
+    const crownN = Math.max(4, Math.min(48, Math.round((5 + impact * 2.4) * mult)));
+    const crownR = 1.1 + impact * 0.05;
+    resetOpts();
+    O.count = 1;
+    O.life = 0.55 + Math.min(impact, 20) * 0.015; O.lifeJitter = 0.2;
+    O.size = 0.3; O.sizeJitter = 0.12; O.grow = 0.9;
+    O.color = FOAM_COLOR; O.alpha = 0.95;
+    O.gravityMul = 1; O.drag = 0.6;
+    O.dieBelowWater = true;
+    const py = Math.min(bs.py, 0.3);
+    for (let i = 0; i < crownN; i++) {
+      const a = rng() * TWO_PI;
+      const cx = Math.cos(a), sz = Math.sin(a);
+      O.vel.x = bs.vx * 0.2 + cx * (1.2 + impact * 0.18);
+      O.vel.y = 3.0 + impact * 0.55 + (rng() - 0.5) * 1.5;
+      O.vel.z = bs.vz * 0.2 + sz * (1.2 + impact * 0.18);
+      _tmp.set(bs.px + cx * crownR, py, bs.pz + sz * crownR);
+      foam.spawn(_tmp, O);
+    }
+
+    if (impact > BUBBLE_MIN_IMPACT) {
+      spawnBubbles(bs.px, bs.pz, Math.round(Math.min(impact * 0.8, 14) * Math.min(mult, 1.4)));
+    }
+  }
+
+  // Public wall-splash burst (V2 §5): the conductor (main.js) samples wall probes
+  // and fires this where wave crests slap the glass. pos: {x,y,z} | Vector3 |
+  // [x,y,z]; intensity ~0..2 scales count, throw and bubble count.
+  function splashAt(pos, intensity) {
+    let px = 0, py = 0, pz = 0;
+    if (Array.isArray(pos)) { px = pos[0] ?? 0; py = pos[1] ?? 0; pz = pos[2] ?? 0; }
+    else if (pos) { px = pos.x ?? 0; py = pos.y ?? 0; pz = pos.z ?? 0; }
+    let k = typeof intensity === 'number' && Number.isFinite(intensity) ? intensity : 1;
+    if (k < 0.15) k = 0.15; else if (k > 2.5) k = 2.5;
+
+    resetOpts();
+    O.count = Math.max(4, Math.round((10 + 34 * k) * mult));
+    O.radialFlat = true; O.radial = 1.8 + 3.2 * k;
+    O.vel.y = 2.2 + 3.4 * k;
+    _velJit.x = 0.9; _velJit.y = 1.6; _velJit.z = 0.9;
+    O.velJitter = _velJit;
+    O.posJitter = 0.5;
+    O.life = 0.6 + 0.15 * k; O.lifeJitter = 0.25;
+    O.size = 0.38; O.sizeJitter = 0.18; O.grow = 1.3;
+    O.color = FOAM_COLOR; O.alpha = 0.9;
+    O.gravityMul = 0.9; O.drag = 0.8;
+    O.dieBelowWater = true;
+    _tmp.set(px, Math.max(py, 0.18), pz);
+    foam.spawn(_tmp, O);
+
+    if (k > 0.6) spawnBubbles(px, pz, Math.round((3 + 6 * k) * Math.min(mult, 1.4)));
+  }
+
+  // --- goal shockwave ring (V2 §4): foam front synced to the physics ring ----
+  function startShockwave(x, z) {
+    let slot = rings[0];
+    for (let i = 0; i < rings.length; i++) {
+      const rg = rings[i];
+      if (!rg.active) { slot = rg; break; }
+      if (rg.age > slot.age) slot = rg; // all busy: recycle the oldest
+    }
+    slot.active = true; slot.x = x; slot.z = z; slot.age = 0; slot.acc = 0;
+  }
+
+  function updateRings(dt) {
+    for (let s = 0; s < rings.length; s++) {
+      const rg = rings[s];
+      if (!rg.active) continue;
+      rg.age += dt;
+      if (rg.age >= RING_LIFE) { rg.active = false; continue; }
+      const r = RING_R0 + WAKE.waveSpeed * rg.age;             // physics front
+      const amp = Math.pow(0.5, rg.age / WAKE.dampingHalfLife); // physics fade
+      const rate = Math.min(240, 2.0 * TWO_PI * r) * amp * mult;
+      rg.acc += rate * dt;
+      let n = rg.acc | 0;
+      rg.acc -= n;
+      if (n <= 0) continue;
+      resetOpts();
+      O.count = 1;
+      O.life = 0.75; O.lifeJitter = 0.3;
+      O.size = 0.5 + r * 0.008; O.sizeJitter = 0.2; O.grow = 1.6;
+      O.color = FOAM_COLOR; O.alpha = 0.28 + 0.55 * amp;
+      O.gravityMul = 0.3; O.drag = 1.4;
+      O.posJitter = 0.35;
+      const upV = 0.7 + 1.5 * amp;
+      for (; n > 0; n--) {
+        const a = rng() * TWO_PI;
+        const cx = Math.cos(a), sz = Math.sin(a);
+        const px = rg.x + cx * r, pz = rg.z + sz * r;
+        // Clip to water the ring can actually reach: the arena, plus the goal
+        // cavity behind the mouth (the physics field reflects at these walls).
+        const inArena = Math.abs(px) < ARENA.halfWidth - 0.4 && Math.abs(pz) < ARENA.halfLength - 0.4;
+        const inGoal = Math.abs(px) < ARENA.goal.width * 0.5 - 0.3 &&
+          Math.abs(pz) < ARENA.halfLength + ARENA.goal.depth - 0.4;
+        if (!inArena && !inGoal) continue;
+        O.vel.x = cx * 1.5; O.vel.y = upV; O.vel.z = sz * 1.5;
+        _tmp.set(px, 0.12, pz);
+        foam.spawn(_tmp, O);
+      }
+    }
   }
 
   function processBoat(dt, src, visuals, isOwn, fallbackId) {
@@ -255,6 +402,33 @@ export function createEffects(scene, quality) {
         O.size = 0.3; O.sizeJitter = 0.14; O.grow = 0.8;
         O.color = FOAM_COLOR; O.alpha = 0.8;
         O.gravityMul = 0.5; O.drag = 1.5;
+        O.dieBelowWater = true;
+        foam.spawn(_anchor, O);
+      }
+    }
+
+    // -- rooster tail (V2 §4): tall stern plume above ~20 m/s. Velocity-inherited
+    // so it trails the boat, full gravity so it arcs back to the water; foam's
+    // sun-rim shader gives it the golden-hour glint.
+    if (bs.onWater && speedH > ROOSTER_MIN_SPEED) {
+      const over = speedH - ROOSTER_MIN_SPEED;
+      const rate = Math.min(140, 26 + over * 7) * mult;
+      const n = emit(tr, 'rooster', rate, dt);
+      if (n > 0) {
+        anchorWorld(group, 'stern', -1);
+        _anchor.y -= 0.2; // plume roots at the waterline behind the transom
+        resetOpts();
+        O.count = n;
+        O.vel.x = bs.vx * 0.5 - _fwd.x * (2.0 + over * 0.10);
+        O.vel.y = bs.vy * 0.4 + 5.0 + over * 0.42;
+        O.vel.z = bs.vz * 0.5 - _fwd.z * (2.0 + over * 0.10);
+        _velJit.x = 0.8; _velJit.y = 1.6; _velJit.z = 0.8;
+        O.velJitter = _velJit;
+        O.posJitter = 0.18;
+        O.life = 0.85; O.lifeJitter = 0.3;
+        O.size = 0.36; O.sizeJitter = 0.16; O.grow = 1.1;
+        O.color = FOAM_COLOR; O.alpha = 0.8;
+        O.gravityMul = 0.95; O.drag = 0.4;
         O.dieBelowWater = true;
         foam.spawn(_anchor, O);
       }
@@ -373,6 +547,9 @@ export function createEffects(scene, quality) {
     _tmp.set(px, Math.max(py, 2), pz);
     glow.spawn(_tmp, O);
 
+    // 4) lingering foam bubbles around the blast site
+    spawnBubbles(px, pz, Math.round(12 * cMult));
+
     return GOAL_SHAKE;
   }
 
@@ -397,6 +574,16 @@ export function createEffects(scene, quality) {
       const color = evt.team === 'blue' ? TEAM_COLORS.default.blue
         : evt.team === 'orange' ? TEAM_COLORS.default.orange
         : 0xffffff;
+      // Shockwave ring from the scored goal's mouth — same origin the simulation
+      // injects into the wake field ('orange' scored ⇒ blue's line at −halfLength).
+      let mouthZ;
+      if (evt.team === 'orange') mouthZ = -ARENA.halfLength;
+      else if (evt.team === 'blue') mouthZ = ARENA.halfLength;
+      else {
+        const pz = Array.isArray(evt.pos) ? (evt.pos[2] ?? 0) : evt.pos ? (evt.pos.z ?? 0) : 0;
+        mouthZ = pz < 0 ? -ARENA.halfLength : ARENA.halfLength;
+      }
+      startShockwave(0, mouthZ);
       return goalExplosion(evt.pos, color);
     }
     if (evt.kind === 'kickoff') kickoffRipple();
@@ -418,6 +605,7 @@ export function createEffects(scene, quality) {
         }
       }
     }
+    updateRings(dt);
     if (frame % TRACKER_TTL === 0) purgeTrackers();
     foam.update(dt);
     glow.update(dt);
@@ -430,5 +618,21 @@ export function createEffects(scene, quality) {
     glow.setPixelScale(canvasHeightPx, fovDeg);
   }
 
-  return { update, onEvent, goalExplosion, setPixelScale, systems: { foam, glow } };
+  // World-space sun direction for the spray rim tint (V2 §10). Call once with
+  // sky.sunDir (or pass opts.sunDir to createEffects). Vector3 | {x,y,z} | [x,y,z].
+  function setSunDir(dir) {
+    if (!dir) return;
+    let x, y, z;
+    if (Array.isArray(dir)) { x = dir[0] ?? 0; y = dir[1] ?? 1; z = dir[2] ?? 0; }
+    else { x = dir.x ?? 0; y = dir.y ?? 1; z = dir.z ?? 0; }
+    foam.setSunDir(x, y, z);
+    glow.setSunDir(x, y, z); // harmless (rim strength 0); keeps systems in lockstep
+  }
+
+  if (opts && opts.sunDir) setSunDir(opts.sunDir);
+
+  return {
+    update, onEvent, goalExplosion, splashAt, setSunDir, setPixelScale,
+    systems: { foam, glow }
+  };
 }

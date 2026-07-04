@@ -1,8 +1,12 @@
-// tests/boatSim.test.js — DESIGN.md §5 movement state machine, checklist item by item (§10).
+// tests/boatSim.test.js — DESIGN.md §5 movement state machine, checklist item by item (§10),
+// plus the DESIGN-V2 §1 steering canon.
 //
 // Sign conventions under test come straight from shared/boatSim.js's documented frame:
-// forward = body +Z, up = +Y, right = +X; steer/yaw +1 = turn right (positive rotation
-// about +up sweeps +Z toward +X). "Dodge right" must therefore kick along body +X.
+// forward = body +Z, up = +Y (+X is the PORT side — facing +Z, the pilot's right is −X).
+// STEERING CANON (V2 §1): steer/yaw +1 (D key) = CLOCKWISE seen from above = negative
+// rotation about +up (+Z sweeps toward −X; cross(fwd0, fwd1).y < 0), on surfaces AND in
+// the air. Reversing past −0.5 m/s flips the effective steer sign (car-like backing up).
+// "Dodge right" (side +1) must kick along body −X — the side steer +1 turns toward.
 //
 // Stable-surface items run on CALM water (intensity 0 ⇒ height ≡ 0, normal ≡ +Y).
 // The determinism replay runs with waves ON — createWaveField(42, 1) — plus a live
@@ -41,16 +45,29 @@ function run(st, env, n, inputFn = () => IN()) {
 }
 
 // Boat spawned at its exact buoyancy equilibrium (hull-point depth == design draft)
-// on calm water, then settled until it is quietly surface-borne.
-function settledOnWater(env, type = 'jetski') {
+// on calm water, then settled until it is quietly surface-borne. Optional z spawn
+// offset gives steering tests run-up room before the far wall.
+function settledOnWater(env, type = 'jetski', z = 0) {
   const s = BOATS[type];
-  const st = createBoatState(type, { x: 0, y: -s.buoyPoints[0][1] - s.draft, z: 0 }, 0, 0);
+  const st = createBoatState(type, { x: 0, y: -s.buoyPoints[0][1] - s.draft, z }, 0, 0);
   run(st, env, 240);
   expect(st.onSurface).toBe(true);
   expect(st.surface).toBe('water');
   expect(Math.abs(st.body.vel.y)).toBeLessThan(0.02); // genuinely settled
   return st;
 }
+
+// World forward (body +Z) straight from the state quaternion — no three.js needed.
+function fwdOf(st) {
+  const q = st.body.quat;
+  return {
+    x: 2 * (q.x * q.z + q.w * q.y),
+    y: 2 * (q.y * q.z - q.w * q.x),
+    z: 1 - 2 * (q.x * q.x + q.y * q.y)
+  };
+}
+// cross(a, b).y — the canon's turn-direction probe: < 0 ⇔ b is clockwise of a from above.
+const crossY = (a, b) => a.z * b.x - a.x * b.z;
 
 // Airborne rig: high above the water so neither buoyancy nor the arena shell touches it.
 function airborneState({ y = 15, withFlip = false, hasJump = false } = {}) {
@@ -210,25 +227,26 @@ describe('dodges', () => {
     expect(st.body.angVel.x).toBeCloseTo(MOVE.dodgeAngVel, 6);
   });
 
-  it('side dodge kicks toward the dodge side — +1 is the side yaw +1 turns toward', () => {
-    // Convention anchor: yaw +1 airborne is positive rotation about +up (+Z → +X).
+  it('side dodge kicks toward the dodge side — the side steer/yaw +1 turns toward (−X)', () => {
+    // Convention anchor (V2 canon): yaw +1 airborne is CLOCKWISE from above, i.e.
+    // NEGATIVE rotation about +up (+Z → −X). A steer +1 dodge kicks the same way.
     const env = makeEnv(0);
     const spin = airborneState({});
     step(spin, env, IN({ yaw: 1 }));
-    expect(spin.body.angVel.y).toBeGreaterThan(0);
+    expect(spin.body.angVel.y).toBeLessThan(0);
 
     const right = airborneState({ withFlip: true });
     step(right, makeEnv(0), IN({ jump: true, jumpPressed: true, steer: 1 }));
-    expect(right.body.vel.x).toBeCloseTo(MOVE.dodgeImpulse, 9);   // toward body +X = right
+    expect(right.body.vel.x).toBeCloseTo(-MOVE.dodgeImpulse, 9);  // pilot's right = body −X
     expect(Math.abs(right.body.vel.z)).toBeLessThan(1e-9);
     expect(right.body.vel.y).toBeCloseTo(-GRAVITY * DT, 9);       // vertical zeroed here too
-    // Barrel roll toward the dodge side: axis = −forward for a right dodge.
-    expect(right.body.angVel.z).toBeCloseTo(-MOVE.dodgeAngVel, 6);
+    // Barrel roll toward the dodge side: axis = +forward for a right dodge (+Y tips to −X).
+    expect(right.body.angVel.z).toBeCloseTo(MOVE.dodgeAngVel, 6);
 
     const left = airborneState({ withFlip: true });
     step(left, makeEnv(0), IN({ jump: true, jumpPressed: true, yaw: -1 }));
-    expect(left.body.vel.x).toBeCloseTo(-MOVE.dodgeImpulse, 9);
-    expect(left.body.angVel.z).toBeCloseTo(MOVE.dodgeAngVel, 6);
+    expect(left.body.vel.x).toBeCloseTo(MOVE.dodgeImpulse, 9);
+    expect(left.body.angVel.z).toBeCloseTo(-MOVE.dodgeAngVel, 6);
   });
 
   it('backflip gets the backDodgeMul impulse boost', () => {
@@ -344,6 +362,57 @@ describe('supersonic flag', () => {
     put(MOVE.supersonicSpeed - MOVE.supersonicHysteresis - 0.5);     // below the release point
     step(st, env);
     expect(st.supersonic).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// DESIGN-V2 §1 — steering canon: steer +1 = clockwise from above, car-like reverse
+// ---------------------------------------------------------------------------
+
+describe('steering canon (V2 §1)', () => {
+  it('forward drive, steer +1 turns CLOCKWISE from above: cross(fwd0, fwd1).y < 0', () => {
+    const env = makeEnv(0);
+    const st = settledOnWater(env, 'jetski', -55);   // run-up room before the far wall
+    let sp = 0;
+    for (let i = 0; i < 600 && sp < 15; i++) {       // the §1 probe speed: ~15 m/s
+      step(st, env, IN({ throttle: 1 }));
+      sp = Math.hypot(st.body.vel.x, st.body.vel.z);
+    }
+    expect(sp).toBeGreaterThanOrEqual(15);
+    const f0 = fwdOf(st);
+    run(st, env, 60, () => IN({ throttle: 1, steer: 1 }));  // 1 s of D
+    const f1 = fwdOf(st);
+    expect(crossY(f0, f1)).toBeLessThan(-0.1);       // nose swung +Z → −X (screen right)
+  });
+
+  it('reversing, steer +1 turns COUNTERCLOCKWISE — effective steer flips like a car', () => {
+    const env = makeEnv(0);
+    const st = settledOnWater(env);
+    run(st, env, 180, () => IN({ throttle: -1 }));   // back up well past the −0.5 m/s deadband
+    const f0 = fwdOf(st);
+    const vF = st.body.vel.x * f0.x + st.body.vel.z * f0.z;
+    expect(vF).toBeLessThan(-0.5);                   // genuinely reversing
+    run(st, env, 60, () => IN({ throttle: -1, steer: 1 }));
+    const f1 = fwdOf(st);
+    expect(crossY(f0, f1)).toBeGreaterThan(0.1);     // heading change is CCW while backing
+  });
+
+  it('air yaw +1 follows the same convention: negative rotation about +up', () => {
+    const env = makeEnv(0);
+    const st = airborneState({});
+    const f0 = fwdOf(st);
+    run(st, env, 30, () => IN({ yaw: 1 }));
+    expect(st.body.angVel.y).toBeLessThan(0);        // clockwise spin from above
+    const f1 = fwdOf(st);
+    expect(crossY(f0, f1)).toBeLessThan(0);          // and the heading actually moved that way
+  });
+
+  it('side dodge kicks toward the side steer +1 turns toward (canon-consistent)', () => {
+    // Facing +Z, steer +1 turns the nose toward −X; a steer +1 dodge must kick −X too.
+    const st = airborneState({ withFlip: true });
+    step(st, makeEnv(0), IN({ jump: true, jumpPressed: true, steer: 1 }));
+    expect(st.body.vel.x).toBeLessThan(0);
+    expect(Math.abs(st.body.vel.x)).toBeCloseTo(MOVE.dodgeImpulse, 9);
   });
 });
 

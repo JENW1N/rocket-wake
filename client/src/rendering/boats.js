@@ -1,22 +1,58 @@
-// Rocket Wake — procedural boat meshes (DESIGN.md §9).
+// Rocket Wake — boat meshes (DESIGN.md §9 + DESIGN-V2 §6).
 //
-// Fairness contract: every boat's visual silhouette fits EXACTLY inside
-// BOATS[type].hitbox ([length z, width x, height y], FULL extents, origin at the
-// hitbox center, +Z forward, +Y up). The extreme details are deliberately placed
-// ON the box faces: rub rails / pontoon tubes touch ±width/2, bow tip and stern
-// (or outboard cowl) touch ±length/2, keel touches −height/2 and the tallest
-// fitting (grips / windshield / bimini / radar arch) touches +height/2.
+// V2: createBoatMesh still returns a Group SYNCHRONOUSLY containing the v1
+// procedural boat, then swaps in the real GLB model (+ PBR texture set) once
+// it has loaded — one GLTF parse + one texture set per type, ever (promise
+// cache); every subsequent boat clones from the cache. In Node (tests /
+// headless smoke imports) the loader never starts and the procedural boat
+// simply stays — the module imports clean with no DOM.
 //
-// Team color appears only as accent stripes (rub rail, deck stripe, fascia) plus
-// one tinted region (seat / cowl / canvas / roof) — hull bases stay cream,
-// graphite and brushed metal so the fleet reads nautical.
+// Fairness contract (unchanged): BOATS[type].hitbox ([length z, width x,
+// height y], FULL extents, origin at the hitbox center, +Z forward, +Y up) is
+// the physics truth. Real models are scaled UNIFORMLY so their length equals
+// hitbox[0] exactly; width/height may differ slightly from the box — physics
+// and hitboxes are untouched.
+//
+// Team identity on real models stays classy: a thin glowing rub-rail strip
+// hugging each hull side + the team pennant. The model textures dominate.
 
 import {
-  BoxGeometry, BufferAttribute, BufferGeometry, CapsuleGeometry, CatmullRomCurve3,
-  Color, CylinderGeometry, DoubleSide, ExtrudeGeometry, Group, Mesh,
-  MeshPhysicalMaterial, Shape, TorusGeometry, TubeGeometry, Vector3
+  ACESFilmicToneMapping, BoxGeometry, BufferAttribute, BufferGeometry,
+  CapsuleGeometry, CatmullRomCurve3, Color, CylinderGeometry, DirectionalLight,
+  DoubleSide, ExtrudeGeometry, Group, HemisphereLight, Mesh,
+  MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, RepeatWrapping,
+  Scene, Shape, SRGBColorSpace, TextureLoader, TorusGeometry, TubeGeometry,
+  Vector3, WebGLRenderer
 } from 'three';
 import { BOATS } from '../../../shared/constants.js';
+
+// ---------------------------------------------------------------------------
+// MODEL_TUNE — per-type orientation / waterline / scale correction. THE
+// orchestrator screenshot pass edits ONLY these numbers, so keep this table
+// first in the file and trivially editable.
+//
+//   yawOffset  radians about +Y, applied first, so the bow faces local +Z
+//              (chase camera sits behind −Z). Current values are measured
+//              best guesses: all four GLBs are Z-long; jetski/speedboat taper
+//              (and carry their tall bits) toward +Z ⇒ bow already at +Z,
+//              while pontoon (bimini) and yacht (arch + narrow end at −Z)
+//              face backwards ⇒ half-turn.
+//   yOffset    metres added after seating the keel on the hitbox floor
+//              (−hitbox_height/2). Positive lifts the hull out of the water.
+//   extraScale multiplier on top of the length-normalizing uniform scale
+//              (at 1.0 the model length == BOATS[type].hitbox[0] exactly).
+
+export const MODEL_TUNE = {
+  jetski:    { yawOffset: 0,       yOffset: 0, extraScale: 1 },
+  speedboat: { yawOffset: 0,       yOffset: 0, extraScale: 1 },
+  pontoon:   { yawOffset: Math.PI, yOffset: 0, extraScale: 1 },
+  yacht:     { yawOffset: Math.PI, yOffset: 0, extraScale: 1 }
+};
+
+const MODEL_URL_BASE = '/models/'; // vite publicDir=assets ⇒ client/assets/models/* served here
+
+const isBrowser = () =>
+  typeof window !== 'undefined' && typeof document !== 'undefined';
 
 // ---------------------------------------------------------------------------
 // materials — one set per boat instance (team color baked in)
@@ -496,5 +532,318 @@ export function createBoatMesh(type, teamColorHex) {
       o.receiveShadow = opaque;
     }
   });
+
+  // V2: swap the procedural placeholder for the real GLB model when it lands.
+  // Never in Node — relative-URL fetch has no meaning there and tests want
+  // the deterministic procedural mesh anyway.
+  if (isBrowser()) {
+    ensureModel(type)
+      .then((asset) => swapInModel(g, teamColorHex, dims, asset))
+      .catch((err) => warnModelOnce(type, err));
+  }
   return g;
+}
+
+// ---------------------------------------------------------------------------
+// V2 real-model pipeline (DESIGN-V2 §6)
+// ---------------------------------------------------------------------------
+
+const modelCache = new Map();   // type -> Promise<{geometry, material, railGeoms, sternRailY}>
+const warnedModels = new Set();
+
+function warnModelOnce(type, err) {
+  if (warnedModels.has(type)) return;
+  warnedModels.add(type);
+  console.warn(`boats: keeping procedural ${type} — model load failed`, err);
+}
+
+// One load per type, ever. The promise itself is cached, so concurrent
+// createBoatMesh calls share the in-flight load.
+function ensureModel(type) {
+  let p = modelCache.get(type);
+  if (!p) {
+    p = loadModel(type);
+    p.catch(() => {}); // every consumer attaches its own catch; keep the cache slot quiet
+    modelCache.set(type, p);
+  }
+  return p;
+}
+
+async function loadModel(type) {
+  const def = BOATS[type];
+  const [geometry, textures] = await Promise.all([
+    loadModelGeometry(type, def),
+    loadTextureSet(type)
+  ]);
+  const material = buildModelMaterial(textures);
+  const { railGeoms, sternRailY } = extractRails(geometry, def.hitbox[0] / 2);
+  return { geometry, material, railGeoms, sternRailY };
+}
+
+// Load the GLB, bake node transforms, orient bow to +Z, scale so model length
+// == hitbox length EXACTLY, seat the keel on the hitbox floor. All baked into
+// the geometry once, so instances are plain clones with identity transforms.
+async function loadModelGeometry(type, def) {
+  // lazy: GLTFLoader (three/addons) only ever touches the bundle in-browser
+  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+  const gltf = await new GLTFLoader().loadAsync(`${MODEL_URL_BASE}${type}/model.glb`);
+  gltf.scene.updateMatrixWorld(true);
+  let source = null;
+  gltf.scene.traverse((o) => { if (!source && o.isMesh) source = o; });
+  if (!source) throw new Error(`model.glb for "${type}" contains no mesh`);
+
+  const geo = source.geometry;
+  geo.applyMatrix4(source.matrixWorld); // bake the node hierarchy transform
+
+  const tune = MODEL_TUNE[type] || { yawOffset: 0, yOffset: 0, extraScale: 1 };
+  if (tune.yawOffset) geo.rotateY(tune.yawOffset);
+  geo.computeBoundingBox();
+  let bb = geo.boundingBox;
+  // long axis must be Z; if the model is X-long after the tuned yaw, quarter-turn it (+X → +Z)
+  if (bb.max.x - bb.min.x > bb.max.z - bb.min.z) {
+    geo.rotateY(-Math.PI / 2);
+    geo.computeBoundingBox();
+    bb = geo.boundingBox;
+  }
+
+  const s = (def.hitbox[0] / (bb.max.z - bb.min.z)) * (tune.extraScale || 1);
+  geo.scale(s, s, s); // uniform — fairness, no squash
+  geo.computeBoundingBox();
+  bb = geo.boundingBox;
+  geo.translate(
+    -(bb.min.x + bb.max.x) / 2,
+    -bb.min.y - def.hitbox[2] / 2 + (tune.yOffset || 0),
+    -(bb.min.z + bb.max.z) / 2
+  );
+  geo.computeBoundingBox();
+
+  // These GLBs ship position+normal only — box-project UVs so the texture
+  // set has coordinates to land on (~1.25 tiles along the hull length).
+  if (!geo.attributes.uv) generateBoxUVs(geo, 1.25 / def.hitbox[0]);
+  return geo;
+}
+
+// Per-vertex tri-planar projection: each vertex picks the plane of its
+// dominant normal axis. Seams land where surfaces turn — invisible under
+// detail-scale boat textures, and it gives normal/roughness maps real UVs.
+// (three derives tangents in-shader from these UVs; no tangent attr needed.)
+function generateBoxUVs(geo, uvScale) {
+  const pos = geo.attributes.position;
+  const nor = geo.attributes.normal;
+  const uv = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    const ax = Math.abs(nor.getX(i));
+    const ay = Math.abs(nor.getY(i));
+    const az = Math.abs(nor.getZ(i));
+    let u, v;
+    if (ax >= ay && ax >= az) { u = pos.getZ(i); v = pos.getY(i); }
+    else if (ay >= az)        { u = pos.getX(i); v = pos.getZ(i); }
+    else                      { u = pos.getX(i); v = pos.getY(i); }
+    uv[2 * i] = u * uvScale;
+    uv[2 * i + 1] = v * uvScale;
+  }
+  geo.setAttribute('uv', new BufferAttribute(uv, 2));
+}
+
+async function loadTextureSet(type) {
+  const loader = new TextureLoader();
+  // individual texture 404s degrade gracefully instead of killing the model
+  const grab = (name) => loader.loadAsync(`${MODEL_URL_BASE}${type}/${name}`).catch(() => null);
+  const [map, normalMap, roughnessMap, metalnessMap] = await Promise.all([
+    grab('diffuse.jpg'), grab('normal.png'), grab('roughness.png'), grab('metallic.png')
+  ]);
+  if (map) map.colorSpace = SRGBColorSpace;
+  for (const t of [map, normalMap, roughnessMap, metalnessMap]) {
+    if (t) { t.wrapS = RepeatWrapping; t.wrapT = RepeatWrapping; }
+  }
+  return { map, normalMap, roughnessMap, metalnessMap };
+}
+
+function buildModelMaterial(t) {
+  return new MeshStandardMaterial({
+    color: 0xffffff,
+    map: t.map || null,
+    normalMap: t.normalMap || null,
+    roughnessMap: t.roughnessMap || null,
+    metalnessMap: t.metalnessMap || null,
+    // with maps present the scalars are multipliers (glTF convention) —
+    // keep them 1; without maps fall back to sane gel-coat values
+    roughness: t.roughnessMap ? 1 : 0.48,
+    metalness: t.metalnessMap ? 1 : 0.06,
+    envMapIntensity: 1.2 // scene.environment set by main.js
+  });
+}
+
+// Trace the sheer line (deck edge at the hull's widest x) along z on the baked
+// geometry and build one thin tube per side — the glowing team rub-rail.
+// Cached per type alongside the geometry; only the trim MATERIAL is per boat.
+function extractRails(geo, hL) {
+  const pos = geo.attributes.position;
+  const NB = 24;
+  const z0 = -hL * 0.92;
+  const z1 = hL * 0.80; // stop before the bow taper pinches the curve
+  const step = (z1 - z0) / (NB - 1);
+  const binX = new Float32Array(NB);
+  const binY = new Float32Array(NB).fill(-Infinity);
+  for (let i = 0; i < pos.count; i++) {
+    const b = Math.round((pos.getZ(i) - z0) / step);
+    if (b < 0 || b >= NB) continue;
+    const ax = Math.abs(pos.getX(i));
+    if (ax > binX[b]) binX[b] = ax;
+  }
+  // second pass: highest y among the near-widest vertices ⇒ the deck edge
+  for (let i = 0; i < pos.count; i++) {
+    const b = Math.round((pos.getZ(i) - z0) / step);
+    if (b < 0 || b >= NB) continue;
+    if (Math.abs(pos.getX(i)) >= binX[b] * 0.9) {
+      const y = pos.getY(i);
+      if (y > binY[b]) binY[b] = y;
+    }
+  }
+  for (let b = 0; b < NB; b++) { // fill any empty bins from their neighbour
+    if (binX[b] === 0 || binY[b] === -Infinity) {
+      binX[b] = b > 0 ? binX[b - 1] : hL * 0.2;
+      binY[b] = b > 0 ? binY[b - 1] : 0;
+    }
+  }
+  const sx = new Float32Array(NB);
+  const sy = new Float32Array(NB);
+  for (let b = 0; b < NB; b++) { // 3-tap smooth kills vertex-sampling jitter
+    const a = Math.max(0, b - 1), c = Math.min(NB - 1, b + 1);
+    sx[b] = (binX[a] + binX[b] + binX[c]) / 3;
+    sy[b] = (binY[a] + binY[b] + binY[c]) / 3;
+  }
+  const railR = 0.012 + hL * 0.006;
+  const railGeoms = [];
+  for (const side of [1, -1]) {
+    const pts = [];
+    for (let b = 0; b < NB; b++) {
+      pts.push(new Vector3(side * (sx[b] + railR * 0.5), sy[b] - railR * 1.4, z0 + b * step));
+    }
+    railGeoms.push(new TubeGeometry(new CatmullRomCurve3(pts, false, 'centripetal'), 48, railR, 6, false));
+  }
+  return { railGeoms, sternRailY: sy[0] };
+}
+
+// Replace the procedural placeholder children with the real model. The group
+// itself (and its userData anchors) is untouched, so main.js rigs, name tags
+// and effects keep working mid-swap. Geometry + hull material + rail geometry
+// are SHARED from the per-type cache; only the trim/pennant materials are
+// per-instance (team color).
+function swapInModel(group, teamColorHex, dims, asset) {
+  if (group.userData.realModel) return;
+  group.userData.realModel = true;
+
+  // dispose the per-instance placeholder (geometries + its private material set)
+  const oldKids = group.children.slice();
+  const oldMats = new Set();
+  for (let i = 0; i < oldKids.length; i++) {
+    group.remove(oldKids[i]);
+    oldKids[i].traverse((o) => {
+      if (o.isMesh) {
+        o.geometry.dispose();
+        const m = o.material;
+        if (Array.isArray(m)) { for (let k = 0; k < m.length; k++) oldMats.add(m[k]); }
+        else if (m) oldMats.add(m);
+      }
+    });
+  }
+  oldMats.forEach((m) => m.dispose());
+
+  const hull = new Mesh(asset.geometry, asset.material);
+  hull.castShadow = true;
+  hull.receiveShadow = true;
+  group.add(hull);
+
+  // team identity: thin glowing rub-rail strips hugging the hull sides
+  const team = new Color(teamColorHex);
+  const trimMat = new MeshStandardMaterial({
+    color: team.clone().multiplyScalar(0.35),
+    emissive: team,
+    emissiveIntensity: 0.85, // subtle bloom pickup, not a light bar
+    roughness: 0.35,
+    metalness: 0.3
+  });
+  for (let i = 0; i < asset.railGeoms.length; i++) {
+    group.add(new Mesh(asset.railGeoms[i], trimMat));
+  }
+
+  // the team pennant rides along on the real model too
+  const pennantMats = {
+    metal: new MeshStandardMaterial({ color: 0xc9cfd6, metalness: 0.92, roughness: 0.36 }),
+    flag: new MeshStandardMaterial({ color: team, roughness: 0.6, side: DoubleSide })
+  };
+  const baseY = clamp(asset.sternRailY, -dims.hH * 0.3, dims.hH - 0.45);
+  addPennant(group, pennantMats, 0, baseY, -dims.hL * 0.88, dims.hH - 0.05);
+}
+
+// ---------------------------------------------------------------------------
+// lobby thumbnails (DESIGN-V2 §6/§9) — one offscreen render per type, cached
+// ---------------------------------------------------------------------------
+
+const thumbCache = new Map(); // type -> Promise<dataURL>
+const THUMB_W = 256;
+const THUMB_H = 160;
+// 1×1 transparent PNG — non-browser callers get a valid (blank) <img> src
+const THUMB_BLANK =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+export function getBoatThumbnail(type) {
+  if (!BOATS[type]) {
+    return Promise.reject(new Error(`getBoatThumbnail: unknown boat type "${type}"`));
+  }
+  let p = thumbCache.get(type);
+  if (!p) {
+    p = renderBoatThumbnail(type);
+    p.catch(() => {}); // cached promise stays quiet; callers handle their copy
+    thumbCache.set(type, p);
+  }
+  return p;
+}
+
+async function renderBoatThumbnail(type) {
+  if (!isBrowser()) return THUMB_BLANK;
+
+  const group = createBoatMesh(type, 0x53d6ff); // neutral aqua trim — lobby card tints itself
+  try {
+    // createBoatMesh registered its swap .then on the same cached promise
+    // BEFORE this await, so the real hull is already in `group` when this
+    // resolves; on failure we simply shoot the procedural placeholder.
+    await ensureModel(type);
+  } catch { /* placeholder thumbnail */ }
+
+  const renderer = new WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  try {
+    renderer.setPixelRatio(1);
+    renderer.setSize(THUMB_W, THUMB_H);
+    renderer.toneMapping = ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+
+    const scene = new Scene(); // background stays null ⇒ transparent card
+    scene.add(group);
+    const key = new DirectionalLight(0xfff1dc, 3.2); // warm key, golden-hour kin
+    key.position.set(2.2, 3.1, 2.6);
+    scene.add(key);
+    const rim = new DirectionalLight(0x9cc8ff, 1.1);
+    rim.position.set(-2.6, 1.4, -2.2);
+    scene.add(rim);
+    scene.add(new HemisphereLight(0xcfe4ff, 0x2c3238, 0.85));
+
+    const [L, W, H] = BOATS[type].hitbox;
+    const cam = new PerspectiveCamera(30, THUMB_W / THUMB_H, 0.05, 100);
+    const radius = 0.5 * Math.hypot(L, W, H);
+    const fovV = (cam.fov * Math.PI) / 180;
+    const fovH = 2 * Math.atan(Math.tan(fovV / 2) * cam.aspect);
+    const dist = (radius / Math.sin(Math.min(fovV, fovH) / 2)) * 1.04;
+    cam.position.set(0.84, 0.5, 1.0).normalize().multiplyScalar(dist); // 3/4 hero, bow toward camera
+    cam.lookAt(0, -H * 0.06, 0);
+
+    renderer.render(scene, cam);
+    return renderer.domElement.toDataURL('image/png');
+  } finally {
+    // context loss frees every GPU copy this throwaway renderer made; the
+    // cached geometry/material stay valid CPU-side for the live renderer.
+    renderer.dispose();
+    renderer.forceContextLoss();
+  }
 }

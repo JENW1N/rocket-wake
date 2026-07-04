@@ -219,19 +219,20 @@ export function botInput(sim, boatState, ballState, difficulty, tick) {
   const fl = Math.hypot(fx, fz);
   if (fl > 1e-4) { fx /= fl; fz /= fl; } else { fx = 0; fz = 1; }
 
-  // Signed angle boat-forward → drive target. Positive = target on the
-  // positive-yaw side (rotation about +Y carrying +Z toward +X).
+  // Signed angle boat-forward → drive target, measured in STEER space (V2 §1 canon:
+  // steer +1 = clockwise from above, +Z toward −X). Positive = target on the
+  // steer=+1 side, so inp.steer = k·angT turns toward the target with no sign flip.
   let dx = brain.tx - pos.x, dz = brain.tz - pos.z;
   const distT = Math.hypot(dx, dz);
   if (distT > 1e-4) { dx /= distT; dz /= distT; } else { dx = fx; dz = fz; }
-  const angT = Math.atan2(fz * dx - fx * dz, fx * dx + fz * dz);
+  const angT = Math.atan2(fx * dz - fz * dx, fx * dx + fz * dz);
 
-  // Same signed angle to the ball itself (dodge aim + facing the play).
+  // Same steer-space signed angle to the ball itself (dodge aim + facing the play).
   const bdx = ballP.x - pos.x, bdy = ballP.y - pos.y, bdz = ballP.z - pos.z;
   const ballDist = Math.max(Math.hypot(bdx, bdy, bdz), 1e-4);
   const ballDistXZ = Math.max(Math.hypot(bdx, bdz), 1e-4);
   const angBall = Math.atan2(
-    fz * (bdx / ballDistXZ) - fx * (bdz / ballDistXZ),
+    fx * (bdz / ballDistXZ) - fz * (bdx / ballDistXZ),
     fx * (bdx / ballDistXZ) + fz * (bdz / ballDistXZ)
   );
 
@@ -241,6 +242,35 @@ export function botInput(sim, boatState, ballState, difficulty, tick) {
   inp.steer = clamp1(angT * 2.2);
   inp.yaw = inp.steer;
   inp.slide = !!boatState.onSurface && Math.abs(angT) > 1.9; // powerslide the U-turn
+
+  // Shot line: ball → enemy goal center (XZ, unit). Used to decide whether a
+  // touch RIGHT NOW would send the ball goalward — contact direction is what
+  // scores, not proximity.
+  let shotX = -ballP.x, shotZ = -ownGoalZ - ballP.z;
+  const shotLen = Math.hypot(shotX, shotZ);
+  if (shotLen > 1e-4) { shotX /= shotLen; shotZ /= shotLen; }
+  else { shotX = 0; shotZ = ownGoalZ > 0 ? -1 : 1; }
+  const shotAlign = (bdx / ballDistXZ) * shotX + (bdz / ballDistXZ) * shotZ;
+  const fwdAlign = fx * shotX + fz * shotZ;
+
+  // Finishing: the standoff point is a STAGING target, not a shooting line.
+  // Once the bot is on the far side of the ball (driving through it is goalward),
+  // steer through the ball itself with a small lead so the touch aims at the net.
+  if (brain.role === 'attack' && boatState.onSurface && shotAlign > 0.55 && ballDistXZ < 26) {
+    const spd = Math.max(Math.hypot(vel.x, vel.z), 8);
+    const tau = Math.min(0.5, ballDistXZ / spd);
+    let lx = ballP.x + ballV.x * tau - pos.x;
+    let lz = ballP.z + ballV.z * tau - pos.z;
+    const ll = Math.hypot(lx, lz);
+    if (ll > 1e-4) { lx /= ll; lz /= ll; } else { lx = fx; lz = fz; }
+    const angShoot = Math.atan2(fx * lz - fz * lx, fx * lx + fz * lz);
+    inp.steer = clamp1(angShoot * 2.6);
+    inp.yaw = inp.steer;
+    inp.slide = false;
+    if (brain.allowBoost && boatState.boost > 6 && Math.abs(angShoot) < 0.15 && ballDistXZ > 6) {
+      inp.boost = true; // committed shot run — close the gap hard
+    }
+  }
 
   if (brain.role === 'rotate' && distT < 6) {
     // Holding the back post: face the play, keep the throttle light.
@@ -289,7 +319,10 @@ export function botInput(sim, boatState, ballState, difficulty, tick) {
     brain.jumpTick < 0 && now >= brain.cooldownUntil && brain.dodgeArmed &&
     brain.role !== 'rotate' && !!boatState.onSurface &&
     ballDist < stats.hitbox[0] * 0.5 + BALL.radius + 4.5 &&
-    closing > 3 && Math.abs(angBall) < 0.3 && bdy < 4.5
+    closing > 3 && Math.abs(angBall) < 0.3 && bdy < 4.5 &&
+    // Attackers only poke when the poke is goalward (defenders clear any way
+    // they can) — un-aimed dodges are what bury the ball in corners.
+    (brain.role !== 'attack' || fwdAlign > 0.25)
   ) {
     brain.jumpTick = now;
     brain.dodgeTick = now + 3 + Math.round((1 - diff.dodgeSkill) * 5);

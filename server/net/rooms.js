@@ -6,12 +6,23 @@
 // and input messages are rate-limited per client before they reach the sim.
 
 import crypto from 'node:crypto';
-import { AI, BOATS, MATCH, NET, WAVES } from '../../shared/constants.js';
+import { AI, BOATS, MATCH, NET, TICK_RATE, WAVES } from '../../shared/constants.js';
 import { MSG, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { Simulation } from '../game/simulation.js';
 
 const MAX_MSG_BYTES = 4096;         // inputs are ~80 bytes; anything huge is garbage
 const LOBBY_RETURN_MS = 10000;      // end-screen dwell before the room returns to lobby
+
+// Server-measured per-player RTT (the client's own rttMs is client-side only; the
+// scoreboard needs everyone's). A ws-level ping frame carrying its send timestamp is
+// piggybacked on each app-level MSG.PING; the protocol-mandated pong echoes the exact
+// payload, so a sample is only accepted when it matches the one probe in flight —
+// unsolicited/forged pong frames and the index.js heartbeat's empty-payload pongs
+// can't pollute the measurement.
+const RTT_EMA = 0.3;                // smoothing toward new samples
+const RTT_PROBE_MIN_MS = 900;       // min gap between probes (clients ping every 2 s)
+const RTT_PROBE_STALE_MS = 10000;   // an unanswered probe is abandoned after this
+const LOBBY_PING_REFRESH_TICKS = 2 * TICK_RATE; // ping-only lobby refresh cadence
 const MAX_NAME_LEN = 20;
 const BOT_SUFFIX = ' 🤖';
 const BOT_NAMES = ['Bot Skipper', 'Bot Buoy', 'Bot Gull', 'Bot Anchor', 'Bot Drift', 'Bot Wake'];
@@ -90,6 +101,8 @@ export class Room {
     this.botNameCounter = 0;
     this._simDirty = false;       // matchLength/botSkill changed since sim construction
     this._lobbyReturnTimer = null; // pending post-match return to the lobby
+    this._rttDirty = false;       // a displayed ping changed since the last lobby broadcast
+    this._pingRefreshTicks = 0;   // cadence counter for ping-only lobby refreshes
 
     this.sim = this._buildSim();
   }
@@ -100,6 +113,7 @@ export class Room {
     ws.on('message', (data, isBinary) => this._onMessage(ws, data, isBinary));
     ws.on('close', () => this._onClose(ws));
     ws.on('error', () => { try { ws.close(); } catch { /* already dead */ } });
+    ws.on('pong', (data) => this._onWsPong(ws, data));
   }
 
   // One 60 Hz step; called by the index.js loop. Drains sim events and broadcasts
@@ -116,6 +130,13 @@ export class Room {
         // lobby overlay is the only START sender, and it only shows in 'lobby'.
         if (e.kind === 'matchEnd') this._scheduleLobbyReturn();
       }
+    }
+    // Ping freshness: lobby entries carry each human's server-measured rttMs.
+    // Rebroadcast on a slow cadence, and only when a rounded value actually moved,
+    // so the scoreboard stays live without spamming clients per measurement.
+    if (++this._pingRefreshTicks >= LOBBY_PING_REFRESH_TICKS) {
+      this._pingRefreshTicks = 0;
+      if (this._rttDirty) this.broadcastLobby();
     }
   }
 
@@ -150,6 +171,8 @@ export class Room {
       if (ws.readyState === ws.OPEN) {
         ws.send(JSON.stringify({ t: MSG.PONG, cts, st: r3(this.sim.simTime) }));
       }
+      const pinger = this.byWs.get(ws);
+      if (pinger) this._probeRtt(pinger);   // ride the client's ping cadence
       return;
     }
 
@@ -210,7 +233,10 @@ export class Room {
       ws,
       rlWindowEnd: 0,
       rlCount: 0,
-      graceTimer: null
+      graceTimer: null,
+      rttMs: null,          // EMA of server-measured ws-level RTT; null = no sample yet
+      rttProbeAt: 0,        // Date.now() when the in-flight probe was sent
+      rttPending: null      // exact payload the pong must echo; null = none in flight
     };
     this.players.set(id, p);
     this.byWs.set(ws, p);
@@ -230,6 +256,9 @@ export class Room {
     p.ws = ws;
     p.rlWindowEnd = 0;
     p.rlCount = 0;
+    p.rttMs = null;         // new socket, possibly a new network path — measure afresh
+    p.rttProbeAt = 0;
+    p.rttPending = null;
     p.name = cleanName(msg.name, p.name);
     this.byWs.set(ws, p);
 
@@ -279,6 +308,33 @@ export class Room {
     if (!input) return;
     const seq = typeof msg.seq === 'number' && Number.isFinite(msg.seq) ? msg.seq : undefined;
     this.sim.setInput(p.boatId, input, seq);
+  }
+
+  // --- server-side RTT (ws-level ping/pong, one probe in flight per player) -----
+
+  _probeRtt(p) {
+    const now = Date.now();
+    if (p.rttPending !== null && now - p.rttProbeAt < RTT_PROBE_STALE_MS) return;
+    if (now - p.rttProbeAt < RTT_PROBE_MIN_MS) return;   // ping-spammers get no frame amplification
+    const ws = p.ws;
+    if (!ws || ws.readyState !== ws.OPEN || typeof ws.ping !== 'function') return;
+    p.rttProbeAt = now;
+    p.rttPending = String(now);
+    try { ws.ping(p.rttPending); } catch { p.rttPending = null; }
+  }
+
+  _onWsPong(ws, data) {
+    const p = this.byWs.get(ws);
+    if (!p || p.rttPending === null) return;
+    let payload = '';
+    try { payload = data ? data.toString() : ''; } catch { return; }
+    if (payload !== p.rttPending) return;   // heartbeat pong (empty) / stale / forged
+    p.rttPending = null;
+    const rtt = Date.now() - p.rttProbeAt;
+    if (rtt < 0 || rtt > RTT_PROBE_STALE_MS) return;
+    const prevShown = p.rttMs === null ? -1 : Math.round(p.rttMs);
+    p.rttMs = p.rttMs === null ? rtt : p.rttMs + (rtt - p.rttMs) * RTT_EMA;
+    if (Math.round(p.rttMs) !== prevShown) this._rttDirty = true;
   }
 
   // --- lobby config ---------------------------------------------------------------
@@ -537,16 +593,20 @@ export class Room {
         team: p.team,
         bot: !p.connected,
         ready: p.connected,
-        host: p.host
+        host: p.host,
+        // Server-measured RTT (ms, rounded); null until the first sample lands or
+        // while a bot drives the boat (disconnected humans have no live socket).
+        ping: p.connected && p.rttMs !== null ? Math.round(p.rttMs) : null
       });
     }
     for (const b of this.bots) {
-      players.push({ id: b.boatId, name: b.name, boat: b.type, team: b.team, bot: true, ready: true, host: false });
+      players.push({ id: b.boatId, name: b.name, boat: b.type, team: b.team, bot: true, ready: true, host: false, ping: null });
     }
     return { t: MSG.LOBBY, players, settings: this.settings, phase: simPhase(this.sim) };
   }
 
   broadcastLobby() {
+    this._rttDirty = false;   // every lobby broadcast carries the freshest pings
     this.broadcast(this._lobbyPayload());
   }
 

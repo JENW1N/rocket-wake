@@ -5,7 +5,9 @@
 //                clock, phase, count, pingMs });          // per frame, all fields optional
 //   hud.updateNameTags([{ name, screenX, screenY, visible, team }, …]); // per frame, pooled
 //   hud.showGoal(team, scorerName?)                       // team: 'blue'|'orange'|0|1
-//   hud.showMatchEnd(winnerTeam, [blue, orange])
+//   hud.showMatchEnd(winnerTeam, [blue, orange], opts?)   // opts: { isHost, onRematch, onLeave }
+//   hud.setMatchEndHost(bool) / hud.hideMatchEnd()        // end-panel host flip / dismiss
+//   hud.showReplay(info) / hud.hideReplay()               // V2 §7 letterbox + REPLAY badge + scorer
 //   hud.showBanner(text, sub, team|null, holdMs?)         // generic sweep banner
 //   hud.showHint(text) / hud.hideHint()                   // spectate / waiting states
 //   hud.setVisible(bool); hud.destroy();
@@ -178,6 +180,75 @@ const CSS = `
 }
 #rw-hud .rw-hint.show { display: block; }
 
+/* ---- replay letterbox (V2 §7) ---- */
+#rw-hud .rw-lb {
+  position: absolute; left: 0; right: 0; height: 11vh; background: #000;
+  z-index: 6; transition: transform 320ms cubic-bezier(0.3, 0.9, 0.2, 1);
+}
+#rw-hud .rw-lb-top { top: 0; transform: translateY(-102%); }
+#rw-hud .rw-lb-bot { bottom: 0; transform: translateY(102%); }
+#rw-hud.rw-replaying .rw-lb-top, #rw-hud.rw-replaying .rw-lb-bot { transform: translateY(0); }
+#rw-hud .rw-replay-badge {
+  position: absolute; top: calc(11vh + 16px); left: 26px; z-index: 7;
+  display: none; align-items: center; gap: 9px;
+  font-size: 14px; font-weight: 800; font-style: italic; letter-spacing: 5px;
+  color: #fff; text-shadow: 0 0 14px rgba(255, 255, 255, 0.4);
+}
+#rw-hud.rw-replaying .rw-replay-badge { display: flex; }
+#rw-hud .rw-replay-badge::before {
+  content: ''; width: 10px; height: 10px; border-radius: 50%;
+  background: #ff3b3b; box-shadow: 0 0 10px #ff3b3b;
+  animation: rw-blink 1s steps(2) infinite;
+}
+@keyframes rw-blink { 50% { opacity: 0.25; } }
+#rw-hud .rw-replay-scorer {
+  position: absolute; bottom: calc(11vh + 14px); left: 50%; transform: translateX(-50%);
+  z-index: 7; display: none; padding: 5px 18px 7px; white-space: nowrap;
+  font-size: 16px; font-weight: 800; font-style: italic; letter-spacing: 3px;
+  color: #fff; text-shadow: 0 0 16px var(--rw-replay-c, rgba(150, 210, 255, 0.9));
+  border-bottom: 3px solid var(--rw-replay-c, rgba(150, 210, 255, 0.9));
+}
+#rw-hud.rw-replaying .rw-replay-scorer { display: block; }
+
+/* ---- match end panel (V2 §9) ---- */
+#rw-hud .rw-end {
+  position: absolute; left: 50%; bottom: 13%; transform: translateX(-50%);
+  display: none; flex-direction: column; align-items: center; gap: 12px;
+  z-index: 8; pointer-events: auto;
+}
+#rw-hud .rw-end.show { display: flex; }
+#rw-hud .rw-end-wait {
+  display: none; padding: 6px 16px; font-size: 13px; letter-spacing: 2px;
+  color: rgba(234, 246, 255, 0.85);
+}
+#rw-hud .rw-end:not(.host) .rw-end-wait { display: block; }
+#rw-hud .rw-end-btns { display: flex; gap: 14px; }
+#rw-hud .rw-endbtn {
+  position: relative; overflow: hidden; cursor: pointer;
+  padding: 13px 38px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.25);
+  font-family: inherit; font-size: 17px; font-weight: 800; font-style: italic;
+  letter-spacing: 3px; color: #fff; text-shadow: 0 1px 0 rgba(0, 0, 0, 0.35);
+  transition: transform 120ms ease, filter 120ms ease;
+}
+#rw-hud .rw-endbtn::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(105deg, transparent 30%, rgba(255, 255, 255, 0.35) 50%, transparent 70%);
+  transform: translateX(-120%); transition: transform 450ms ease;
+}
+#rw-hud .rw-endbtn:hover { transform: translateY(-2px) scale(1.03); filter: brightness(1.1); }
+#rw-hud .rw-endbtn:hover::after { transform: translateX(120%); }
+#rw-hud .rw-endbtn:active { transform: translateY(0) scale(0.98); }
+#rw-hud .rw-end-rematch {
+  display: none;
+  background: linear-gradient(180deg, #43c974 0%, #1f9a52 55%, #16813f 100%);
+  box-shadow: 0 6px 22px rgba(40, 190, 100, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+}
+#rw-hud .rw-end.host .rw-end-rematch { display: block; }
+#rw-hud .rw-end-leave {
+  background: linear-gradient(180deg, rgba(60, 82, 100, 0.95) 0%, rgba(30, 45, 60, 0.95) 100%);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
 /* ---- name tags ---- */
 #rw-hud .rw-tags { position: absolute; inset: 0; }
 #rw-hud .rw-tag {
@@ -278,6 +349,26 @@ export class HUD {
     this._hint = mk(doc, 'div', 'rw-hint rw-glass', this.el, '');
     this._tagLayer = mk(doc, 'div', 'rw-tags', this.el);
     this._tagPool = [];
+
+    // Replay letterbox + badge + scorer line (V2 §7 — driven via showReplay/hideReplay)
+    this._lbTop = mk(doc, 'div', 'rw-lb rw-lb-top', this.el);
+    this._lbBot = mk(doc, 'div', 'rw-lb rw-lb-bot', this.el);
+    this._replayBadge = mk(doc, 'div', 'rw-replay-badge', this.el, 'REPLAY');
+    this._replayScorer = mk(doc, 'div', 'rw-replay-scorer', this.el, '');
+
+    // Match end panel (V2 §9): REMATCH (host) / waiting text + LEAVE. The panel
+    // opts back into pointer events — the HUD root stays mouse-transparent.
+    this._end = mk(doc, 'div', 'rw-end', this.el);
+    this._endWait = mk(doc, 'div', 'rw-end-wait', this._end, 'waiting for host — returning to lobby…');
+    const endBtns = mk(doc, 'div', 'rw-end-btns', this._end);
+    this._endRematch = mk(doc, 'button', 'rw-endbtn rw-end-rematch', endBtns, 'REMATCH');
+    this._endLeave = mk(doc, 'button', 'rw-endbtn rw-end-leave', endBtns, 'LEAVE');
+    this._endRematch.type = 'button';
+    this._endLeave.type = 'button';
+    this._onRematch = null;
+    this._onLeave = null;
+    this._endRematch.addEventListener('click', () => { if (this._onRematch) this._onRematch(); });
+    this._endLeave.addEventListener('click', () => { if (this._onLeave) this._onLeave(); });
 
     // Change caches — steady-state frames touch zero DOM.
     this._c = {
@@ -430,10 +521,45 @@ export class HUD {
     this.showBanner('GOAL!', scorer ? String(scorer).toUpperCase() : '', teamName(team), 3000);
   }
 
-  showMatchEnd(winnerTeam, score) {
+  // opts (optional): { isHost, onRematch, onLeave } — shows the end panel with a
+  // REMATCH button for the host, else the "waiting for host" line; LEAVE always.
+  showMatchEnd(winnerTeam, score, opts) {
     const t = teamName(winnerTeam);
     const sub = Array.isArray(score) ? score[0] + '  —  ' + score[1] : '';
     this.showBanner(t.toUpperCase() + ' WINS', sub, t, 6000);
+    if (opts) {
+      this._onRematch = typeof opts.onRematch === 'function' ? opts.onRematch : null;
+      this._onLeave = typeof opts.onLeave === 'function' ? opts.onLeave : null;
+      this.setMatchEndHost(!!opts.isHost);
+    }
+    this._end.classList.add('show');
+  }
+
+  /** Host migration during the over-window flips the panel live. */
+  setMatchEndHost(isHost) {
+    this._end.classList.toggle('host', !!isHost);
+  }
+
+  hideMatchEnd() {
+    this._end.classList.remove('show');
+  }
+
+  // --- goal replay hooks (V2 §7) — called by replay.js ----------------------
+  // info: { kind, team, scorer, scorerName, durationS }
+  showReplay(info) {
+    const team = info && (info.team === 'orange' || info.team === 1) ? 'orange'
+      : info && (info.team === 'blue' || info.team === 0) ? 'blue' : null;
+    this._replayScorer.style.setProperty('--rw-replay-c',
+      team === 'orange' ? `var(--rw-orange, ${ORANGE})`
+      : team === 'blue' ? `var(--rw-blue, ${BLUE})`
+      : 'rgba(150, 210, 255, 0.9)');
+    const name = info && info.scorerName ? String(info.scorerName).toUpperCase() : '';
+    this._replayScorer.textContent = name ? name + '  —  GOAL' : 'GOAL';
+    this.el.classList.add('rw-replaying');
+  }
+
+  hideReplay() {
+    this.el.classList.remove('rw-replaying');
   }
 
   showBanner(text, sub, team, holdMs = 3000) {

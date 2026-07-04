@@ -1,8 +1,14 @@
 /* Rocket Wake — shared UI stylesheet (lobby, pause menu, HUD hooks).
-   Dark nautical glass theme. Team colors are NOT declared here: settings.js
-   applyTheme() injects --rw-team-blue / --rw-team-orange on <html> from
-   shared/constants.js TEAM_COLORS, so colorblind mode is a single var swap
-   (plus the .rw-colorblind root class for JS material hooks). */
+   V2 "Rocket League energy": slanted team-color split panels, big condensed
+   uppercase display type, glossy chunky buttons with a hover shine sweep,
+   boat cards with real model thumbnails, animated wave-crest divider, and a
+   MATCH STARTING transition flourish. Cartoony-premium, glass over the live
+   3D arena (lighter blur than v1 so the water shows through).
+
+   Team colors are NOT declared here: settings.js applyTheme() injects
+   --rw-team-blue / --rw-team-orange on <html> from shared/constants.js
+   TEAM_COLORS, so colorblind mode is a single var swap (plus the
+   .rw-colorblind root class for JS material hooks). */
 
 :root {
   --rw-bg-abyss: #04101b;
@@ -11,8 +17,8 @@
   --rw-ink-dim: rgba(234, 246, 251, 0.55);
   --rw-accent: #59e0c2;      /* sea foam */
   --rw-accent-2: #8fd8ff;    /* spray */
-  --rw-glass: rgba(9, 28, 42, 0.55);
-  --rw-glass-hi: rgba(15, 42, 60, 0.72);
+  --rw-glass: rgba(9, 28, 42, 0.42);
+  --rw-glass-hi: rgba(15, 42, 60, 0.58);
   --rw-line: rgba(143, 216, 255, 0.16);
   --rw-line-strong: rgba(143, 216, 255, 0.32);
   --rw-danger: #ff5d73;
@@ -21,6 +27,9 @@
   --rw-radius-sm: 9px;
   --rw-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
     'Helvetica Neue', Arial, sans-serif;
+  /* big condensed RL display type — best-available system condensed faces */
+  --rw-font-display: 'Avenir Next Condensed', 'Arial Narrow',
+    'Helvetica Neue', 'Segoe UI', Roboto, Arial, sans-serif;
 }
 
 /* ------------------------------------------------------------------ */
@@ -70,7 +79,7 @@
   display: none !important;
 }
 
-/* Wave-crest accent motif — the recurring theme line under headings. */
+/* Wave-crest accent motif (pause menu header keeps the static one). */
 .rw-crest {
   height: 8px;
   margin-top: 6px;
@@ -80,35 +89,70 @@
   opacity: 0.9;
 }
 
-/* Glass panel — the building block of every UI surface. */
+/* Animated wave-crest divider — the lobby's living version of the crest. */
+.rw-wavedivider {
+  height: 12px;
+  max-width: 420px;
+  margin: 12px auto 0;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12' viewBox='0 0 48 12'%3E%3Cpath d='M0 8 Q6 2 12 8 T24 8 T36 8 T48 8' fill='none' stroke='%2359e0c2' stroke-opacity='0.8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: repeat-x;
+  background-size: 48px 12px;
+  animation: rw-wave-scroll 4.5s linear infinite;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 18%, #000 82%, transparent);
+}
+
+/* Glass panel — the building block of every UI surface. Lighter blur than
+   v1 so the live arena reads through the lobby. */
 .rw-panel {
   pointer-events: auto;
+  position: relative;
   background: linear-gradient(160deg, var(--rw-glass-hi), var(--rw-glass));
   border: 1px solid var(--rw-line);
   border-radius: var(--rw-radius);
   padding: 16px 18px;
-  backdrop-filter: blur(14px) saturate(1.25);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
+  backdrop-filter: blur(7px) saturate(1.25);
+  -webkit-backdrop-filter: blur(7px) saturate(1.25);
   box-shadow:
-    0 18px 44px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(234, 246, 251, 0.07);
+    0 18px 44px rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(234, 246, 251, 0.09);
 }
 
 .rw-title {
   margin: 0;
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
+  font-family: var(--rw-font-display);
+  font-stretch: condensed;
+  font-size: 26px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.12em;
   text-transform: uppercase;
 }
 
 .rw-section-title {
+  position: relative;
   margin: 0 0 10px;
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.22em;
+  padding-left: 15px;
+  font-family: var(--rw-font-display);
+  font-stretch: condensed;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
   text-transform: uppercase;
   color: var(--rw-accent-2);
+}
+
+/* slanted tick in front of every section title — tiny RL flourish */
+.rw-section-title::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 7px;
+  height: 12px;
+  transform: translateY(-50%) skewX(-16deg);
+  background: linear-gradient(180deg, var(--rw-accent), var(--rw-accent-2));
+  border-radius: 1.5px;
 }
 
 .rw-section-head {
@@ -120,8 +164,10 @@
 
 .rw-hint {
   display: block;
+  font-family: var(--rw-font);
   font-size: 11.5px;
   font-weight: 400;
+  font-style: normal;
   letter-spacing: 0.02em;
   text-transform: none;
   color: var(--rw-ink-dim);
@@ -149,67 +195,108 @@
 /* Controls                                                            */
 /* ------------------------------------------------------------------ */
 
+/* Glossy chunky button + hover shine sweep. */
 .rw-btn {
   pointer-events: auto;
   appearance: none;
+  position: relative;
+  overflow: hidden;
   border: 1px solid var(--rw-line-strong);
-  border-radius: var(--rw-radius-sm);
-  padding: 9px 18px;
-  font: 600 14px/1.2 var(--rw-font);
-  letter-spacing: 0.06em;
+  border-radius: 10px;
+  padding: 11px 20px;
+  font: 800 13.5px/1.2 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: var(--rw-ink);
-  background: rgba(143, 216, 255, 0.08);
+  background: linear-gradient(
+    180deg,
+    rgba(143, 216, 255, 0.20),
+    rgba(143, 216, 255, 0.07) 46%,
+    rgba(4, 16, 27, 0.30) 54%,
+    rgba(143, 216, 255, 0.10)
+  );
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.20),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.28),
+    0 4px 14px rgba(0, 0, 0, 0.35);
   cursor: pointer;
-  transition: background 0.15s ease, border-color 0.15s ease,
-    transform 0.12s ease, box-shadow 0.15s ease;
+  transition: border-color 0.15s ease, transform 0.12s ease,
+    box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+/* the shine sweep */
+.rw-btn::after {
+  content: '';
+  position: absolute;
+  top: -40%;
+  bottom: -40%;
+  left: -70%;
+  width: 45%;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: skewX(-22deg);
+  transition: left 0.5s ease;
+  pointer-events: none;
 }
 
 .rw-btn:hover {
-  background: rgba(143, 216, 255, 0.16);
   border-color: var(--rw-accent-2);
-  transform: translateY(-1px);
+  transform: translateY(-2px);
+  filter: brightness(1.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.28),
+    0 8px 22px rgba(0, 0, 0, 0.4);
+}
+
+.rw-btn:hover::after {
+  left: 135%;
 }
 
 .rw-btn:active {
   transform: translateY(0);
+  filter: brightness(0.98);
 }
 
 .rw-btn-primary {
   border-color: transparent;
-  background: linear-gradient(160deg, var(--rw-accent), #2fae95);
+  background: linear-gradient(180deg, #8df3dc, var(--rw-accent) 46%, #23947c 54%, #2fae95);
   color: #04241c;
-}
-
-.rw-btn-primary:hover {
-  background: linear-gradient(160deg, #7cf0d6, var(--rw-accent));
-  border-color: transparent;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
 .rw-btn-danger {
   border-color: rgba(255, 93, 115, 0.45);
-  background: rgba(255, 93, 115, 0.1);
+  background: linear-gradient(
+    180deg,
+    rgba(255, 93, 115, 0.30),
+    rgba(255, 93, 115, 0.12) 46%,
+    rgba(64, 8, 18, 0.40) 54%,
+    rgba(255, 93, 115, 0.14)
+  );
   color: #ffb9c4;
 }
 
 .rw-btn-danger:hover {
-  background: rgba(255, 93, 115, 0.22);
   border-color: var(--rw-danger);
 }
 
 .rw-btn-ghost {
   border-color: transparent;
   background: transparent;
+  box-shadow: none;
   color: var(--rw-ink-dim);
 }
 
 .rw-btn-ghost:hover {
   background: rgba(143, 216, 255, 0.1);
   color: var(--rw-ink);
+  box-shadow: none;
 }
 
 .rw-btn-small {
-  padding: 4px 10px;
-  font-size: 12px;
+  padding: 5px 11px;
+  font-size: 11.5px;
 }
 
 .rw-input {
@@ -219,10 +306,10 @@
   border: 1px solid var(--rw-line-strong);
   border-radius: var(--rw-radius-sm);
   padding: 10px 12px;
-  font: 500 15px/1.3 var(--rw-font);
+  font: 600 15px/1.3 var(--rw-font);
   letter-spacing: 0.02em;
   color: var(--rw-ink);
-  background: rgba(4, 16, 27, 0.55);
+  background: rgba(4, 16, 27, 0.5);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
@@ -354,15 +441,16 @@
   height: 28px;
   border-radius: 8px;
   border: 1px solid var(--rw-line-strong);
-  background: rgba(143, 216, 255, 0.08);
+  background: linear-gradient(180deg, rgba(143, 216, 255, 0.16), rgba(143, 216, 255, 0.05));
   color: var(--rw-ink);
   font: 700 15px/1 var(--rw-font);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
   cursor: pointer;
   transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .rw-stepbtn:hover {
-  background: rgba(143, 216, 255, 0.18);
+  background: linear-gradient(180deg, rgba(143, 216, 255, 0.26), rgba(143, 216, 255, 0.1));
   border-color: var(--rw-accent-2);
 }
 
@@ -377,6 +465,7 @@
 /* Lobby                                                               */
 /* ------------------------------------------------------------------ */
 
+/* Light tint + whisper of blur — the live 3D arena stays very visible. */
 .rw-lobby {
   pointer-events: auto;
   position: absolute;
@@ -384,12 +473,69 @@
   z-index: 40;
   overflow-y: auto;
   background:
-    radial-gradient(120% 90% at 50% -10%, rgba(89, 224, 194, 0.10), transparent 55%),
-    linear-gradient(180deg, rgba(4, 16, 27, 0.82), rgba(8, 33, 51, 0.9));
+    radial-gradient(120% 90% at 50% -10%, rgba(89, 224, 194, 0.08), transparent 55%),
+    linear-gradient(180deg, rgba(4, 16, 27, 0.40), rgba(8, 33, 51, 0.48));
+  backdrop-filter: blur(2.5px) saturate(1.12);
+  -webkit-backdrop-filter: blur(2.5px) saturate(1.12);
   animation: rw-fade 0.3s ease;
 }
 
+.rw-lobby.rw-leaving {
+  pointer-events: none;
+}
+
+.rw-lobby.rw-leaving .rw-lobby-inner {
+  animation: rw-inner-out 0.45s ease forwards;
+}
+
+/* Slanted team-color split panels — RL splash screen energy. Colors ride
+   the --rw-team-* vars so the colorblind swap restyles these too. */
+.rw-lobby-bg {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.rw-split {
+  position: absolute;
+  top: -15%;
+  bottom: -15%;
+  width: 38%;
+  opacity: 0.5;
+}
+
+.rw-split-blue {
+  left: -16%;
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--rw-team-blue) 46%, transparent),
+    color-mix(in srgb, var(--rw-team-blue) 12%, transparent) 60%,
+    transparent
+  );
+  border-right: 3px solid color-mix(in srgb, var(--rw-team-blue) 60%, transparent);
+  animation: rw-split-drift 8s ease-in-out infinite;
+}
+
+.rw-split-orange {
+  right: -16%;
+  background: linear-gradient(
+    260deg,
+    color-mix(in srgb, var(--rw-team-orange) 46%, transparent),
+    color-mix(in srgb, var(--rw-team-orange) 12%, transparent) 60%,
+    transparent
+  );
+  border-left: 3px solid color-mix(in srgb, var(--rw-team-orange) 60%, transparent);
+  animation: rw-split-drift 8s ease-in-out infinite reverse;
+}
+
+@keyframes rw-split-drift {
+  0%, 100% { transform: skewX(-12deg) translateX(0); }
+  50% { transform: skewX(-12deg) translateX(14px); }
+}
+
 .rw-lobby-inner {
+  position: relative;
   max-width: 980px;
   margin: 0 auto;
   padding: 42px 24px 56px;
@@ -400,36 +546,40 @@
   margin-bottom: 26px;
 }
 
+/* Big condensed italic wordmark. */
 .rw-wordmark {
   margin: 0;
-  font-size: clamp(34px, 6vw, 52px);
+  font-family: var(--rw-font-display);
+  font-stretch: condensed;
+  font-size: clamp(42px, 7.5vw, 68px);
   font-weight: 800;
-  letter-spacing: 0.16em;
+  font-style: italic;
+  letter-spacing: 0.1em;
   text-transform: uppercase;
+  transform: skewX(-4deg);
 }
 
 .rw-wordmark-a {
   color: var(--rw-ink);
+  text-shadow:
+    0 3px 0 rgba(0, 0, 0, 0.35),
+    0 0 26px rgba(143, 216, 255, 0.28);
 }
 
 .rw-wordmark-b {
-  background: linear-gradient(160deg, var(--rw-accent), var(--rw-accent-2));
+  background: linear-gradient(170deg, #a7f7e4, var(--rw-accent) 45%, var(--rw-accent-2));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
+  filter: drop-shadow(0 3px 0 rgba(0, 0, 0, 0.3));
 }
 
 .rw-tagline {
-  margin: 2px 0 10px;
+  margin: 4px 0 0;
   font-size: 13px;
-  letter-spacing: 0.3em;
+  letter-spacing: 0.34em;
   text-transform: uppercase;
   color: var(--rw-ink-dim);
-}
-
-.rw-lobby-head .rw-crest {
-  max-width: 320px;
-  margin: 0 auto;
 }
 
 .rw-lobby-grid {
@@ -444,7 +594,7 @@
   gap: 18px;
 }
 
-/* Boat cards */
+/* Boat cards — real model thumbnail up top, stat bars below. */
 .rw-boatgrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -454,13 +604,15 @@
 .rw-boatcard {
   pointer-events: auto;
   appearance: none;
+  position: relative;
+  overflow: hidden;
   display: grid;
-  gap: 10px;
+  gap: 9px;
   text-align: left;
-  padding: 13px 14px;
+  padding: 0 0 13px;
   border-radius: var(--rw-radius-sm);
   border: 1.5px solid var(--rw-line);
-  background: rgba(4, 16, 27, 0.4);
+  background: linear-gradient(180deg, rgba(15, 42, 60, 0.38), rgba(4, 16, 27, 0.44));
   color: var(--rw-ink);
   font-family: var(--rw-font);
   cursor: pointer;
@@ -469,29 +621,104 @@
 }
 
 .rw-boatcard:hover {
-  background: rgba(15, 42, 60, 0.55);
+  background: linear-gradient(180deg, rgba(20, 56, 78, 0.5), rgba(6, 22, 35, 0.55));
   transform: translateY(-2px);
+  border-color: var(--rw-line-strong);
 }
 
-/* Selected card border takes the chosen team's color (—rw-self-team is set
-   by lobby.js: team color once picked, accent before that). */
+/* Selected card takes the chosen team's color (--rw-self-team is set by
+   lobby.js: team color once picked, accent before that) + a slanted top bar. */
 .rw-boatcard.rw-selected {
   border-color: var(--rw-self-team, var(--rw-accent));
-  background: rgba(15, 42, 60, 0.6);
   box-shadow:
     0 0 0 1px var(--rw-self-team, var(--rw-accent)),
-    0 6px 22px color-mix(in srgb, var(--rw-self-team, var(--rw-accent)) 22%, transparent);
+    0 6px 24px color-mix(in srgb, var(--rw-self-team, var(--rw-accent)) 26%, transparent);
+}
+
+.rw-boatcard.rw-selected::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  z-index: 2;
+  background: linear-gradient(
+    90deg,
+    var(--rw-self-team, var(--rw-accent)),
+    color-mix(in srgb, var(--rw-self-team, var(--rw-accent)) 30%, transparent)
+  );
+  clip-path: polygon(0 0, 100% 0, 97% 100%, 0 100%);
+}
+
+/* thumbnail slot: shimmering water placeholder → fades to the rendered model;
+   .rw-nothumb collapses it entirely (the classic v1 stat-bar card). */
+.rw-boatthumb {
+  display: block;
+  position: relative;
+  height: 88px;
+  overflow: hidden;
+  background:
+    radial-gradient(90% 120% at 50% 118%, rgba(89, 224, 194, 0.14), transparent 60%),
+    linear-gradient(180deg, rgba(15, 42, 60, 0.6), rgba(4, 16, 27, 0.25));
+}
+
+.rw-boatthumb::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 32%, rgba(143, 216, 255, 0.13) 50%, transparent 68%);
+  animation: rw-shimmer 1.7s ease-in-out infinite;
+}
+
+.rw-boatcard.rw-thumb-ready .rw-boatthumb::before {
+  animation: none;
+  opacity: 0;
+}
+
+.rw-boatthumb-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  opacity: 0;
+  transform: scale(1.08) translateY(3px);
+  transition: opacity 0.35s ease, transform 0.35s ease;
+  filter: drop-shadow(0 9px 9px rgba(0, 0, 0, 0.45));
+}
+
+.rw-boatcard.rw-thumb-ready .rw-boatthumb-img {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+}
+
+.rw-boatcard.rw-thumb-ready:hover .rw-boatthumb-img {
+  transform: scale(1.07);
+}
+
+.rw-boatcard.rw-nothumb .rw-boatthumb {
+  display: none;
+}
+
+.rw-boatcard.rw-nothumb {
+  padding-top: 13px;
 }
 
 .rw-boatname {
-  font-size: 15px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
+  padding: 0 14px;
+  font-family: var(--rw-font-display);
+  font-stretch: condensed;
+  font-size: 17px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .rw-stats {
   display: grid;
   gap: 5px;
+  padding: 0 14px;
 }
 
 .rw-statrow {
@@ -523,28 +750,61 @@
   transition: width 0.2s ease;
 }
 
-/* Team picker */
+/* Team picker — chunky skewed parallelograms in team colors. */
 .rw-teamrow {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 12px;
+  gap: 14px;
+  padding: 0 6px;
 }
 
 .rw-teambtn {
   pointer-events: auto;
   appearance: none;
+  position: relative;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 13px 16px;
-  border-radius: var(--rw-radius-sm);
+  padding: 15px 18px;
+  border-radius: 8px;
   border: 1.5px solid var(--rw-line);
-  background: rgba(4, 16, 27, 0.4);
+  background: linear-gradient(180deg, rgba(15, 42, 60, 0.4), rgba(4, 16, 27, 0.45));
   color: var(--rw-ink);
-  font: 700 15px/1.2 var(--rw-font);
-  letter-spacing: 0.12em;
+  font: 800 16px/1.2 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+  transform: skewX(-9deg);
+  transition: border-color 0.15s ease, background 0.15s ease,
+    box-shadow 0.15s ease, transform 0.12s ease;
+}
+
+.rw-teambtn > * {
+  transform: skewX(9deg); /* un-skew the content */
+}
+
+.rw-teambtn:hover {
+  transform: skewX(-9deg) translateY(-2px);
+}
+
+/* shine sweep on team buttons too */
+.rw-teambtn::after {
+  content: '';
+  position: absolute;
+  top: -40%;
+  bottom: -40%;
+  left: -70%;
+  width: 45%;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  transform: skewX(-14deg);
+  transition: left 0.5s ease;
+  pointer-events: none;
+}
+
+.rw-teambtn:hover::after {
+  left: 135%;
 }
 
 .rw-teambtn[data-team='blue'] .rw-teamname { color: var(--rw-team-blue); }
@@ -561,19 +821,43 @@
 }
 
 .rw-teambtn[data-team='blue'].rw-selected {
-  background: color-mix(in srgb, var(--rw-team-blue) 16%, rgba(4, 16, 27, 0.4));
-  box-shadow: 0 0 18px color-mix(in srgb, var(--rw-team-blue) 30%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--rw-team-blue) 34%, rgba(4, 16, 27, 0.5)),
+    color-mix(in srgb, var(--rw-team-blue) 12%, rgba(4, 16, 27, 0.55))
+  );
+  box-shadow:
+    0 0 22px color-mix(in srgb, var(--rw-team-blue) 38%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.rw-teambtn[data-team='blue'].rw-selected .rw-teamname {
+  color: var(--rw-ink);
+  text-shadow: 0 0 12px color-mix(in srgb, var(--rw-team-blue) 80%, transparent);
 }
 
 .rw-teambtn[data-team='orange'].rw-selected {
-  background: color-mix(in srgb, var(--rw-team-orange) 16%, rgba(4, 16, 27, 0.4));
-  box-shadow: 0 0 18px color-mix(in srgb, var(--rw-team-orange) 30%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--rw-team-orange) 34%, rgba(4, 16, 27, 0.5)),
+    color-mix(in srgb, var(--rw-team-orange) 12%, rgba(4, 16, 27, 0.55))
+  );
+  box-shadow:
+    0 0 22px color-mix(in srgb, var(--rw-team-orange) 38%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.rw-teambtn[data-team='orange'].rw-selected .rw-teamname {
+  color: var(--rw-ink);
+  text-shadow: 0 0 12px color-mix(in srgb, var(--rw-team-orange) 80%, transparent);
 }
 
 .rw-teamcount {
+  font-family: var(--rw-font);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
   color: var(--rw-ink-dim);
+  letter-spacing: 0;
 }
 
 /* Player list */
@@ -591,7 +875,7 @@
   gap: 9px;
   padding: 8px 10px;
   border-radius: var(--rw-radius-sm);
-  background: rgba(4, 16, 27, 0.35);
+  background: rgba(4, 16, 27, 0.32);
   border: 1px solid transparent;
 }
 
@@ -602,8 +886,9 @@
 .rw-teamdot {
   flex: none;
   width: 9px;
-  height: 9px;
-  border-radius: 50%;
+  height: 12px;
+  border-radius: 2px;
+  transform: skewX(-14deg); /* little team slash instead of a dot */
   box-shadow: 0 0 7px currentColor;
 }
 
@@ -674,22 +959,23 @@
 }
 
 .rw-btn-start {
-  padding: 16px 20px;
-  font-size: 17px;
-  font-weight: 800;
-  letter-spacing: 0.22em;
+  padding: 18px 22px;
+  font: 800 italic 21px/1.1 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.2em;
   text-transform: uppercase;
   border: none;
-  border-radius: var(--rw-radius);
+  border-radius: 0;
+  clip-path: polygon(2.5% 0, 100% 0, 97.5% 100%, 0 100%);
   color: #04241c;
-  background: linear-gradient(160deg, var(--rw-accent), #2fae95);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.3);
+  background: linear-gradient(180deg, #8df3dc, var(--rw-accent) 46%, #1d8f79 54%, #2fae95);
   box-shadow: 0 10px 30px color-mix(in srgb, var(--rw-accent) 30%, transparent);
   animation: rw-pulse 2.6s ease-in-out infinite;
 }
 
 .rw-btn-start:hover {
-  background: linear-gradient(160deg, #7cf0d6, var(--rw-accent));
-  transform: translateY(-2px);
+  transform: translateY(-2px) scale(1.015);
 }
 
 .rw-wait {
@@ -699,6 +985,106 @@
   letter-spacing: 0.06em;
   color: var(--rw-ink-dim);
   animation: rw-breathe 2.4s ease-in-out infinite;
+}
+
+/* ------------------------------------------------------------------ */
+/* MATCH STARTING transition flourish                                  */
+/* ------------------------------------------------------------------ */
+
+.rw-startflash {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  background: rgba(3, 10, 16, 0.35);
+  animation: rw-flash-fade 1.5s ease forwards;
+}
+
+.rw-slash {
+  position: absolute;
+  top: -25%;
+  bottom: -25%;
+  width: 62%;
+  transform: skewX(-14deg); /* keeps the slant under prefers-reduced-motion */
+}
+
+.rw-slash-blue {
+  left: -30%;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--rw-team-blue) 78%, #04101b),
+    color-mix(in srgb, var(--rw-team-blue) 24%, transparent)
+  );
+  animation: rw-slash-l 1.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.rw-slash-orange {
+  right: -30%;
+  background: linear-gradient(
+    270deg,
+    color-mix(in srgb, var(--rw-team-orange) 78%, #04101b),
+    color-mix(in srgb, var(--rw-team-orange) 24%, transparent)
+  );
+  animation: rw-slash-r 1.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.rw-startflash-center {
+  position: relative;
+  text-align: center;
+  transform: skewX(-6deg);
+  animation: rw-flash-text 1.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.rw-startflash-text {
+  font: 800 italic clamp(40px, 9vw, 84px)/1 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rw-ink);
+  text-shadow:
+    0 4px 0 rgba(0, 0, 0, 0.35),
+    0 0 38px rgba(143, 216, 255, 0.55);
+}
+
+.rw-startflash-sub {
+  margin-top: 12px;
+  font-family: var(--rw-font);
+  font-size: 13px;
+  letter-spacing: 0.44em;
+  text-transform: uppercase;
+  color: var(--rw-accent);
+}
+
+@keyframes rw-slash-l {
+  0% { transform: skewX(-14deg) translateX(-115%); }
+  22% { transform: skewX(-14deg) translateX(0); }
+  100% { transform: skewX(-14deg) translateX(4%); }
+}
+
+@keyframes rw-slash-r {
+  0% { transform: skewX(-14deg) translateX(115%); }
+  22% { transform: skewX(-14deg) translateX(0); }
+  100% { transform: skewX(-14deg) translateX(-4%); }
+}
+
+@keyframes rw-flash-text {
+  0% { opacity: 0; transform: skewX(-6deg) scale(1.65); filter: blur(7px); }
+  24% { opacity: 1; transform: skewX(-6deg) scale(1); filter: blur(0); }
+  100% { opacity: 1; transform: skewX(-6deg) scale(1.04); filter: blur(0); }
+}
+
+@keyframes rw-flash-fade {
+  0% { opacity: 0; }
+  10% { opacity: 1; }
+  78% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes rw-inner-out {
+  to { opacity: 0; transform: translateY(-10px) scale(0.97); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -714,8 +1100,8 @@
   place-items: center;
   padding: 24px;
   background: rgba(3, 10, 16, 0.55);
-  backdrop-filter: blur(7px);
-  -webkit-backdrop-filter: blur(7px);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
   animation: rw-fade 0.18s ease;
 }
 
@@ -853,6 +1239,15 @@
   50% { opacity: 0.55; }
 }
 
+@keyframes rw-shimmer {
+  0% { transform: translateX(-100%); }
+  60%, 100% { transform: translateX(100%); }
+}
+
+@keyframes rw-wave-scroll {
+  to { background-position-x: 48px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   #ui *,
   #ui *::before,
@@ -871,5 +1266,9 @@
   }
   .rw-bindlist {
     grid-template-columns: 1fr;
+  }
+  .rw-split {
+    width: 55%;
+    opacity: 0.35;
   }
 }

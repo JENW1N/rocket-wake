@@ -6,7 +6,7 @@
 // tracking) → wake deposit + step → stepBall → checkGoal → boost pads. Passive boost
 // regen lives inside stepBoat (boatSim contract); only pad pickups happen here.
 
-import { DT, TICK_RATE, MATCH, MOVE, BALL, WAVES } from '../../shared/constants.js';
+import { ARENA, DT, TICK_RATE, MATCH, MOVE, BALL, WAKE, WAVES } from '../../shared/constants.js';
 import { createWaveField } from '../../shared/waves.js';
 import { WakeField } from '../../shared/wake.js';
 import { stepBoat } from '../../shared/boatSim.js';
@@ -41,6 +41,13 @@ const _ballBody = {
 const PAD_VERTICAL_BAND = 2.5;
 
 const PAD_COUNT_MASK = (1 << MOVE.pads.length) - 1;
+
+// V2 §4 "everything injects" — surface-transition gates. Planing hulls flicker
+// on/off the contact band with near-zero vertical speed; only real launches
+// (jump impulse ≈ 8 m/s up, crest launches) and real landings should ring the
+// water, so both transitions carry a small vertical-speed threshold (m/s).
+const TAKEOFF_MIN_VY = 1.5;   // upward, measured after the step (jump impulse applied)
+const LAND_MIN_IMPACT = 1.5;  // downward, measured before the step (pre-splashdown)
 
 function teamKey(team) {
   return team === 'orange' || team === 1 ? 'orange' : 'blue';
@@ -164,11 +171,24 @@ export class Simulation {
     }
 
     // 2. Boat physics (shared step: drive/jump/dodge/boost/buoyancy/arena).
+    // Surface transitions detected across the step feed the wake field (V2 §4):
+    // water→air rings the take-off point, air→water splashes ∝ impact speed.
+    // Ball water impacts are ballSim's own job — not duplicated here.
     for (let i = 0; i < boats.length; i++) {
       const b = boats[i];
-      stepBoat(b.state, b.input, this._env, DT);
+      const st = b.state;
+      const prevSurface = st.surface;
+      const vyBefore = st.body.vel.y; // impact speed BEFORE buoyancy absorbs it
+      stepBoat(st, b.input, this._env, DT);
       b.markProcessed();  // snapshot ack = newest seq that has actually simulated
       b.consumeEdges();   // jumpPressed fires at most once per client packet
+      const ringRadius = b.halfExtents.x * 2 * WAKE.radiusScale; // hull width scaled
+      if (prevSurface === 'water' && st.surface === 'air' && st.body.vel.y > TAKEOFF_MIN_VY) {
+        this.wake.inject(st.body.pos.x, st.body.pos.z, WAKE.injectJumpRing, ringRadius);
+      } else if (prevSurface !== 'water' && st.surface === 'water' && vyBefore < -LAND_MIN_IMPACT) {
+        this.wake.inject(st.body.pos.x, st.body.pos.z,
+          WAKE.injectLandPerSpeed * -vyBefore, ringRadius);
+      }
     }
 
     // 3. Boat↔boat bumps (SAT OBB pairs, resolved inside physics).
@@ -200,6 +220,15 @@ export class Simulation {
     // 7. Goals. Warmup (lobby) goals only re-center the ball — no score, no event.
     const scored = checkGoal(ballState);
     if (scored) {
+      // V2 §4 goal shockwave: a big ring expanding from the scored goal's mouth
+      // ('orange' scored ⇒ ball crossed blue's line at z = −halfLength). Fired for
+      // warmup goals too — the water always reacts, and it is equally deterministic.
+      this.wake.inject(
+        0,
+        scored === 'orange' ? -ARENA.halfLength : ARENA.halfLength,
+        WAKE.injectGoal,
+        ARENA.goal.width * 0.5
+      );
       if (this.match.phase === 'lobby') {
         this.ball.reset();
       } else {

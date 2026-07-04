@@ -1,12 +1,17 @@
-// Rocket Wake — water surface (DESIGN §9 water.js).
-// Custom ShaderMaterial: vertex runs the EXACT Gerstner sum from shared/waves.js
-// (uniform vec4 pairs from waves.uniformsArray()) with full horizontal Q
-// displacement, plus the wake heightfield from a float DataTexture, plus the
-// analytic normal from the same partial derivatives. Fragment: deep/shallow
-// ramp, fresnel-weighted PMREM env reflection (scene.environment from sky.js,
-// bound lazily via onBeforeRender), Blinn sun specular, jacobian/wake foam,
-// and two scrolling procedural noise octaves for detail normals.
-// A cheap rectangular-ring mesh extends the same swell to the horizon.
+// Rocket Wake — water surface (DESIGN §9 water.js, V2 §2+§4 client side).
+// V2 surface unification: the vertex stage displaces PURE VERTICALLY —
+// sum(amp·cos(k·(D·p) − ω·t + φ)) exactly as shared/waves.js height(), plus the
+// wake heightfield — so the rendered surface IS the physics surface and hulls
+// sit exactly on visible water. The horizontal Gerstner Q displacement is GONE
+// from the vertex stage; q only feeds the crest-pinch jacobian that styles foam
+// in the fragment. Wake texture is RG float (R = wake height, G = foam memory —
+// a client-side per-texel churn value fed by wake height AND its temporal
+// change, decaying slower than the ripple so foam outlives the bump). Fragment:
+// deeper-teal calm-water ramp, fresnel PMREM reflection, tight Blinn sun core +
+// micro-sparkle glints, streaky wake foam, animated wall-contact foam band
+// (analytic distance to the ARENA wall planes / goal cavities / posts), reduced
+// far-blend washout. A cheap rectangular-ring mesh extends the swell to the
+// horizon (kept from v1).
 
 import {
   BufferAttribute,
@@ -20,7 +25,7 @@ import {
   Mesh,
   NearestFilter,
   PlaneGeometry,
-  RedFormat,
+  RGFormat,
   ShaderMaterial,
   Vector2,
   Vector3
@@ -31,6 +36,22 @@ import { SKY_SHADER_LIB } from './sky.js';
 const WATER_MARGIN = 24;      // inner mesh extends this far beyond the arena walls
 const RING_OUTER_HALF = 1000; // outer ring half-extent (fully fogged well before this)
 const RING_BANDS = 26;        // geometric distance bands in the ring
+
+// Foam-memory tuning (client-side per-texel churn, updated in update()).
+const FOAM_TAU = 2.2;           // s — foam decay; ripple amplitude halves in 1.6 s, foam lingers
+const FOAM_HEIGHT_FLOOR = 0.05; // m of |wake height| before churn starts
+const FOAM_FROM_HEIGHT = 0.85;  // churn per meter of |wake height| above the floor
+const FOAM_FROM_RATE = 0.14;    // churn per (m/s) of |dH/dt|
+
+// Analytic arena wall geometry baked into the fragment shader (plan-view SDF:
+// rounded-corner walls ∪ goal cavities, plus goalpost columns at the mouths).
+const ARENA_GLSL = /* glsl */ `
+const float RW_HALF_W = ${ARENA.halfWidth.toFixed(2)};
+const float RW_HALF_L = ${ARENA.halfLength.toFixed(2)};
+const float RW_CORNER_R = ${ARENA.cornerRadius.toFixed(2)};
+const float RW_GOAL_HW = ${(ARENA.goal.width / 2).toFixed(2)};
+const float RW_GOAL_DEPTH = ${ARENA.goal.depth.toFixed(2)};
+`;
 
 const VERTEX_SHADER = /* glsl */ `
 uniform vec4 uWaves[WAVE_VEC4S]; // per component: [dx,dz,amp,k] [omega,phase,q,0]
@@ -46,7 +67,6 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vJacobian;
 varying float vWaveY;
-varying float vWakeH;
 
 void main() {
   vec3 rest = (modelMatrix * vec4(position, 1.0)).xyz;
@@ -58,9 +78,16 @@ void main() {
   att = 1.0 - smoothstep(140.0, 460.0, length(p0));
 #endif
 
-  vec3 disp = vec3(0.0);
-  vec3 tx = vec3(1.0, 0.0, 0.0); // d(surface)/d(rest.x)
-  vec3 tz = vec3(0.0, 0.0, 1.0); // d(surface)/d(rest.z)
+  // V2: PURE VERTICAL displacement — y matches shared/waves.js height() exactly
+  // (theta = k*dot(D,p0) - omega*t + phase; y = sum amp*cos(theta)). No
+  // horizontal Q displacement: the rendered surface at (x,z) IS the physics
+  // surface at (x,z).
+  float y = 0.0;
+  float gx = 0.0; // dY/dx
+  float gz = 0.0; // dY/dz
+  // Gerstner-map pinch jacobian, kept for crest FOAM STYLING only (q no longer
+  // moves any vertex).
+  float jxx = 1.0, jzz = 1.0, jxz = 0.0;
 
   for (int i = 0; i < WAVE_COUNT; i++) {
     vec4 A = uWaves[2 * i];
@@ -68,28 +95,22 @@ void main() {
     vec2 D = A.xy;
     float amp = A.z * att;
     float k = A.w;
-    // Matches shared/waves.js displace(): theta = k*dot(D,p0) - omega*t + phase.
     float theta = k * dot(D, p0) - B.x * uTime + B.y;
     float s = sin(theta);
     float c = cos(theta);
-    float qa = B.z * amp; // q * amp — horizontal Q displacement scale
-    disp.xz -= qa * D * s;
-    disp.y += amp * c;
-    float qakc = qa * k * c;
+    y += amp * c;
     float aks = amp * k * s;
-    tx.x -= qakc * D.x * D.x;
-    tx.z -= qakc * D.x * D.y;
-    tx.y -= aks * D.x;
-    tz.x -= qakc * D.x * D.y;
-    tz.z -= qakc * D.y * D.y;
-    tz.y -= aks * D.y;
+    gx -= aks * D.x;
+    gz -= aks * D.y;
+    float qakc = B.z * amp * k * c; // q·amp·k·cos — crest bookkeeping only
+    jxx -= qakc * D.x * D.x;
+    jzz -= qakc * D.y * D.y;
+    jxz -= qakc * D.x * D.y;
   }
 
-  // Horizontal jacobian of the Gerstner map: pinches (< 1) where crests bunch.
-  vJacobian = tx.x * tz.z - tx.z * tz.x;
-  vWaveY = disp.y;
+  vJacobian = jxx * jzz - jxz * jxz;
+  vWaveY = y;
 
-  float wakeH = 0.0;
 #ifndef RING
   // Wake grid is cell-centered over the arena footprint (see shared/wake.js),
   // which is exactly the GPU texel-center convention: a direct UV map samples
@@ -99,21 +120,20 @@ void main() {
   vec2 rim = abs(p0) - (uWakeHalf - vec2(2.5));
   float mask = (1.0 - smoothstep(0.0, 2.5, rim.x)) * (1.0 - smoothstep(0.0, 2.5, rim.y));
   if (mask > 0.001) {
-    wakeH = texture2D(uWakeTex, wuv).r * mask;
+    float wakeH = texture2D(uWakeTex, wuv).r * mask;
     float hxp = texture2D(uWakeTex, wuv + vec2(uWakeTexel.x, 0.0)).r;
     float hxm = texture2D(uWakeTex, wuv - vec2(uWakeTexel.x, 0.0)).r;
     float hzp = texture2D(uWakeTex, wuv + vec2(0.0, uWakeTexel.y)).r;
     float hzm = texture2D(uWakeTex, wuv - vec2(0.0, uWakeTexel.y)).r;
-    disp.y += wakeH;
-    tx.y += mask * (hxp - hxm) / (2.0 * uWakeCell.x);
-    tz.y += mask * (hzp - hzm) / (2.0 * uWakeCell.y);
+    y += wakeH;
+    gx += mask * (hxp - hxm) / (2.0 * uWakeCell.x);
+    gz += mask * (hzp - hzm) / (2.0 * uWakeCell.y);
   }
 #endif
-  vWakeH = wakeH;
 
-  vec3 wp = rest + disp;
+  vec3 wp = vec3(rest.x, rest.y + y, rest.z);
   vWorldPos = wp;
-  vNormal = cross(tz, tx); // +Y-oriented; normalized in the fragment
+  vNormal = vec3(-gx, 1.0, -gz); // same form as shared/waves.js normal()
   gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
 }
 `;
@@ -130,6 +150,10 @@ uniform float uFogNear;
 uniform float uFogFar;
 uniform float uAmpSum;
 uniform float uTime;
+#ifndef RING
+uniform sampler2D uWakeTex;
+uniform vec2 uWakeHalf;
+#endif
 
 #ifdef ENVMAP_TYPE_CUBE_UV
 uniform sampler2D uEnvMap;
@@ -140,9 +164,10 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vJacobian;
 varying float vWaveY;
-varying float vWakeH;
 
 ${SKY_SHADER_LIB}
+
+${ARENA_GLSL}
 
 // Two scrolling value-noise octaves — cheap animated surface detail, no textures.
 float rwDetail(vec2 p) {
@@ -150,6 +175,22 @@ float rwDetail(vec2 p) {
   n += 0.5 * rwNoise(p * 1.63 + vec2(-uTime * 0.47, uTime * 0.62));
   return n;
 }
+
+#ifndef RING
+// Unsigned plan-view distance from p to the nearest wall surface: rounded-corner
+// arena boundary ∪ goal cavity boxes (overlapped 1.5 m into the arena so the
+// open goal mouth stays foam-free), plus the four goalpost columns.
+float rwWallDist(vec2 p) {
+  vec2 q = abs(p) - vec2(RW_HALF_W - RW_CORNER_R, RW_HALF_L - RW_CORNER_R);
+  float sdArena = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - RW_CORNER_R;
+  vec2 c = vec2(p.x, abs(p.z) - (RW_HALF_L + (RW_GOAL_DEPTH - 1.5) * 0.5));
+  vec2 qc = abs(c) - vec2(RW_GOAL_HW, (RW_GOAL_DEPTH + 1.5) * 0.5);
+  float sdCav = length(max(qc, 0.0)) + min(max(qc.x, qc.y), 0.0);
+  float sd = min(sdArena, sdCav);
+  float dPost = length(vec2(abs(p.x) - RW_GOAL_HW, abs(p.z) - RW_HALF_L)) - 0.35;
+  return min(abs(sd), abs(dPost));
+}
+#endif
 
 void main() {
   vec3 N = normalize(vNormal);
@@ -169,15 +210,30 @@ void main() {
 
   float NdV = clamp(dot(N, V), 0.0, 1.0);
 
-  // Deep/shallow ramp by wave height + view angle: crests read brighter,
-  // grazing views read deep and glassy.
+  // Per-pixel wake sample: R = height, G = foam memory (fed by height + its
+  // temporal change in update(), decays slower than the ripple).
+  float wakeH = 0.0;
+  float foamMem = 0.0;
+#ifndef RING
+  vec2 wuv = (vWorldPos.xz + uWakeHalf) / (2.0 * uWakeHalf);
+  vec2 rim = abs(vWorldPos.xz) - (uWakeHalf - vec2(2.5));
+  float wmask = (1.0 - smoothstep(0.0, 2.5, rim.x)) * (1.0 - smoothstep(0.0, 2.5, rim.y));
+  if (wmask > 0.001) {
+    vec2 wk = texture2D(uWakeTex, wuv).rg * wmask;
+    wakeH = wk.r;
+    foamMem = wk.g;
+  }
+#endif
+
+  // V2 calm-water retune: deeper teal base; crests read brighter, grazing
+  // views read deep and glassy. Ramp is normalized to the (now low) swell sum.
   float hgt = clamp(vWaveY / max(uAmpSum, 1e-3) * 0.5 + 0.5, 0.0, 1.0);
-  float rampT = clamp(hgt * 0.55 + (1.0 - NdV) * 0.15, 0.0, 1.0);
+  float rampT = clamp(hgt * 0.5 + (1.0 - NdV) * 0.13, 0.0, 1.0);
   vec3 water = mix(uDeepColor, uShallowColor, rampT);
   // Sun bleeding through crests when looking into the light (cheap subsurface).
-  water += uShallowColor * (pow(max(dot(V, -L), 0.0), 3.0) * hgt * 0.4);
+  water += uShallowColor * (pow(max(dot(V, -L), 0.0), 3.0) * hgt * 0.3);
   // Churned water lightens even below the foam threshold.
-  water = mix(water, uShallowColor, clamp(vWakeH * 0.8, 0.0, 0.35));
+  water = mix(water, uShallowColor, clamp(abs(wakeH) * 0.9, 0.0, 0.4));
 
   // Fresnel-weighted environment reflection: PMREM env from sky.js when bound,
   // otherwise the analytic sky gradient (identical palette).
@@ -189,26 +245,58 @@ void main() {
   vec3 refl = rwSkyColor(normalize(R), L);
 #endif
 
-  // Foam: wake above 0.12 m (spec threshold) or Gerstner jacobian pinch.
+  // --- Foam (V2 §4): three sources ---
+  // 1) Gerstner crest pinch (q styles foam here even though it no longer moves
+  //    vertices).
   float crest = smoothstep(0.88, 0.60, vJacobian);
-  float wakeFoam = smoothstep(0.12, 0.30, vWakeH);
-  float foam = clamp(crest * 0.85 + wakeFoam, 0.0, 1.0);
+  float foam = crest * 0.6;
+#ifndef RING
+  // 2) Wake churn: bright streaky foam driven by the foam MEMORY (outlives the
+  //    ripple) plus instant churn where the bump is right now. Two crossed
+  //    elongated noise octaves tear it into streaks.
+  float s1 = rwNoise(vWorldPos.xz * vec2(4.6, 1.3) + vec2(uTime * 0.34, -uTime * 0.11));
+  float s2 = rwNoise(vWorldPos.xz * vec2(1.3, 4.6) + vec2(-uTime * 0.12, uTime * 0.37));
+  float streak = max(s1, s2);
+  float churnNow = smoothstep(0.06, 0.35, abs(wakeH));
+  float wakeFoam = clamp(foamMem * (0.5 + 0.8 * streak) + churnNow * 0.55, 0.0, 1.0);
+  wakeFoam *= smoothstep(0.08, 0.5, wakeFoam); // kill the dim haze, keep the streaks
+  foam += wakeFoam;
+  // 3) Wall-contact band: churned foam where the surface meets walls/goalposts,
+  //    surging with the local water height, edge broken up by animated noise.
+  float wallD = rwWallDist(vWorldPos.xz);
+  float wchurn = rwNoise(vWorldPos.xz * 2.3 + vec2(uTime * 0.9, -uTime * 0.7));
+  wchurn += 0.6 * rwNoise(vWorldPos.xz * 5.7 + vec2(-uTime * 1.3, uTime * 1.1));
+  float band = 1.0 - smoothstep(0.1, 1.1 + wchurn * 0.6, wallD);
+  float surge = 0.45 + 0.55 * clamp((vWaveY + wakeH) * 3.0 + 0.4, 0.0, 1.0);
+  foam += band * surge * smoothstep(0.3, 1.0, wchurn * 0.7 + band * 0.5);
+#endif
   float breakup = rwNoise(vWorldPos.xz * 2.3 + vec2(uTime * 0.8, -uTime * 0.6));
   breakup += 0.5 * rwNoise(vWorldPos.xz * 5.1 - vec2(uTime * 0.5, uTime * 0.9));
-  foam *= smoothstep(0.25, 0.95, breakup * 0.8 + foam * 0.35);
+  foam = clamp(foam, 0.0, 1.0);
+  foam *= smoothstep(0.2, 0.9, breakup * 0.7 + foam * 0.5);
 
   vec3 col = mix(water, refl, fresnel * (1.0 - 0.85 * foam));
 
-  // Blinn sun specular: tight hot core + broad warm glitter path.
+  // V2 sun: tight hot core (calm water = mirror-like path) + faint warm haze.
   vec3 H = normalize(L + V);
   float NdH = max(dot(N, H), 0.0);
-  col += vec3(1.0, 0.80, 0.52) * (pow(NdH, 240.0) * 2.4 + pow(NdH, 48.0) * 0.22) * (1.0 - foam);
+  col += vec3(1.0, 0.80, 0.52) * (pow(NdH, 640.0) * 3.2 + pow(NdH, 96.0) * 0.12) * (1.0 - foam);
+  // Micro-sparkle glints: twinkling cells where the halfway vector aligns,
+  // faded with distance so the horizon stays quiet.
+  float glintN = rwNoise(vWorldPos.xz * 7.0 + vec2(uTime * 1.9, -uTime * 1.6));
+  float glint = pow(NdH, 900.0) * smoothstep(0.78, 0.98, glintN) * 6.0;
+  glint *= 1.0 - smoothstep(90.0, 260.0, dist);
+  col += vec3(1.0, 0.86, 0.62) * glint * (1.0 - foam);
 
-  // Foam is bright and slightly warm, shaped by sun exposure.
-  col = mix(col, uFoamColor * (0.75 + 0.25 * max(dot(N, L), 0.0)), foam);
+  // Foam is bright, churned, slightly warm — unmissable white (V2 §4).
+  vec3 foamCol = uFoamColor * (0.85 + 0.3 * max(dot(N, L), 0.0));
+  col = mix(col, foamCol, foam);
 
-  // Horizon fade mirrors scene.fog so the ring melts into the sky dome.
-  col = mix(col, uFogColor, smoothstep(uFogNear, uFogFar, dist));
+  // Horizon fade mirrors scene.fog, but curved (pow) so mid-distance water keeps
+  // its own color — V2: reduced far-blend washout. Still reaches 1 at uFogFar so
+  // the ring melts cleanly into the sky dome.
+  float fogAmt = smoothstep(uFogNear, uFogFar, dist);
+  col = mix(col, uFogColor, pow(fogAmt, 1.6));
 
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
@@ -282,9 +370,13 @@ export function createWater(waves, quality) {
   const innerHx = ARENA.halfWidth + WATER_MARGIN;
   const innerHz = ARENA.halfLength + WATER_MARGIN;
 
-  // Wake heightfield texture — refilled from wakeField.data every frame.
-  const wakeData = new Float32Array(WAKE.gridW * WAKE.gridH);
-  const wakeTex = new DataTexture(wakeData, WAKE.gridW, WAKE.gridH, RedFormat, FloatType);
+  // Wake texture — RG float, dims from WAKE constants (= WakeField grid):
+  // R refilled from wakeField.data every frame, G is the client-side foam
+  // memory (advanced in update() from wake height + its frame-to-frame change).
+  const texN = WAKE.gridW * WAKE.gridH;
+  const wakeData = new Float32Array(texN * 2);
+  const prevWakeH = new Float32Array(texN);
+  const wakeTex = new DataTexture(wakeData, WAKE.gridW, WAKE.gridH, RGFormat, FloatType);
   wakeTex.magFilter = LinearFilter;
   wakeTex.minFilter = LinearFilter;
   wakeTex.wrapS = ClampToEdgeWrapping;
@@ -298,12 +390,12 @@ export function createWater(waves, quality) {
     uWaves: { value: waveArray },
     uTime: { value: 0 },
     uSunDir: { value: new Vector3(-0.58, 0.57, -0.58).normalize() },
-    uDeepColor: { value: new Color(0x06333e) },
-    uShallowColor: { value: new Color(0x1e7f86) },
+    uDeepColor: { value: new Color(0x03282f) },     // V2: deeper teal base
+    uShallowColor: { value: new Color(0x136d72) },  // V2: tighter, less washed
     uFoamColor: { value: new Color(0xfff4e0) },
     uFogColor: { value: new Color().setRGB(0.82, 0.62, 0.43) },
-    uFogNear: { value: 260 },
-    uFogFar: { value: 840 },
+    uFogNear: { value: 320 },
+    uFogFar: { value: 960 },
     uAmpSum: { value: ampSum }
   };
 
@@ -384,13 +476,36 @@ export function createWater(waves, quality) {
     }
   };
 
+  let lastT = 0;
+  let primed = false;
+
   function update(t, wakeField, sunDir) {
     shared.uTime.value = t;
     if (sunDir) shared.uSunDir.value.copy(sunDir);
-    if (wakeField && wakeField.data && wakeField.data.length === wakeData.length) {
-      wakeData.set(wakeField.data);
+    if (wakeField && wakeField.data && wakeField.data.length === texN) {
+      const src = wakeField.data;
+      const dt = primed ? Math.min(Math.max(t - lastT, 0), 0.1) : 0;
+      // Foam memory: churn is generated by |wake height| AND |dH/dt|, then
+      // decays with FOAM_TAU — slower than the ripple, so foam outlives the
+      // bump and a drive-by leaves a lingering white V. Single fused pass,
+      // zero allocation.
+      const decay = dt > 0 ? Math.exp(-dt / FOAM_TAU) : 1;
+      const invDt = dt > 1e-4 ? 1 / dt : 0;
+      for (let i = 0, j = 0; i < texN; i++, j += 2) {
+        const h = src[i];
+        const ah = h < 0 ? -h : h;
+        let gen = (ah > FOAM_HEIGHT_FLOOR ? (ah - FOAM_HEIGHT_FLOOR) * FOAM_FROM_HEIGHT : 0)
+          + Math.abs(h - prevWakeH[i]) * invDt * FOAM_FROM_RATE;
+        if (gen > 1) gen = 1;
+        const f = wakeData[j + 1] * decay;
+        wakeData[j] = h;
+        wakeData[j + 1] = gen > f ? gen : f;
+        prevWakeH[i] = h;
+      }
+      primed = true;
       wakeTex.needsUpdate = true;
     }
+    lastT = t;
   }
 
   function dispose() {
