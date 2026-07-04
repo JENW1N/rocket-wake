@@ -82,28 +82,28 @@ export const BUOY = {
 function boat(o) { return Object.freeze(o); }
 export const BOATS = Object.freeze({
   jetski: boat({
-    label: 'Jetski', mass: 90, hitbox: [2.6, 1.1, 1.3], draft: 0.32,
+    label: 'Jetski', mass: 90, hitbox: [2.6, 1.1, 1.3], draft: 0.32, wakeFactor: 0.55,
     maxSpeed: 30, throttleAccel: 16, reverseSpeed: 12,
     turnRate: 2.9, turnRateHighSpeed: 1.6, grip: 6.5,
     boostAccel: 22, jumpImpulse: 8.5, airTorque: { pitch: 14, yaw: 9.5, roll: 15 },
     buoyPoints: [[-0.45, -0.42, 1.05], [0.45, -0.42, 1.05], [-0.45, -0.42, -1.05], [0.45, -0.42, -1.05], [0, -0.42, 1.24], [0, -0.42, -1.24]]
   }),
   speedboat: boat({
-    label: 'Speedboat', mass: 150, hitbox: [3.6, 1.5, 1.15], draft: 0.38,
+    label: 'Speedboat', mass: 150, hitbox: [3.6, 1.5, 1.15], draft: 0.38, wakeFactor: 1.15,
     maxSpeed: 33, throttleAccel: 15, reverseSpeed: 11,
     turnRate: 2.2, turnRateHighSpeed: 1.25, grip: 5.5,
     boostAccel: 23, jumpImpulse: 8.2, airTorque: { pitch: 12, yaw: 8.5, roll: 13 },
     buoyPoints: [[-0.62, -0.38, 1.5], [0.62, -0.38, 1.5], [-0.62, -0.38, -1.5], [0.62, -0.38, -1.5], [0, -0.38, 1.76], [0, -0.38, -1.76]]
   }),
   pontoon: boat({
-    label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.25], draft: 0.34,
+    label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.25], draft: 0.34, wakeFactor: 0.85,
     maxSpeed: 26, throttleAccel: 11, reverseSpeed: 10,
     turnRate: 1.7, turnRateHighSpeed: 1.05, grip: 7.5,
     boostAccel: 18, jumpImpulse: 7.8, airTorque: { pitch: 10, yaw: 7.5, roll: 10.5 },
     buoyPoints: [[-1.15, -0.45, 1.6], [1.15, -0.45, 1.6], [-1.15, -0.45, -1.6], [1.15, -0.45, -1.6], [0, -0.45, 1.86], [0, -0.45, -1.86]]
   }),
   yacht: boat({
-    label: 'Small Yacht', mass: 280, hitbox: [4.8, 2.1, 2.0], draft: 0.55,
+    label: 'Small Yacht', mass: 280, hitbox: [4.8, 2.1, 2.0], draft: 0.55, wakeFactor: 1.5,
     maxSpeed: 25, throttleAccel: 10, reverseSpeed: 9,
     turnRate: 1.5, turnRateHighSpeed: 0.95, grip: 6.0,
     boostAccel: 17, jumpImpulse: 7.4, airTorque: { pitch: 9, yaw: 7, roll: 9 },

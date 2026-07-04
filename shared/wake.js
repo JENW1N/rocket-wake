@@ -362,6 +362,8 @@ export class WakeField {
     _fwd.set(0, 0, 1).applyQuaternion(_q);
     const halfLen = stats.hitbox[0] * 0.5;
     const radius = stats.hitbox[1] * WAKE.radiusScale;
+    // Per-hull wake character (John): jetski 0.55 < pontoon 0.85 < speedboat 1.15 < yacht 1.5.
+    const wf = stats.wakeFactor || 1;
 
     // --- (1) hull displacement dipole, along the horizontal hull axis ---
     // Scaled by the HORIZONTAL advance (vh, not 3D speed): a hull heaving in
@@ -376,8 +378,8 @@ export class WakeField {
       const adv = vh * dt * ramp; // meters advanced this step (fade-ramped)
       const bowOff = halfLen + radius * BOW_AHEAD_FRAC;
       const aftOff = halfLen + radius * STERN_BEHIND_FRAC;
-      this.inject(body.pos.x + fx * bowOff, body.pos.z + fz * bowOff, WAKE.bowPush * adv, radius);
-      this.inject(body.pos.x - fx * aftOff, body.pos.z - fz * aftOff, -WAKE.sternTrough * adv, radius);
+      this.inject(body.pos.x + fx * bowOff, body.pos.z + fz * bowOff, WAKE.bowPush * adv * wf, radius);
+      this.inject(body.pos.x - fx * aftOff, body.pos.z - fz * aftOff, -WAKE.sternTrough * adv * wf, radius);
     }
 
     // --- (2) Kelvin V + stern churn (gates identical to V2) ---
@@ -392,7 +394,7 @@ export class WakeField {
     const lz = sternZ + bz * (side * LOBE_BACK_PER_SIDE);
     const px = -bz;                             // lateral unit vector
     const pz = bx;
-    const total = KELVIN_GAIN * WAKE.depositRate * speed * dt;
+    const total = KELVIN_GAIN * WAKE.depositRate * speed * dt * wf;
     const lobe = total / (2 + WAKE.centerFrac); // 2 lobes + centerFrac·lobe = total
     this.inject(lx + px * side, lz + pz * side, lobe, radius);
     this.inject(lx - px * side, lz - pz * side, lobe, radius);
