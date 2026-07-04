@@ -389,6 +389,37 @@ export function createMenu({
   }
   gBody.insertBefore(tabsBar, gBody.firstChild);
 
+  // Engine voicings get drawn waveforms (sawtooth / square / triangle) — an
+  // audio item should LOOK like its sound, not like a letter.
+  function waveThumb(voice) {
+    if (typeof document === 'undefined') return '';
+    const cv = doc.createElement('canvas');
+    cv.width = 120; cv.height = 64;
+    const cx = cv.getContext('2d');
+    cx.strokeStyle = '#7fe7ff';
+    cx.lineWidth = 4;
+    cx.lineJoin = 'round';
+    cx.shadowColor = 'rgba(0,212,255,.8)';
+    cx.shadowBlur = 7;
+    cx.beginPath();
+    const mid = 32;
+    if (voice === 'deep') {
+      for (let x = 0; x <= 120; x += 30) {
+        cx.lineTo(x, mid + 15); cx.lineTo(x, mid - 15); cx.lineTo(x + 15, mid - 15); cx.lineTo(x + 15, mid + 15); cx.lineTo(x + 30, mid + 15);
+      }
+    } else if (voice === 'classic') {
+      for (let x = 0; x <= 120; x += 24) {
+        cx.lineTo(x + 6, mid - 13); cx.lineTo(x + 18, mid + 13); cx.lineTo(x + 24, mid);
+      }
+    } else {
+      for (let x = 0; x <= 120; x += 16) {
+        cx.moveTo(x, mid + 14); cx.lineTo(x + 12, mid - 14); cx.lineTo(x + 12, mid + 14);
+      }
+    }
+    cx.stroke();
+    return cv.toDataURL('image/png');
+  }
+
   function itemCard(pane, { name, img, color, selected, onPick }) {
     const card = el('button', 'rw-gcard');
     card.type = 'button';
@@ -403,8 +434,6 @@ export function createMenu({
       const chip = el('div', 'rw-gcard-chip');
       chip.style.background = '#' + color.toString(16).padStart(6, '0');
       cell.appendChild(chip);
-    } else {
-      cell.appendChild(el('div', 'rw-gcard-glyph', name.slice(0, 1)));
     }
     const tip = el('div', 'rw-gcard-tip');
     tip.append(el('span', 'rw-gcard-tipname', name), el('span', 'rw-gcard-rarity', 'COMMON'));
@@ -417,7 +446,7 @@ export function createMenu({
 
   // BODY tab (first, RL order) — rendered boat thumbnails on gray cells.
   const bodyPane = addTab('body', 'BODY');
-  const bodyGrid = el('div', 'rw-gcards');
+  const bodyGrid = el('div', 'rw-gcards rw-gcards-body');
   bodyPane.appendChild(bodyGrid);
   const bodyCards = new Map();
   for (const [type, st] of Object.entries(BOATS)) {
@@ -467,6 +496,7 @@ export function createMenu({
   enginePane.appendChild(engineGrid);
   const engineCards = STYLE.engines.map((nm, i) => itemCard(engineGrid, {
     name: nm[0].toUpperCase() + nm.slice(1),
+    img: waveThumb(nm),
     selected: g.style.eng === i,
     onPick: () => { g.style.eng = i; syncGarage(); emitStyle(); }
   }));
