@@ -27,26 +27,40 @@ export const WAVES = {
   componentCount: 5,
   // Geometric ladder of Gerstner components; amplitudes scaled by match waveIntensity (0..2).
   wavelengths: [34, 21, 13, 8, 5],
-  amplitudes: [0.42, 0.26, 0.15, 0.08, 0.05],
+  // V2: calm ambient swell — the boats make the waves now (wake field is the star).
+  amplitudes: [0.16, 0.10, 0.055, 0.03, 0.02],
   steepness: 0.32,        // Q factor cap per component (keep ≤0.35: physics samples ignore horizontal displacement)
   directionSpread: 0.9,   // radians of jitter around the primary swell direction
   gravity: 9.81           // used only for the dispersion relation (visual wave speeds)
 };
 
+// V2: the wake field is a true 2D wave-equation sim (ripples travel, REFLECT off walls,
+// interfere, disperse). CFL: waveSpeed·DT/cellSize = 7/(60·0.625) ≈ 0.19 — safely < 0.7.
 export const WAKE = {
-  gridW: 64,          // covers arena footprint: 80m / 64 = 1.25 m cells
-  gridH: 96,          // 120m / 96 = 1.25 m cells
-  cellSize: 1.25,
-  decayTau: 2.5,      // seconds — exponential height decay
-  diffusion: 0.08,    // per-step neighbor blend factor
-  maxHeight: 1.4,
-  depositRate: 0.055, // height per (m/s of boat speed) per second, deposited at the stern
-  depositMinSpeed: 6, // below this a boat leaves no meaningful wake
-  radiusScale: 0.9    // deposit radius = boat width * radiusScale
+  gridW: 128,           // 80 m / 128 = 0.625 m cells
+  gridH: 192,           // 120 m / 192 = 0.625 m cells
+  cellSize: 0.625,
+  waveSpeed: 7,         // wave-equation c (m/s) — ripple travel speed
+  dampingHalfLife: 1.6, // seconds for ripple amplitude to halve
+  decayTau: 2.5,        // legacy pre-V2 key (kept for API compatibility)
+  diffusion: 0.08,      // legacy pre-V2 key
+  maxHeight: 1.8,
+  depositRate: 0.10,    // stern deposit per (m/s of boat speed) per second
+  depositMinSpeed: 5,
+  radiusScale: 0.9,     // deposit radius = boat width * radiusScale
+  // Kelvin-V shape
+  vHalfAngleDeg: 19,
+  lobeSideFrac: 0.55,   // lobe lateral offset = width * this
+  centerFrac: 0.4,      // center turbulence amount vs lobes
+  // Everything-touches-the-water injection scales
+  injectJumpRing: 0.25,
+  injectLandPerSpeed: 0.035,  // × downward impact m/s
+  injectBallPerSpeed: 0.03,   // × ball impact m/s
+  injectGoal: 1.2             // goal-mouth shockwave ring
 };
 
 export const BUOY = {
-  dampingRatio: 0.35,
+  dampingRatio: 0.5,   // V2: crisper surface tracking — hulls ride waves, never slice them
   planingMinSpeed: 9,
   planingCoef: 0.011,   // lift = coef * mass * speed² * proximity, capped below
   planingMaxLift: 1.35, // × (mass·GRAVITY)
@@ -64,28 +78,28 @@ export const BOATS = Object.freeze({
     maxSpeed: 30, throttleAccel: 16, reverseSpeed: 12,
     turnRate: 2.9, turnRateHighSpeed: 1.6, grip: 6.5,
     boostAccel: 22, jumpImpulse: 8.5, airTorque: { pitch: 14, yaw: 9.5, roll: 15 },
-    buoyPoints: [[-0.45, -0.42, 1.05], [0.45, -0.42, 1.05], [-0.45, -0.42, -1.05], [0.45, -0.42, -1.05]]
+    buoyPoints: [[-0.45, -0.42, 1.05], [0.45, -0.42, 1.05], [-0.45, -0.42, -1.05], [0.45, -0.42, -1.05], [0, -0.42, 1.24], [0, -0.42, -1.24]]
   }),
   speedboat: boat({
     label: 'Speedboat', mass: 150, hitbox: [3.6, 1.5, 1.15], draft: 0.38,
     maxSpeed: 33, throttleAccel: 15, reverseSpeed: 11,
     turnRate: 2.2, turnRateHighSpeed: 1.25, grip: 5.5,
     boostAccel: 23, jumpImpulse: 8.2, airTorque: { pitch: 12, yaw: 8.5, roll: 13 },
-    buoyPoints: [[-0.62, -0.38, 1.5], [0.62, -0.38, 1.5], [-0.62, -0.38, -1.5], [0.62, -0.38, -1.5]]
+    buoyPoints: [[-0.62, -0.38, 1.5], [0.62, -0.38, 1.5], [-0.62, -0.38, -1.5], [0.62, -0.38, -1.5], [0, -0.38, 1.76], [0, -0.38, -1.76]]
   }),
   pontoon: boat({
     label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.25], draft: 0.42,
     maxSpeed: 26, throttleAccel: 11, reverseSpeed: 10,
     turnRate: 1.7, turnRateHighSpeed: 1.05, grip: 7.5,
     boostAccel: 18, jumpImpulse: 7.8, airTorque: { pitch: 10, yaw: 7.5, roll: 10.5 },
-    buoyPoints: [[-1.15, -0.45, 1.6], [1.15, -0.45, 1.6], [-1.15, -0.45, -1.6], [1.15, -0.45, -1.6]]
+    buoyPoints: [[-1.15, -0.45, 1.6], [1.15, -0.45, 1.6], [-1.15, -0.45, -1.6], [1.15, -0.45, -1.6], [0, -0.45, 1.86], [0, -0.45, -1.86]]
   }),
   yacht: boat({
     label: 'Small Yacht', mass: 280, hitbox: [4.8, 2.1, 2.0], draft: 0.55,
     maxSpeed: 25, throttleAccel: 10, reverseSpeed: 9,
     turnRate: 1.5, turnRateHighSpeed: 0.95, grip: 6.0,
     boostAccel: 17, jumpImpulse: 7.4, airTorque: { pitch: 9, yaw: 7, roll: 9 },
-    buoyPoints: [[-0.85, -0.7, 2.0], [0.85, -0.7, 2.0], [-0.85, -0.7, -2.0], [0.85, -0.7, -2.0]]
+    buoyPoints: [[-0.85, -0.7, 2.0], [0.85, -0.7, 2.0], [-0.85, -0.7, -2.0], [0.85, -0.7, -2.0], [0, -0.7, 2.3], [0, -0.7, -2.3]]
   })
 });
 
@@ -134,8 +148,14 @@ export const BALL = {
   buoyFactor: 2.2,     // × mass·g at full submersion — beach ball floats high
   buoyDamp: 1.6,       // vertical damping in water
   dragQuad: 0.055,     // quadratic air/water drag (it's big and light)
-  magnus: 0.30,
+  magnus: 0.38,
   spinDamp: 0.35,      // per second
+  // V2 beach-ball feel
+  gravityScale: 0.62,     // × GRAVITY while airborne — floaty hang time
+  maxSubmergeFrac: 0.35,  // center never deeper than surface − this·radius (hard clamp + pop)
+  loftCarry: 0.5,         // extra upward fraction added on boat hits — RL-style launches
+  skimRestitution: 0.55,  // shallow fast water impacts skip off the surface
+  squashTime: 0.15,       // visual squash-and-stretch recovery (client only)
   restitution: 0.72,   // walls/posts
   carryFactor: 0.65,   // fraction of boat velocity added on touch (RL-ish powered touches)
   hitElasticity: 1.45, // impulse scale boat→ball
@@ -146,7 +166,7 @@ export const BALL = {
 export const MATCH = {
   lengthSeconds: 300,
   countdownSeconds: 3,
-  goalResetSeconds: 3.5,
+  goalResetSeconds: 7,   // V2: fits the goal replay
   maxPerTeam: 3,
   // Kickoff spots per team size, for the team defending z<0 (blue); mirror z (and yaw) for orange.
   // [x, z, yawFacingCenter] — yaw 0 faces +z.
@@ -172,6 +192,38 @@ export const NET = {
   pingIntervalMs: 2000,
   reconnectGraceSec: 60,
   maxInputRate: 120        // server drop threshold
+};
+
+export const REPLAY = {
+  bufferSeconds: 9,
+  playbackRate: 0.55,
+  leadInSeconds: 4.5
+};
+
+export const STADIUM = {
+  innerRx: 58,        // bowl inner half-width  (arena halfWidth 40 + moat)
+  innerRz: 78,        // bowl inner half-length (arena halfLength 60 + moat)
+  tiers: 4,
+  tierRise: 3.2,
+  tierDepth: 4.5,
+  baseHeight: 2.5,    // first tier above waterline
+  swayDeg: 0.5,       // floating-bowl roll/pitch amplitude
+  swayPeriod: 9,
+  heaveAmp: 0.35
+};
+
+export const CROWD = {
+  counts: { low: 2500, med: 6000, high: 12000 },
+  eggHeight: 0.55,
+  neutralFrac: 0.35,  // mixed-color side sections
+  rainbowFrac: 0.02   // rare party eggs
+};
+
+export const AUDIO = {
+  master: 0.8,
+  sfx: 1.0,
+  crowd: 0.7,
+  engine: 0.8
 };
 
 export const TEAMS = Object.freeze({ blue: 0, orange: 1 });
