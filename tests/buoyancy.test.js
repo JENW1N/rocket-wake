@@ -3,7 +3,7 @@
 // step functions, with env.t derived from the tick counter — never wall clock.
 
 import { describe, it, expect } from 'vitest';
-import { DT, TICK_RATE, BOATS, BALL } from '../shared/constants.js';
+import { DT, TICK_RATE, BOATS, BALL, BUOY } from '../shared/constants.js';
 import { createWaveField } from '../shared/waves.js';
 import { createBoatState, stepBoat } from '../shared/boatSim.js';
 import { createBallState, stepBall } from '../shared/ballSim.js';
@@ -19,12 +19,19 @@ const neutral = Object.freeze({
 // keep each case a pure buoyancy experiment.
 const env = (tick) => ({ waves: calm, wake: null, t: tick / TICK_RATE, arena: false });
 
-// COM height at which a level hull's buoy points sit exactly at design draft:
-// point world y = comY + localY = −draft  ⇒  comY = −localY − draft.
+// V3 (John: "the boats need to be a bit higher in the water"): hulls float at the
+// EFFECTIVE draft, draft·(1 − BUOY.rideHeightBias) — rideHeightBias·draft higher
+// than the V2 neutral point.
+function draftEff(type) {
+  return BOATS[type].draft * (1 - BUOY.rideHeightBias);
+}
+
+// COM height at which a level hull's buoy points sit exactly at the effective draft:
+// point world y = comY + localY = −draftEff  ⇒  comY = −localY − draftEff.
 // (All six buoyPoints share one y per boat — see shared/constants.js.)
 function equilibriumY(type) {
   const b = BOATS[type];
-  return -b.buoyPoints[0][1] - b.draft;
+  return -b.buoyPoints[0][1] - draftEff(type);
 }
 
 // Rotate a body-local vector by the body quaternion (v' = v + 2q_v×(q_v×v + w·v)).
@@ -75,7 +82,7 @@ describe('buoyancy: hull settling', () => {
     expect(lastPeak).toBeLessThan(firstPeak * 0.5);
   });
 
-  it('yacht at rest floats within 0.2 of its design draft', () => {
+  it('yacht at rest floats at draft·(1 − rideHeightBias) — V3 ride height', () => {
     const type = 'yacht';
     const stats = BOATS[type];
     // Released a little high so the measured draft is earned, not seeded.
@@ -96,7 +103,10 @@ describe('buoyancy: hull settling', () => {
         n++;
       }
     }
-    expect(Math.abs(draftSum / n - stats.draft)).toBeLessThan(0.2);
+    // Tolerance is deliberately tighter than rideHeightBias·draft (0.0825 m for the
+    // yacht), so floating at the OLD full design draft would fail — the bias is
+    // load-bearing, not absorbed by slack.
+    expect(Math.abs(draftSum / n - stats.draft * (1 - BUOY.rideHeightBias))).toBeLessThan(0.05);
   });
 });
 
@@ -120,6 +130,56 @@ describe('buoyancy: righting moment', () => {
     // Upright at the deadline and staying there — not just swinging through zero.
     expect(tiltDeg(st.body.quat)).toBeLessThan(5);
     expect(lastHalfSecondMax).toBeLessThan(5);
+  });
+});
+
+describe('buoyancy: V3 bottom-heavy self-righting (water only)', () => {
+  // John: "if you flip upside down the boat by default will begin auto correcting
+  // itself upright so you're never upside down for long at all."
+
+  // COM height at which an INVERTED hull floats: rolled 180° the buoy points sit
+  // −localY ABOVE the COM, so comY = localY − draftEff (localY is negative).
+  function invertedFloatY(type) {
+    return BOATS[type].buoyPoints[0][1] - draftEff(type);
+  }
+
+  // The slowest hull in the fleet (probed: yacht 1.53 s to < 25°, jetski/speedboat
+  // ≈ 0.97 s) plus the task's canonical speedboat both get the full check.
+  for (const type of ['speedboat', 'yacht']) {
+    it(`capsized ${type} (rolled 180°) on calm water rights to < 25° within 2.5 s and settles`, () => {
+      const st = createBoatState(type, { x: 0, y: invertedFloatY(type), z: 0 }, 0, 0);
+      st.body.quat.x = 0; st.body.quat.y = 0; st.body.quat.z = 1; st.body.quat.w = 0; // 180° roll
+      expect(tiltDeg(st.body.quat)).toBeCloseTo(180, 1); // guard the setup
+
+      const ticks = 4 * TICK_RATE;
+      const deadline = Math.round(2.5 * TICK_RATE);
+      let tiltAtDeadline = -1;
+      let lastHalfSecondMax = 0;
+      for (let i = 0; i < ticks; i++) {
+        stepBoat(st, neutral, env(i), DT);
+        if (i === deadline - 1) tiltAtDeadline = tiltDeg(st.body.quat);
+        if (i >= ticks - TICK_RATE / 2) {
+          lastHalfSecondMax = Math.max(lastHalfSecondMax, tiltDeg(st.body.quat));
+        }
+      }
+      expect(tiltAtDeadline).toBeLessThan(25);
+      // …and it STAYS upright (no assist/buoyancy metronoming past vertical).
+      expect(lastHalfSecondMax).toBeLessThan(10);
+    });
+  }
+
+  it('airborne inverted boat with zero input does NOT self-right — aerials untouched', () => {
+    const st = createBoatState('speedboat', { x: 0, y: 12, z: 0 }, 0, 0);
+    st.body.quat.x = 0; st.body.quat.y = 0; st.body.quat.z = 1; st.body.quat.w = 0; // 180° roll
+    // 0.6 s of free fall from y = 12 drops ~2.9 m — nowhere near the water.
+    for (let i = 0; i < Math.round(0.6 * TICK_RATE); i++) {
+      stepBoat(st, neutral, env(i), DT);
+      expect(st.waterContact).toBe(false); // the whole flight stays dry
+    }
+    // Still exactly inverted and not spinning: zero torque without water contact.
+    expect(tiltDeg(st.body.quat)).toBeGreaterThan(179);
+    const w = st.body.angVel;
+    expect(Math.hypot(w.x, w.y, w.z)).toBeLessThan(1e-9);
   });
 });
 

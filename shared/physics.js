@@ -6,7 +6,7 @@
 // fields out if you need to keep them across calls.
 
 import { Vector3, Quaternion } from 'three';
-import { ARENA, BALL } from './constants.js';
+import { ARENA, BALL, DT } from './constants.js';
 
 function clamp(v, lo, hi) { return v < lo ? lo : v > hi ? hi : v; }
 
@@ -229,20 +229,21 @@ const _osN = new Vector3();
 const _osCp = new Vector3();
 const _sphereOut = { normal: new Vector3(), depth: 0, point: new Vector3() };
 
-// halfExtents: boat-local half sizes {x,y,z}. Returns null or the (reused) contact
-// { normal, depth, point } — normal points boat → ball, point is the deepest surface
-// point on the OBB, all world space. Resolves both bodies unless opts.resolve === false.
-// opts: { resolve, restitution=BALL.restitution, hitElasticity=BALL.hitElasticity,
-//         carryFactor=BALL.carryFactor, loftCarry=BALL.loftCarry }.
-export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, opts = _NO_OPTS) {
-  const hx = halfExtents.x, hy = halfExtents.y, hz = halfExtents.z;
+// V3 CCD (John round 2 — "boats noclip through the ball"): fixed substep count so
+// fast hulls test the narrow phase 4× across the tick instead of once at the end.
+// Deterministic by construction — no adaptive stepping, no randomness.
+const CCD_SUBSTEPS = 4;
+
+// OBB↔sphere narrow phase at EXPLICIT world positions, so the CCD sweep can probe
+// rewound mid-tick configurations without touching the bodies. Boat orientation is
+// always the current quat (the sweep is positional-only, per the V3 contract).
+// On hit: returns penetration depth ≥ 0 and fills _osN (world normal, boat → ball)
+// and _osCp (deepest OBB surface point, world). Returns -1 when separated.
+function _obbSphereTest(boatBody, hx, hy, hz, bpx, bpy, bpz, spx, spy, spz, ballRadius) {
   const q = boatBody.quat;
   _osQ.set(q.x, q.y, q.z, q.w);
-  _osLp.set(
-    ballBody.pos.x - boatBody.pos.x,
-    ballBody.pos.y - boatBody.pos.y,
-    ballBody.pos.z - boatBody.pos.z
-  ).applyQuaternion(_osQ.conjugate()); // _osQ is now q⁻¹
+  _osLp.set(spx - bpx, spy - bpy, spz - bpz)
+    .applyQuaternion(_osQ.conjugate()); // _osQ is now q⁻¹
 
   let cx = clamp(_osLp.x, -hx, hx);
   let cy = clamp(_osLp.y, -hy, hy);
@@ -253,10 +254,7 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
   let depth, nx, ny, nz;
   if (d2 > 1e-12) {
     // Ball center outside the box.
-    if (d2 >= ballRadius * ballRadius) {
-      _osQ.conjugate(); // restore before bailing (cheap, keeps temp state simple)
-      return null;
-    }
+    if (d2 >= ballRadius * ballRadius) return -1;
     const d = Math.sqrt(d2);
     depth = ballRadius - d;
     const inv = 1 / d;
@@ -281,9 +279,57 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
   _osQ.conjugate(); // back to boat orientation
   _osN.set(nx, ny, nz).applyQuaternion(_osQ);
   _osCp.set(cx, cy, cz).applyQuaternion(_osQ);
-  _osCp.x += boatBody.pos.x;
-  _osCp.y += boatBody.pos.y;
-  _osCp.z += boatBody.pos.z;
+  _osCp.x += bpx;
+  _osCp.y += bpy;
+  _osCp.z += bpz;
+  return depth;
+}
+
+// halfExtents: boat-local half sizes {x,y,z}. Returns null or the (reused) contact
+// { normal, depth, point } — normal points boat → ball, point is the deepest surface
+// point on the OBB, all world space. Resolves both bodies unless opts.resolve === false.
+//
+// V3 CCD: when the boat↔ball relative speed exceeds ccdMinSpeed, the narrow phase
+// sweeps CCD_SUBSTEPS positional substeps across the last tick (earliest first) and
+// resolves at the FIRST touching configuration — a hull can no longer cross the ball
+// (or reach its far side, flipping the push-out normal) between two 60 Hz tests.
+//
+// V3 spin: contact friction from the tangential slip at the contact point spins the
+// ball up (hollow-sphere inertia via ballBody.invInertia) and drags it along the
+// swipe — a side swipe leaves visible sidespin for Magnus to curve.
+//
+// opts: { resolve, restitution=BALL.restitution, hitElasticity=BALL.hitElasticity,
+//         carryFactor=BALL.carryFactor, loftCarry=BALL.loftCarry,
+//         spinPickup=BALL.spinPickup, maxSpin=BALL.maxSpin,
+//         ccdMinSpeed=BALL.ccdMinSpeed, dt=DT }.
+export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, opts = _NO_OPTS) {
+  const hx = halfExtents.x, hy = halfExtents.y, hz = halfExtents.z;
+  const bp = boatBody.pos, sp = ballBody.pos;
+  const bv = boatBody.vel, sv = ballBody.vel;
+
+  let depth;
+  let back = 0; // seconds to rewind to the first-touch substep (0 ⇒ discrete path)
+  const rvx = sv.x - bv.x, rvy = sv.y - bv.y, rvz = sv.z - bv.z;
+  const ccdMin = opts.ccdMinSpeed ?? BALL.ccdMinSpeed;
+  if (rvx * rvx + rvy * rvy + rvz * rvz > ccdMin * ccdMin) {
+    // Swept: probe fractions 1/4, 2/4, 3/4, 4/4 of the tick (rewinding both bodies
+    // along their own velocities reconstructs the RELATIVE configuration exactly —
+    // symplectic Euler advanced pos with the post-force velocity). k = CCD_SUBSTEPS
+    // is the current configuration, so the discrete result is the fallback.
+    const dt = opts.dt ?? DT;
+    depth = -1;
+    for (let k = 1; k <= CCD_SUBSTEPS; k++) {
+      const rb = (dt * (CCD_SUBSTEPS - k)) / CCD_SUBSTEPS;
+      depth = _obbSphereTest(boatBody, hx, hy, hz,
+        bp.x - bv.x * rb, bp.y - bv.y * rb, bp.z - bv.z * rb,
+        sp.x - sv.x * rb, sp.y - sv.y * rb, sp.z - sv.z * rb, ballRadius);
+      if (depth >= 0) { back = rb; break; }
+    }
+  } else {
+    depth = _obbSphereTest(boatBody, hx, hy, hz,
+      bp.x, bp.y, bp.z, sp.x, sp.y, sp.z, ballRadius);
+  }
+  if (depth < 0) return null;
 
   _sphereOut.normal.copy(_osN);
   _sphereOut.depth = depth;
@@ -294,6 +340,14 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
     const elast = opts.hitElasticity ?? BALL.hitElasticity;
     const carry = opts.carryFactor ?? BALL.carryFactor;
     const loft = opts.loftCarry ?? BALL.loftCarry;
+
+    // CCD hit: rewind both bodies to the first-touch configuration, resolve there,
+    // then re-advance the remainder of the tick with the post-impulse velocities
+    // (they separate, so the re-advance cannot re-penetrate).
+    if (back > 0) {
+      bp.x -= bv.x * back; bp.y -= bv.y * back; bp.z -= bv.z * back;
+      sp.x -= sv.x * back; sp.y -= sv.y * back; sp.z -= sv.z * back;
+    }
 
     // Positional split, weighted by inverse mass.
     const wSum = boatBody.invMass + ballBody.invMass;
@@ -311,6 +365,46 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
       e, elast
     );
     if (j > 0) {
+      // V3 spin pickup (John round 2: "no spin off side hits"): Coulomb friction at
+      // the contact, from the tangential slip of the ball surface vs the boat
+      // surface. Applied to the BALL only (applyImpulse at the contact point, so the
+      // hollow-sphere invInertia shapes the ω response) — the boat's handling stays
+      // undisturbed by ball scrapes, the same asymmetry as hitElasticity/carry.
+      const mu = opts.spinPickup ?? BALL.spinPickup;
+      if (mu > 0) {
+        const wA = boatBody.angVel, wB = ballBody.angVel;
+        const rAx = _osCp.x - bp.x, rAy = _osCp.y - bp.y, rAz = _osCp.z - bp.z;
+        const rBx = _osCp.x - sp.x, rBy = _osCp.y - sp.y, rBz = _osCp.z - sp.z;
+        // Surface-point relative velocity ball − boat (post normal impulse: the
+        // normal part is already resolved, what remains on the tangent is slip).
+        const vrx = sv.x + (wB.y * rBz - wB.z * rBy) - bv.x - (wA.y * rAz - wA.z * rAy);
+        const vry = sv.y + (wB.z * rBx - wB.x * rBz) - bv.y - (wA.z * rAx - wA.x * rAz);
+        const vrz = sv.z + (wB.x * rBy - wB.y * rBx) - bv.z - (wA.x * rAy - wA.y * rAx);
+        const vn = vrx * _osN.x + vry * _osN.y + vrz * _osN.z;
+        const vtx = vrx - vn * _osN.x;
+        const vty = vry - vn * _osN.y;
+        const vtz = vrz - vn * _osN.z;
+        const slip2 = vtx * vtx + vty * vty + vtz * vtz;
+        if (slip2 > 1e-12) {
+          const slip = Math.sqrt(slip2);
+          const inv = 1 / slip;
+          const tx = vtx * inv, ty = vty * inv, tz = vtz * inv;
+          // Full-stick impulse against the ball-side effective mass along t̂ (for a
+          // hollow sphere kt = invMass·(1 + 3/2) ⇒ j_t = 0.4·m·slip), Coulomb-capped
+          // by spinPickup · normal impulse — grazes with no bite pick up no spin.
+          const kt = ballBody.invMass + _angK(ballBody, rBx, rBy, rBz, tx, ty, tz);
+          const jt = Math.min(slip / kt, mu * j);
+          _ciImp.set(-tx * jt, -ty * jt, -tz * jt);
+          _ciPt.set(_osCp.x, _osCp.y, _osCp.z);
+          applyImpulse(ballBody, _ciImp, _ciPt); // tangential kick + spin together
+          const wMax = opts.maxSpin ?? BALL.maxSpin;
+          const w2 = wB.x * wB.x + wB.y * wB.y + wB.z * wB.z;
+          if (w2 > wMax * wMax) {
+            const s = wMax / Math.sqrt(w2);
+            wB.x *= s; wB.y *= s; wB.z *= s;
+          }
+        }
+      }
       // RL-style powered touch: the ball inherits a slice of the boat's velocity.
       // Gated on an actual impulse (approaching contact) so steady dribble contact
       // doesn't compound the carry every tick.
@@ -321,6 +415,11 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
       // launch the ball skyward like RL. Straight velocity add (no torque), same
       // gating as the carry — the j > 0 gate keeps dribbles from levitating it.
       ballBody.vel.y += loft * j * ballBody.invMass;
+    }
+
+    if (back > 0) {
+      bp.x += bv.x * back; bp.y += bv.y * back; bp.z += bv.z * back;
+      sp.x += sv.x * back; sp.y += sv.y * back; sp.z += sv.z * back;
     }
   }
   return _sphereOut;

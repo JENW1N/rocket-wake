@@ -8,7 +8,7 @@
 import { Vector3, Quaternion } from 'three';
 import { GRAVITY, BOATS, MOVE } from './constants.js';
 import { makeBody, integrateBody, collideArena } from './physics.js';
-import { applyBuoyancy } from './buoyancy.js';
+import { applyBuoyancy, applyUprightAssist } from './buoyancy.js';
 
 // Sphere radius for arena contact (walls/ceiling/corners): half the largest hitbox
 // extent. Precomputed once at module init (identical on both ends).
@@ -409,6 +409,16 @@ export function stepBoat(state, input, env, dt) {
       state.waterNormal.x = buoy.waterNormal.x;
       state.waterNormal.y = buoy.waterNormal.y;
       state.waterNormal.z = buoy.waterNormal.z;
+    }
+    // V3 bottom-heavy self-righting (John: an upside-down boat "will begin auto
+    // correcting itself upright"). WATER ONLY: gated on actual submerged hull
+    // points — not buoy.onWater (a capsized hull can float with < 2 points in
+    // the contact band and still needs righting) and not state.surface (airborne
+    // hulls have submerged === 0, so aerials are untouched). Wall/ceiling
+    // attachment is excluded: wall driving aligns body-up to the wall normal via
+    // MOVE.alignTorque, and the world-up assist must never fight that spring.
+    if (buoy.submerged > 0 && state.surface !== 'wall' && state.surface !== 'ceiling') {
+      applyUprightAssist(body, stats, dt);
     }
   }
 

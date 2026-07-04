@@ -18,11 +18,11 @@
 
 import {
   ACESFilmicToneMapping, BoxGeometry, BufferAttribute, BufferGeometry,
-  CapsuleGeometry, CatmullRomCurve3, Color, CylinderGeometry, DirectionalLight,
-  DoubleSide, ExtrudeGeometry, Group, HemisphereLight, Mesh,
-  MeshPhysicalMaterial, MeshStandardMaterial, PerspectiveCamera, RepeatWrapping,
-  Scene, Shape, SRGBColorSpace, TextureLoader, TorusGeometry, TubeGeometry,
-  Vector3, WebGLRenderer
+  CapsuleGeometry, CatmullRomCurve3, ClampToEdgeWrapping, Color,
+  CylinderGeometry, DirectionalLight, DoubleSide, ExtrudeGeometry, Group,
+  HemisphereLight, Mesh, MeshPhysicalMaterial, MeshStandardMaterial,
+  PerspectiveCamera, RepeatWrapping, Scene, Shape, SRGBColorSpace,
+  TextureLoader, TorusGeometry, TubeGeometry, Vector3, WebGLRenderer
 } from 'three';
 import { BOATS } from '../../../shared/constants.js';
 
@@ -39,14 +39,24 @@ import { BOATS } from '../../../shared/constants.js';
 //              face backwards ⇒ half-turn.
 //   yOffset    metres added after seating the keel on the hitbox floor
 //              (−hitbox_height/2). Positive lifts the hull out of the water.
+//              V3 ("boats need to be a bit higher in the water"): retuned so
+//              the hull's design waterline (keel + draft, world metres after
+//              the length-normalizing scale) sits at −draft·0.55 below the
+//              group origin, i.e. keel at −1.55·draft:
+//                  yOffset = hitbox[2]/2 − 1.55·draft
+//              This is the VISUAL half; the physics half is BUOY.rideHeightBias
+//              lifting the ride height by 0.15·draft (buoyancy equilibrium
+//              submerges each buoy point by draft, so the local water plane
+//              rides at buoyPoint.y + 0.85·draft). Both together put every
+//              hull visibly ON the water instead of half-sunk in it.
 //   extraScale multiplier on top of the length-normalizing uniform scale
 //              (at 1.0 the model length == BOATS[type].hitbox[0] exactly).
 
 export const MODEL_TUNE = {
-  jetski:    { yawOffset: 0,       yOffset: 0, extraScale: 1 },
-  speedboat: { yawOffset: 0,       yOffset: 0, extraScale: 1 },
-  pontoon:   { yawOffset: Math.PI, yOffset: 0, extraScale: 1 },
-  yacht:     { yawOffset: Math.PI, yOffset: 0, extraScale: 1 }
+  jetski:    { yawOffset: 0,       yOffset: 0.154,  extraScale: 1 }, // 0.65  − 1.55·0.32
+  speedboat: { yawOffset: 0,       yOffset: -0.014, extraScale: 1 }, // 0.575 − 1.55·0.38
+  pontoon:   { yawOffset: Math.PI, yOffset: -0.026, extraScale: 1 }, // 0.625 − 1.55·0.42
+  yacht:     { yawOffset: Math.PI, yOffset: 0.1475, extraScale: 1 }  // 1.0   − 1.55·0.55
 };
 
 const MODEL_URL_BASE = '/models/'; // vite publicDir=assets ⇒ client/assets/models/* served here
@@ -575,6 +585,13 @@ async function loadModel(type) {
     loadModelGeometry(type, def),
     loadTextureSet(type)
   ]);
+  // Wrap mode follows the UV source: authored TEXCOORD_0 is a [0,1] atlas
+  // (clamp — repeating would bleed opposite island edges into each other at
+  // the borders), while the box-projected fallback tiles in hull-metres.
+  const wrap = geometry.userData.uvBoxProjected ? RepeatWrapping : ClampToEdgeWrapping;
+  for (const t of [textures.map, textures.normalMap, textures.roughnessMap, textures.metalnessMap]) {
+    if (t) { t.wrapS = wrap; t.wrapT = wrap; }
+  }
   const material = buildModelMaterial(textures);
   const { railGeoms, sternRailY } = extractRails(geometry, def.hitbox[0] / 2);
   return { geometry, material, railGeoms, sternRailY };
@@ -617,9 +634,18 @@ async function loadModelGeometry(type, def) {
   );
   geo.computeBoundingBox();
 
-  // These GLBs ship position+normal only — box-project UVs so the texture
-  // set has coordinates to land on (~1.25 tiles along the hull length).
-  if (!geo.attributes.uv) generateBoxUVs(geo, 1.25 / def.hitbox[0]);
+  // V3: the regenerated GLBs carry their authored TEXCOORD_0 (a UV atlas the
+  // texture set was painted against) — use it untouched. Rotations/scales/
+  // translations above never touch the uv attribute. Box projection survives
+  // only as a loud last resort for a stripped/legacy GLB: it smears the atlas
+  // into noise, so if this warning ever fires the asset itself needs fixing.
+  if (geo.attributes.uv) {
+    geo.userData.uvBoxProjected = false;
+  } else {
+    console.warn(`boats: model.glb for "${type}" has no TEXCOORD_0 — falling back to box-projected UVs (textures will look wrong)`);
+    generateBoxUVs(geo, 1.25 / def.hitbox[0]);
+    geo.userData.uvBoxProjected = true;
+  }
   return geo;
 }
 
@@ -654,7 +680,13 @@ async function loadTextureSet(type) {
   ]);
   if (map) map.colorSpace = SRGBColorSpace;
   for (const t of [map, normalMap, roughnessMap, metalnessMap]) {
-    if (t) { t.wrapS = RepeatWrapping; t.wrapT = RepeatWrapping; }
+    // glTF UV convention: v=0 is the TOP of the image and images upload
+    // unflipped. These maps are applied to GLTF geometry whose TEXCOORD_0 was
+    // converted from the source OBJ (v_gltf = 1 − v_obj), so flipY must be
+    // false — the three.js default (true) reads the atlas upside-down. If a
+    // future asset ever needs the opposite, flip via texture.repeat/offset
+    // (repeat.y = −1, offset.y = 1), never by rewriting the geometry UVs.
+    if (t) t.flipY = false;
   }
   return { map, normalMap, roughnessMap, metalnessMap };
 }

@@ -27,15 +27,21 @@ const BALL_INERTIA = (2 / 3) * BALL.mass * BALL.radius * BALL.radius;
 // speed every tick — friction vanishes as the normal impulse vanishes.
 const WALL_FRICTION = 0.4;
 
-// V2 water-response shape parameters (DESIGN-V2 §3). Local like WALL_FRICTION —
-// the tunable feel lives in BALL.* constants; these fix the response curve:
-const SKIM_MIN_SPEED = 12;                            // m/s — slower impacts just plop in
+// Water-response shape parameters (DESIGN-V2 §3 + V3 fix round). Local like
+// WALL_FRICTION — the tunable feel lives in BALL.* constants; these fix the curve:
+const SKIM_MIN_SPEED = 12;                            // m/s — slower impacts just plop on
 const SKIM_MAX_SIN = Math.sin((20 * Math.PI) / 180);  // incidence < ~20° counts as a skim
-// Never-submerge rebound keeps ≤35% of the downward spike: strictly no energy gain,
-// each successive clamp contact decays hard (overdamped envelope, no sustained
-// oscillation), yet a violent dunk still pops back with splash-worthy speed.
-const SUBMERGE_POP = 0.35;
 const IMPACT_INJECT_MIN = 2;                          // m/s — wake splash threshold
+// V3 (John round 2: "it's a beach ball, it should stay above the water"): the ball
+// RIDES the surface. Free-float equilibrium is center = surface + restFloatFrac·r,
+// held by a strong overdamped spring while in surface contact (replaces the old
+// submerged-column buoyancy entirely — the ball never has a water column above it).
+const SURFACE_RESTITUTION = 0.45;  // springy surface bounce — a dropped ball skips twice
+const BOUNCE_MIN_SPEED = 2;        // m/s — gentler arrivals hand straight to the spring
+const FLOAT_SPRING = 240;          // s⁻² — ride-height spring stiffness (per unit mass)
+const FLOAT_DAMP = 34;             // s⁻¹ — ≥ 2·√FLOAT_SPRING ⇒ overdamped (ζ ≈ 1.1):
+// discrete check at 60 Hz: z² − (2 − C·dt)·z + (1 − C·dt + K·dt²) has real roots
+// 0.83/0.60 ∈ (0,1) — monotone settle, no rest jitter, ~0.1 s time constant.
 
 // Scratch physics body (per shared/physics.js body shape) reused for collideArena.
 // Ball state itself stays minimal/plain ({ pos, vel, spin }) per the contract.
@@ -64,28 +70,29 @@ export function stepBall(state, env, dt) {
   const v = state.vel;
   const s = state.spin;
 
-  // Total water surface (waves + wake) at the current position. Also decides
-  // airborne vs in-water for the V2 gravity scale and the impact detection below.
+  // Total water surface (waves + wake) at the current position. The V3 contact
+  // line for the CENTER is floatY = surface + restFloatFrac·r: above it the ball
+  // is airborne (V2 gravity scale unchanged), at/below it the ball is riding the
+  // surface on the float spring. wasAbove also gates the impact detection below.
   const waterY =
     env.waves.height(p.x, p.z, env.t) + (env.wake ? env.wake.sample(p.x, p.z) : 0);
-  // Partial buoyancy: submerged fraction approximated linearly from how far the
-  // total water surface sits above the bottom of the ball, over one diameter
-  // (contract-sanctioned approximation of the true spherical-cap volume).
-  let frac = (waterY - (p.y - BALL.radius)) / (2 * BALL.radius);
-  const wasAirborne = frac <= 0;
+  const floatY0 = waterY + BALL.restFloatFrac * BALL.radius;
+  const wasAbove = p.y >= floatY0;
 
   // --- accelerations ---
-  // V2: floaty hang time while airborne; full gravity inside the water column
-  // (buoyancy tuning below assumes it).
   let ax = 0;
-  let ay = wasAirborne ? -GRAVITY * BALL.gravityScale : -GRAVITY;
+  let ay;
   let az = 0;
-
-  if (frac > 0) {
-    if (frac > 1) frac = 1;
-    // BALL.buoyFactor · m·g · frac (÷ m) up, plus vertical bob damping in water.
-    ay += BALL.buoyFactor * GRAVITY * frac;
-    ay -= BALL.buoyDamp * v.y * frac;
+  if (wasAbove) {
+    // V2: floaty hang time while airborne (a bounce parked exactly AT floatY counts
+    // as airborne — >= — so the spring damper never eats a departing rebound).
+    ay = -GRAVITY * BALL.gravityScale;
+  } else {
+    // Surface ride: strong overdamped spring toward floatY REPLACES gravity (the
+    // spring is net buoyancy-minus-weight, zero at equilibrium — so the rest height
+    // is exactly restFloatFrac·r with no sag and no bounce jitter, and a boat
+    // pressing it down is shoved back up smoothly, hard, and without overshoot).
+    ay = FLOAT_SPRING * (floatY0 - p.y) - FLOAT_DAMP * v.y;
   }
 
   // Quadratic drag (single air/water coefficient — tuned high for a big light ball).
@@ -172,38 +179,46 @@ export function stepBall(state, env, dt) {
     }
   }
 
-  // --- V2 water response: crest skim, never-submerge clamp, wake splash (§3) ---
+  // --- V3 water response: crest skim, surface bounce, press clamp, splash ---
   // Resample the surface at the post-integration position (same tick time — the
   // pre-step sample above was taken at the old position).
   const waterY1 =
     env.waves.height(p.x, p.z, env.t) + (env.wake ? env.wake.sample(p.x, p.z) : 0);
+  const floatY1 = waterY1 + BALL.restFloatFrac * BALL.radius;
   let splash = 0; // strongest downward impact speed this tick → wake injection
 
-  if (wasAirborne && v.y < 0 && p.y - BALL.radius <= waterY1) {
-    // Airborne → water crossing happened during this tick.
+  if (wasAbove && v.y < 0 && p.y <= floatY1) {
+    // Airborne → surface crossing happened during this tick.
     const down = -v.y;
     const sp = Math.hypot(v.x, v.y, v.z);
     splash = down;
     if (sp > SKIM_MIN_SPEED && down < sp * SKIM_MAX_SIN) {
-      // Crest skim: shallow and fast ⇒ skip off the surface instead of digging
-      // in. Vertical component reflects with skimRestitution (< 1: energy lost),
-      // and the ball is set back onto the surface so it never bites the water.
+      // Crest skim (V2 rule, unchanged): shallow and fast ⇒ skip off the surface.
+      // Vertical component reflects with skimRestitution (< 1: energy lost), and
+      // the ball is set back onto the surface so it never bites the water.
       v.y = down * BALL.skimRestitution;
       p.y = waterY1 + BALL.radius;
+    } else if (down > BOUNCE_MIN_SPEED) {
+      // Springy surface bounce (V3): a dropped beach ball BOUNCES off water a
+      // couple of times before settling. Parked exactly at floatY — >= above
+      // treats that as airborne, so the rebound leaves cleanly next tick.
+      v.y = down * SURFACE_RESTITUTION;
+      p.y = floatY1;
     }
-    // Steep or slow entries fall through: buoyancy swallows them next ticks.
+    // Gentler arrivals fall through: the float spring catches them next ticks.
   }
 
-  // NEVER-SUBMERGE: hard depth clamp + overdamped upward pop. Rest bobbing
-  // equilibrium (frac = 1/buoyFactor ⇒ center ≈ 0.09·r ABOVE the surface) sits far
-  // above this depth, so the clamp only ever engages on violent dunks — no jitter
-  // or pop oscillation at rest, and SUBMERGE_POP < 1 means no energy gain ever.
-  const minY = waterY1 - BALL.maxSubmergeFrac * BALL.radius;
+  // NEVER-SUBMERGE (V3 absolute clamp): under ANY force the center stays at or
+  // above surface + maxPressFrac·r — a boat landing on it presses it down at most
+  // a third of the ball. v.y is only zeroed (never reflected): the float spring,
+  // loaded by a full (restFloat − maxPress)·r of compression, pops it back out
+  // smoothly with no rebound chatter against the hull above.
+  const minY = waterY1 + BALL.maxPressFrac * BALL.radius;
   if (p.y < minY) {
     p.y = minY;
     if (v.y < 0) {
       if (-v.y > splash) splash = -v.y;
-      v.y = -v.y * SUBMERGE_POP;
+      v.y = 0;
     }
   }
 

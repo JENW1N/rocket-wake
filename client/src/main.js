@@ -23,7 +23,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { ARENA, BOATS, DT, TEAMS, TEAM_COLORS, TICK_RATE } from '../../shared/constants.js';
+import { ARENA, BALL, BOATS, BUOY, DT, TEAMS, TEAM_COLORS, TICK_RATE } from '../../shared/constants.js';
 import { BOAT_FLAGS } from '../../shared/protocol.js';
 import { NetClient } from './net.js';
 import { Predictor } from './prediction.js';
@@ -84,17 +84,28 @@ const FOV_KICK_BOOST = 3;
 const FOV_KICK_IN_RATE = FOV_KICK_SUPER / 0.15; // deg/s
 const FOV_KICK_OUT_RATE = FOV_KICK_SUPER / 0.4;
 
-// V2 §2 waterline lock: rendered hull y nudged toward the VISIBLE surface
-// (ambient waves + wake) by up to this much while flags say onWater. Render
-// only — sim state is never touched.
-const WATERLINE_LOCK_MAX = 0.25;
-// Rest height of each hull's center above the surface at design draft (the
-// buoy points sit `draft` below the surface when floating level).
+// V2 §2 waterline lock (V3 retune): rendered hull y nudged toward the VISIBLE
+// surface (ambient waves + wake) by up to this much while flags say onWater.
+// Render only — sim state is never touched. ±0.4 m absorbs the higher V3 ride
+// height plus wake mounds so hulls never visually clip through swell.
+const WATERLINE_LOCK_MAX = 0.4;
+// Rest height of each hull's center above the surface. V3 contract: physics
+// holds the buoy points draft·(1 − BUOY.rideHeightBias) below the surface (the
+// ride-height bias lifts hulls above neutral buoyancy), so the center rests
+// −buoyPoint.y above that depth. MODEL_TUNE.yOffset in boats.js handles the
+// model-mesh half of the alignment; this handles the group half.
 const WATERLINE_REST = (() => {
   const o = {};
-  for (const k of Object.keys(BOATS)) o[k] = -BOATS[k].buoyPoints[0][1] - BOATS[k].draft;
+  for (const k of Object.keys(BOATS)) {
+    o[k] = -BOATS[k].buoyPoints[0][1] - BOATS[k].draft * (1 - BUOY.rideHeightBias);
+  }
   return o;
 })();
+// V3 name tags (John: "name tag should always be above their boat so if theyre
+// upside down the name tag should be above the underside"): tags anchor at the
+// boat's world position + WORLD +Y · (hitbox height/2 + this clearance) — the
+// offset is never rotated with the hull.
+const TAG_CLEARANCE = 1.0;
 
 // V2 §5 wall splash probes: 8 fixed points just inside the glass. End-wall
 // probes clear the goal mouth (|x| = 16 > goal.width/2 = 9).
@@ -256,6 +267,34 @@ function boot() {
 
   const ballMesh = createBallMesh();
   scene.add(ballMesh);
+
+  // V3 (John: the ball NEVER goes under — not even visually): ball.js renders
+  // the state y verbatim (no smoothing), but the squash-and-stretch ellipsoid
+  // can bulge BELOW the sphere the physics placed — a side hit's perpendicular
+  // bulge (1/√0.8 ≈ 1.12×) or the vertical overshoot lobe (~1.06×) would dunk
+  // it. After each ballMesh.update, lift the rendered group just enough that
+  // the bulge never pierces the surface deeper than the unsquashed bottom.
+  // World-vertical support of the scaled ellipsoid is r·‖S·(Qᵀ·up)‖; Qᵀ·up is
+  // expanded component-wise from the quaternion so no temporaries are needed.
+  function ballSquashLift(t) {
+    const s = ballMesh.scale;
+    if (s.x === 1 && s.y === 1 && s.z === 1) return; // no squash active
+    const q = ballMesh.quaternion;
+    const ax = 2 * (q.x * q.y + q.w * q.z);     // (R·ex)·up
+    const ay = 1 - 2 * (q.x * q.x + q.z * q.z); // (R·ey)·up
+    const az = 2 * (q.y * q.z - q.w * q.x);     // (R·ez)·up
+    const sx = s.x * ax;
+    const sy = s.y * ay;
+    const sz = s.z * az;
+    const vertHalf = BALL.radius * Math.sqrt(sx * sx + sy * sy + sz * sz);
+    const extra = vertHalf - BALL.radius;
+    if (extra <= 0) return; // squashed flatter than the sphere — adds no depth
+    const p = ballMesh.position;
+    const surf = waves.height(p.x, p.z, t) + predictor.wake.sample(p.x, p.z);
+    const dip = surf - (p.y - vertHalf); // how far the bulge pierces the surface
+    if (dip <= 0) return;                // bulge stays clear of the water
+    p.y += dip < extra ? dip : extra;    // cap: never above the physics bottom
+  }
 
   let effects = createEffects(scene, cfg.quality);
   effects.setPixelScale(window.innerHeight, cfg.fov);
@@ -472,10 +511,11 @@ function boot() {
     rig.stamp = frameStamp;
     rig.group.position.copy(r.pos);
     rig.group.quaternion.copy(r.quat);
-    // V2 §2 waterline lock: while the sim says onWater, pin the RENDERED hull to
-    // the visible surface (ambient waves + local wake) by up to ±0.25 m. Kills
-    // residual hull/wave clipping from interp delay and smoothing offsets;
-    // corrections beyond the cap (real jumps/launches) still read fully.
+    // V2 §2 waterline lock (V3 retune): while the sim says onWater, pin the
+    // RENDERED hull to the visible surface (ambient waves + local wake) +
+    // the V3 rest offset by up to ±WATERLINE_LOCK_MAX (0.4 m). Kills residual
+    // hull/wave clipping from interp delay and smoothing offsets; corrections
+    // beyond the cap (real jumps/launches) still read fully.
     if ((r.flags | 0) & BOAT_FLAGS.ON_WATER) {
       const surf = waves.height(r.pos.x, r.pos.z, frameT) + predictor.wake.sample(r.pos.x, r.pos.z);
       let dy = surf + WATERLINE_REST[type] - r.pos.y;
@@ -779,13 +819,13 @@ function boot() {
       const rig = boatRigs.get(r.id);
       if (!rig) continue;
       const tag = tagAt(n);
-      const anchor = rig.group.userData.nameAnchor;
-      if (anchor && typeof anchor.x === 'number') {
-        _v1.set(anchor.x, anchor.y, anchor.z);
-      } else {
-        _v1.set(0, (BOATS[r.type] || BOATS.jetski).hitbox[2] + 0.8, 0);
-      }
-      _v1.applyQuaternion(rig.group.quaternion).add(rig.group.position).project(camera);
+      // V3 (John): the tag anchor is the boat's rendered WORLD position plus a
+      // pure world +Y offset — never rotated with the hull — so an upside-down
+      // boat still shows its tag above the underside. userData.nameAnchor
+      // stays on the rigs for effects; tags no longer read it.
+      _v1.copy(rig.group.position);
+      _v1.y += (BOATS[r.type] || BOATS.jetski).hitbox[2] * 0.5 + TAG_CLEARANCE;
+      _v1.project(camera);
       const entry = roster.get(r.id);
       tag.name = entry && entry.name ? entry.name : 'Player';
       tag.team = teamIndex(r.team);
@@ -1114,7 +1154,10 @@ function boot() {
         replayRemotes.push(b); // effects track replayed hulls (spray/trails/splashes)
       }
       sweepRigs();
-      if (rf.hasBall) ballMesh.update(rf.ball, dt);
+      if (rf.hasBall) {
+        ballMesh.update(rf.ball, dt); // verbatim state y — update() never smooths it
+        ballSquashLift(t);
+      }
       replayStates.ball = rf.ball;
       replayStates.hud = res.hud;
       shakeMag = 0; // replay cam is shake-free; nothing carries into the return cut
@@ -1128,7 +1171,8 @@ function boot() {
         upsertRig(r.id, r.type, r.team, r);
       }
       sweepRigs();
-      ballMesh.update(res.ball, dt);
+      ballMesh.update(res.ball, dt); // verbatim state y — update() never smooths it
+      ballSquashLift(t);
     }
 
     updateMood(dt, res);

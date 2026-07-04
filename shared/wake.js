@@ -75,6 +75,30 @@ const FLUSH = 1e-9;
 // meter of side offset.
 const LOBE_BACK_PER_SIDE = 1 / Math.tan((WAKE.vHalfAngleDeg * Math.PI) / 180);
 
+// V3 (John: boats must "actually move the water as they drive"):
+//
+// KELVIN_GAIN — the V2 depositRate was tuned when the field was a decay+diffuse
+// blur; the V2.5 wave equation RADIATES that energy away as fast as it lands
+// (a moving stamp leaves ≈ amount·radius/speed behind — ~6 cm at any speed,
+// then dispersion halves it again), which is exactly why John couldn't see the
+// trail. The wave-equation solver is correct; the deposit magnitude compensates
+// for radiation so a 15 m/s cruise reads from the chase camera. Not a retune of
+// WAKE.depositRate (imported, untouched) — a solver-side compensation factor.
+const KELVIN_GAIN = 4.0;
+// Hull-displacement dipole activation band: below HULL_MIN_SPEED a bobbing or
+// drifting hull deposits nothing (idle water stays glassy); the dipole fades in
+// linearly over HULL_FADE_SPEED so there is no pop at the threshold. This is
+// deliberately far below WAKE.depositMinSpeed — displacement is what makes slow
+// driving part the water before the Kelvin V even starts.
+const HULL_MIN_SPEED = 1.2;   // m/s
+const HULL_FADE_SPEED = 2.4;  // m/s of fade-in above HULL_MIN_SPEED
+// Dipole placement in units of the boat's deposit radius: mound centered this
+// far past the bow tip, trough this far past the stern. Mound and trough use
+// the SAME radius so their area imbalance is exactly bowPush − sternTrough
+// (net positive displacement left in the trail; the k=0 mean leak absorbs it).
+const BOW_AHEAD_FRAC = 0.5;
+const STERN_BEHIND_FRAC = 0.6;
+
 // ---------------------------------------------------------------------------
 // Boundary mask + neighbor tables (shared, read-only — one build per process).
 // MASK: 1 = water cell, 0 = solid (outside walls / behind cavity outline).
@@ -306,23 +330,59 @@ export class WakeField {
     this._curWin = w;
   }
 
-  // Kelvin-V stern injection ∝ speed, only while riding the water (V2 §4):
-  // two lobes offset ±width·lobeSideFrac laterally, seated vHalfAngleDeg off the
-  // backward VELOCITY axis, plus centerFrac turbulence straight behind the stern.
-  // The moving injections at boat speed > waveSpeed then paint the familiar V
-  // interference pattern on their own — that part is real wave physics.
+  // Boat → water coupling, only while riding the water. Two mechanisms (V3):
+  //
+  // (1) HULL DISPLACEMENT (V3 §1 — WAKE.bowPush / WAKE.sternTrough): a moving
+  //     pressure dipole. The hull shoulders water up into a positive mound just
+  //     ahead of the bow and drags a matching trough just behind the stern —
+  //     both ∝ distance advanced this step (coef·speed·dt), seated on the HULL
+  //     axis (the hull parts water even when drifting sideways off the velocity
+  //     axis). Active from HULL_MIN_SPEED so plain driving visibly moves water
+  //     long before the Kelvin V engages; the dipole travels with the boat and,
+  //     above waveSpeed, continuously sheds its own bow-wave pattern.
+  //
+  // (2) KELVIN-V STERN INJECTION ∝ speed (V2 §4, magnitude ×KELVIN_GAIN in V3):
+  //     two lobes offset ±width·lobeSideFrac laterally, seated vHalfAngleDeg
+  //     off the backward VELOCITY axis, plus centerFrac turbulence straight
+  //     behind the stern. The moving injections at boat speed > waveSpeed then
+  //     paint the familiar V interference pattern on their own — that part is
+  //     real wave physics.
+  //
+  // Deterministic: fixed-order injections, no randomness, no allocation. All
+  // amounts pass through inject(), which clamps cells to ±WAKE.maxHeight.
   depositBoatWake(boatState, dt) {
     if (boatState.surface !== 'water') return;
     const body = boatState.body;
     const v = body.vel;
     const speed = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
-    if (speed <= WAKE.depositMinSpeed) return;
-    const vh = Math.sqrt(v.x * v.x + v.z * v.z);
-    if (vh < 1e-6) return;
+    const vh = Math.sqrt(v.x * v.x + v.z * v.z); // horizontal advance rate
+    if (vh <= HULL_MIN_SPEED && speed <= WAKE.depositMinSpeed) return;
     const stats = BOATS[boatState.type];
     _q.set(body.quat.x, body.quat.y, body.quat.z, body.quat.w);
     _fwd.set(0, 0, 1).applyQuaternion(_q);
     const halfLen = stats.hitbox[0] * 0.5;
+    const radius = stats.hitbox[1] * WAKE.radiusScale;
+
+    // --- (1) hull displacement dipole, along the horizontal hull axis ---
+    // Scaled by the HORIZONTAL advance (vh, not 3D speed): a hull heaving in
+    // place displaces nothing fore/aft — landings get their own ring injection.
+    let fx = _fwd.x;
+    let fz = _fwd.z;
+    const fh = Math.sqrt(fx * fx + fz * fz);
+    if (vh > HULL_MIN_SPEED && fh > 1e-6) {
+      fx /= fh;
+      fz /= fh;
+      const ramp = Math.min((vh - HULL_MIN_SPEED) / HULL_FADE_SPEED, 1);
+      const adv = vh * dt * ramp; // meters advanced this step (fade-ramped)
+      const bowOff = halfLen + radius * BOW_AHEAD_FRAC;
+      const aftOff = halfLen + radius * STERN_BEHIND_FRAC;
+      this.inject(body.pos.x + fx * bowOff, body.pos.z + fz * bowOff, WAKE.bowPush * adv, radius);
+      this.inject(body.pos.x - fx * aftOff, body.pos.z - fz * aftOff, -WAKE.sternTrough * adv, radius);
+    }
+
+    // --- (2) Kelvin V + stern churn (gates identical to V2) ---
+    if (speed <= WAKE.depositMinSpeed) return;
+    if (vh < 1e-6) return;
     const sternX = body.pos.x - _fwd.x * halfLen;
     const sternZ = body.pos.z - _fwd.z * halfLen;
     const bx = -v.x / vh;                       // backward along the velocity axis
@@ -332,9 +392,8 @@ export class WakeField {
     const lz = sternZ + bz * (side * LOBE_BACK_PER_SIDE);
     const px = -bz;                             // lateral unit vector
     const pz = bx;
-    const total = WAKE.depositRate * speed * dt;
+    const total = KELVIN_GAIN * WAKE.depositRate * speed * dt;
     const lobe = total / (2 + WAKE.centerFrac); // 2 lobes + centerFrac·lobe = total
-    const radius = stats.hitbox[1] * WAKE.radiusScale;
     this.inject(lx + px * side, lz + pz * side, lobe, radius);
     this.inject(lx - px * side, lz - pz * side, lobe, radius);
     this.inject(sternX, sternZ, lobe * WAKE.centerFrac, radius);

@@ -62,13 +62,21 @@ export function applyBuoyancy(body, boatStats, waves, wake, t, dt) {
   const pts = boatStats.buoyPoints;
   const n = pts.length;
 
-  // Normalize shares so Σ kᵢ·draft = mass·GRAVITY exactly: the hull reaches
-  // equilibrium at its design draft no matter how mass/draft/points are retuned.
+  // V3 ride height (John: "the boats need to be a bit higher in the water"):
+  // the equilibrium submersion is the EFFECTIVE draft, draft·(1 − rideHeightBias)
+  // — hulls float rideHeightBias·draft higher than the V2 neutral point. Done as
+  // a target-depth shift: the springs are tuned to reach mass·GRAVITY at the
+  // shallower effective draft, so the force stays continuous at the surface
+  // (zero at d = 0 — no step bias that could jitter points crossing it).
+  const draftEff = draft * (1 - BUOY.rideHeightBias);
+
+  // Normalize shares so Σ kᵢ·draftEff = mass·GRAVITY exactly: the hull reaches
+  // equilibrium at its effective draft no matter how mass/draft/points are retuned.
   // (For the standard V2 layout wSum == N, so the base stiffness is the contract
-  // k = mass·GRAVITY/(N·draft) and the weights only redistribute it.)
+  // k = mass·GRAVITY/(N·draftEff) and the weights only redistribute it.)
   let wSum = 0;
   for (let i = 0; i < n; i++) wSum += pointWeight(pts[i]);
-  const kBase = (mass * GRAVITY) / (wSum * draft);
+  const kBase = (mass * GRAVITY) / (wSum * draftEff);
 
   if (n > _fys.length) { // never with the shipped boats (n = 6) — cold safety path
     _fys = new Float64Array(n);
@@ -127,11 +135,11 @@ export function applyBuoyancy(body, boatStats, waves, wake, t, dt) {
     applyImpulse(body, _imp, _pt);
   }
 
-  // Smooth 0..1 water engagement: total submerged depth relative to design draft
-  // (1 at/below equilibrium draft, →0 as the hull lifts clear). Used as the
+  // Smooth 0..1 water engagement: total submerged depth relative to the effective
+  // draft (1 at/below equilibrium draft, →0 as the hull lifts clear). Used as the
   // "submerged fraction" for planing/drag — continuous, unlike the 0..N point count,
   // so forces don't step discontinuously as points break the surface.
-  const engagement = depthSum >= n * draft ? 1 : depthSum / (n * draft);
+  const engagement = depthSum >= n * draftEff ? 1 : depthSum / (n * draftEff);
 
   if (engagement > 0) {
     _com.set(body.pos.x, body.pos.y, body.pos.z);
@@ -180,4 +188,86 @@ export function applyBuoyancy(body, boatStats, waves, wake, t, dt) {
   _result.submerged = submerged;
   _result.onWater = contacts >= 2;
   return _result;
+}
+
+// ---------------------------------------------------------------------------
+// V3 bottom-heavy self-righting (John: "the boat is bottom heavy … if you flip
+// upside down the boat by default will begin auto correcting itself upright so
+// you're never upside down for long at all"). WATER ONLY — the caller (boatSim
+// §6) gates on submerged buoy points > 0 (NOT the onWater flag: a capsized hull
+// can ride with fewer than 2 points inside the contact band) and never while
+// wall/ceiling-attached (wall driving has its own up-alignment spring which
+// this must not fight). Airborne hulls have submerged === 0 ⇒ zero effect;
+// aerial movement is untouched.
+//
+// Derivation — a damped alignment torque toward world +Y about the axis
+//     ê = (up × ŷ)/|up × ŷ|      (the rotation that lifts body-up toward +Y):
+//     τ = K·gain(c) − (K/UPRIGHT_RATE)·(ω·ê),   K = BUOY.uprightTorque·mass
+// with c = bodyUp·worldUp. The damper turns the pair into a rate servo whose
+// terminal righting rate is UPRIGHT_RATE·gain, so the hull arrives at the
+// deadband with ~zero residual rate — no overshoot band, no metronoming.
+//
+//     gain(c) = min(1, (uprightDeadband − c)/UPRIGHT_FADE) + max(0, −c)
+//
+// reads: full strength across the whole capsized range, ramping STRONG (up to
+// 2×, ~5.5 rad/s — the maxAngVel clamp) when actually inverted (c < 0), and
+// fading to ZERO across the last UPRIGHT_FADE of cosine below the deadband
+// (c ≥ uprightDeadband returns immediately), so normal wave rocking near level
+// is untouched and buoyancy's own metacentric righting owns the last ~23°.
+// Exactly inverted the cross product degenerates; the fallback axis is the
+// hull's forward direction (a deterministic barrel-roll recovery — no
+// randomness, replays bit-exact). Torque converts to Δω through the body-frame
+// diagonal inertia (R·I⁻¹·Rᵀ, same transform as applyImpulse), keeping the
+// response physical per hull. Upright-from-rest for a capsized hull lands
+// around ~1–1.5 s for every shipped boat (probed; guarded by the tests).
+
+// Terminal righting rate (rad/s) at gain 1 (anywhere in the capsized range).
+// Discrete stability of the damper: (K/UPRIGHT_RATE)/I_roll·DT ≈ 0.32 for the
+// jetski (the worst case) — comfortably below 1, monotone for every hull.
+const UPRIGHT_RATE = 3.5;
+// Cosine band below the deadband over which the assist fades to zero.
+const UPRIGHT_FADE = 0.3;
+
+const _uQ = new Quaternion();
+const _uUp = new Vector3();
+const _uT = new Vector3();
+
+export function applyUprightAssist(body, boatStats, dt) {
+  const q = body.quat;
+  _uQ.set(q.x, q.y, q.z, q.w);
+  _uUp.set(0, 1, 0).applyQuaternion(_uQ); // body up, world frame
+  const c = _uUp.y;                       // cos(tilt) = bodyUp·worldUp
+  if (c >= BUOY.uprightDeadband) return;  // level enough — rocking stays natural
+
+  const gain = Math.min(1, (BUOY.uprightDeadband - c) / UPRIGHT_FADE) + Math.max(0, -c);
+
+  // ê = up × ŷ = (−up.z, 0, up.x): horizontal by construction, |·| = sin(tilt).
+  let ax = -_uUp.z;
+  let az = _uUp.x;
+  const s2 = ax * ax + az * az;
+  if (s2 > 1e-8) {
+    const inv = 1 / Math.sqrt(s2);
+    ax *= inv; az *= inv;
+  } else {
+    // Exactly inverted: any horizontal axis rights it — roll about body forward.
+    _uT.set(0, 0, 1).applyQuaternion(_uQ);
+    const l = Math.sqrt(_uT.x * _uT.x + _uT.z * _uT.z);
+    if (l > 1e-8) { ax = _uT.x / l; az = _uT.z / l; }
+    else { ax = 1; az = 0; } // forward vertical too (impossible with up ≈ −ŷ): pick world +X
+  }
+
+  const K = BUOY.uprightTorque * boatStats.mass;
+  const wE = body.angVel.x * ax + body.angVel.z * az; // tilt rate about ê (ê.y = 0)
+  const tau = K * gain - (K / UPRIGHT_RATE) * wE;
+
+  // World torque τ·ê → Δω through the body-frame diagonal inertia.
+  _uT.set(ax * tau, 0, az * tau);
+  _uT.applyQuaternion(_uQ.conjugate()); // world → body (_uQ becomes q⁻¹)
+  _uT.x *= body.invInertia.x;
+  _uT.y *= body.invInertia.y;
+  _uT.z *= body.invInertia.z;
+  _uT.applyQuaternion(_uQ.conjugate()); // body → world (_uQ back to q)
+  body.angVel.x += _uT.x * dt;
+  body.angVel.y += _uT.y * dt;
+  body.angVel.z += _uT.z * dt;
 }

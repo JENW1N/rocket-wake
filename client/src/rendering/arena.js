@@ -22,15 +22,17 @@
 //     colorblind swap can reach goal trim, team flags, pennants, crowd banks and the
 //     jumbotron palette without holding the arena handle.
 //
-// Stadium+crowd draw calls: concrete bowl, hull shell, roof (incl. jumbotron housings),
-// crowd, poles, mast heads, lamps, 2 screens, flags, pennants = 11 (≤ ~12 budget).
+// Stadium+crowd draw calls (V3, merged geometry per material): concrete structure,
+// seat banks, hull shell, roof (incl. jumbotron housings), steel (rails/posts/columns/
+// trusses/ribs/stringers), railing glass, LED ad ribbon, section plates, 2 screens,
+// poles, floodlight frames, lamps, glow sprites, flags, pennants, crowd = 17 (≤ ~20 budget).
 
 import {
   AdditiveBlending, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, Color,
   CylinderGeometry, DoubleSide, Group, InstancedBufferAttribute, InstancedMesh,
   LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial,
   MeshPhysicalMaterial, MeshStandardMaterial, OctahedronGeometry, PlaneGeometry, Quaternion,
-  ShaderMaterial, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3
+  RepeatWrapping, ShaderMaterial, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3
 } from 'three';
 import { ARENA, CROWD, MOVE, STADIUM, TEAM_COLORS, WATER } from '../../../shared/constants.js';
 import { mulberry32 } from '../../../shared/waves.js';
@@ -117,18 +119,41 @@ function ringPoint(f, off, out) {
 // match), single-channel vertex shade → one merged BufferGeometry per material
 
 class GeoAcc {
-  constructor() { this.pos = []; this.nrm = []; this.col = []; this.idx = []; this.v = 0; }
+  constructor() {
+    this.pos = []; this.nrm = []; this.col = []; this.uvs = []; this.idx = []; this.v = 0;
+    // V3 state: tint multiplies shade per channel; tag/mul are recorded per vertex so
+    // setTeamColors can recolor team-tinted seat banks; uv rect feeds textured quads.
+    this.tr = 1; this.tg = 1; this.tb = 1;
+    this.tag = 255; this.mul = 1;
+    this.tags = []; this.muls = [];
+    this.u0 = 0; this.v0 = 0; this.u1 = 1; this.v1 = 1;
+  }
+
+  setTint(r, g, b) { this.tr = r; this.tg = g; this.tb = b; return this; }
+  clearTint() { this.tr = this.tg = this.tb = 1; this.tag = 255; this.mul = 1; return this; }
+  setUV(u0, v0, u1, v1) { this.u0 = u0; this.v0 = v0; this.u1 = u1; this.v1 = v1; return this; }
 
   quad(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, nX, nY, nZ, shade) {
     const abx = bx - ax, aby = by - ay, abz = bz - az;
     const adx = dx - ax, ady = dy - ay, adz = dz - az;
     const gx = aby * adz - abz * ady, gy = abz * adx - abx * adz, gz = abx * ady - aby * adx;
+    let flip = false;
     if (gx * nX + gy * nY + gz * nZ < 0) { // flip winding so front face matches the normal
+      flip = true;
       let t;
       t = bx; bx = dx; dx = t; t = by; by = dy; dy = t; t = bz; bz = dz; dz = t;
     }
     this.pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
-    for (let k = 0; k < 4; k++) { this.nrm.push(nX, nY, nZ); this.col.push(shade, shade, shade); }
+    for (let k = 0; k < 4; k++) {
+      this.nrm.push(nX, nY, nZ);
+      this.col.push(shade * this.tr, shade * this.tg, shade * this.tb);
+      this.tags.push(this.tag);
+      this.muls.push(shade * this.mul);
+    }
+    // a keeps (u0,v0), c keeps (u1,v1); b/d swap with the winding fix so u still
+    // tracks the ring direction and v the vertical — ribbon text stays readable.
+    if (flip) this.uvs.push(this.u0, this.v0, this.u0, this.v1, this.u1, this.v1, this.u1, this.v0);
+    else this.uvs.push(this.u0, this.v0, this.u1, this.v0, this.u1, this.v1, this.u0, this.v1);
     const v = this.v;
     this.idx.push(v, v + 1, v + 2, v, v + 2, v + 3);
     this.v += 4;
@@ -149,37 +174,80 @@ class GeoAcc {
     geo.setAttribute('position', new BufferAttribute(new Float32Array(this.pos), 3));
     geo.setAttribute('normal', new BufferAttribute(new Float32Array(this.nrm), 3));
     geo.setAttribute('color', new BufferAttribute(new Float32Array(this.col), 3));
-    geo.setIndex(this.idx.length > 65535 ? new BufferAttribute(new Uint32Array(this.idx), 1)
+    geo.setAttribute('uv', new BufferAttribute(new Float32Array(this.uvs), 2));
+    geo.setIndex(this.v > 65535 ? new BufferAttribute(new Uint32Array(this.idx), 1)
       : new BufferAttribute(new Uint16Array(this.idx), 1));
     return geo;
   }
+}
+
+// oriented box: center c, half extents (hw across, hh up-ish, hl along axis w) —
+// used for railing posts, roof ribs/trusses, raked handrails, columns
+const _bu = new Vector3(), _bv = new Vector3(), _bw = new Vector3();
+function obox(acc, cx, cy, cz, hw, hh, hl, wx, wy, wz, shade) {
+  _bw.set(wx, wy, wz).normalize();
+  if (Math.abs(_bw.y) > 0.98) _bu.set(1, 0, 0);
+  else _bu.set(0, 1, 0).cross(_bw).normalize();
+  _bv.copy(_bw).cross(_bu).normalize();
+  const u = _bu, v = _bv, w = _bw;
+  const face = (nx, ny, nz, px, py, pz, a1x, a1y, a1z, a2x, a2y, a2z) => {
+    acc.quad(
+      px + a1x + a2x, py + a1y + a2y, pz + a1z + a2z,
+      px + a1x - a2x, py + a1y - a2y, pz + a1z - a2z,
+      px - a1x - a2x, py - a1y - a2y, pz - a1z - a2z,
+      px - a1x + a2x, py - a1y + a2y, pz - a1z + a2z,
+      nx, ny, nz, shade);
+  };
+  const uw = { x: u.x * hw, y: u.y * hw, z: u.z * hw };
+  const vh = { x: v.x * hh, y: v.y * hh, z: v.z * hh };
+  const wl = { x: w.x * hl, y: w.y * hl, z: w.z * hl };
+  face(u.x, u.y, u.z, cx + uw.x, cy + uw.y, cz + uw.z, vh.x, vh.y, vh.z, wl.x, wl.y, wl.z);
+  face(-u.x, -u.y, -u.z, cx - uw.x, cy - uw.y, cz - uw.z, vh.x, vh.y, vh.z, wl.x, wl.y, wl.z);
+  face(v.x, v.y, v.z, cx + vh.x, cy + vh.y, cz + vh.z, uw.x, uw.y, uw.z, wl.x, wl.y, wl.z);
+  face(-v.x, -v.y, -v.z, cx - vh.x, cy - vh.y, cz - vh.z, uw.x, uw.y, uw.z, wl.x, wl.y, wl.z);
+  face(w.x, w.y, w.z, cx + wl.x, cy + wl.y, cz + wl.z, uw.x, uw.y, uw.z, vh.x, vh.y, vh.z);
+  face(-w.x, -w.y, -w.z, cx - wl.x, cy - wl.y, cz - wl.z, uw.x, uw.y, uw.z, vh.x, vh.y, vh.z);
 }
 
 // Ring band between edge0 (off0, y0) and edge1 (off1, y1), swept around the bowl.
 // Normal rule: in the (radial, vertical) plane the band normal is (−dY, dOff) — order the
 // edges so that points the way you want (up for treads, inward for risers/fascias,
 // outward for outer shells; see call sites).
-function ringBand(acc, off0, y0, off1, y1, shade) {
+function bandSeg(acc, i, off0, y0, off1, y1, shade) {
   const dOff = off1 - off0, dY = y1 - y0;
   const inv = 1 / Math.hypot(dOff, dY);
   const nR = -dY * inv, nY = dOff * inv;
-  const S = RING_SEGS;
-  for (let i = 0; i < S; i++) {
-    const j = (i + 1) % S;
-    const xi = RING.x[i], zi = RING.z[i], xj = RING.x[j], zj = RING.z[j];
-    const nxi = RING.nx[i], nzi = RING.nz[i], nxj = RING.nx[j], nzj = RING.nz[j];
-    const mx = (nxi + nxj) * 0.5, mz = (nzi + nzj) * 0.5;
-    let wx = nR * mx, wy = nY, wz = nR * mz;
-    const il = 1 / Math.hypot(wx, wy, wz);
-    wx *= il; wy *= il; wz *= il;
-    acc.quad(
-      xi + nxi * off0, y0, zi + nzi * off0,
-      xj + nxj * off0, y0, zj + nzj * off0,
-      xj + nxj * off1, y1, zj + nzj * off1,
-      xi + nxi * off1, y1, zi + nzi * off1,
-      wx, wy, wz, shade
-    );
-  }
+  const j = (i + 1) % RING_SEGS;
+  const xi = RING.x[i], zi = RING.z[i], xj = RING.x[j], zj = RING.z[j];
+  const nxi = RING.nx[i], nzi = RING.nz[i], nxj = RING.nx[j], nzj = RING.nz[j];
+  const mx = (nxi + nxj) * 0.5, mz = (nzi + nzj) * 0.5;
+  let wx = nR * mx, wy = nY, wz = nR * mz;
+  const il = 1 / Math.hypot(wx, wy, wz);
+  wx *= il; wy *= il; wz *= il;
+  acc.quad(
+    xi + nxi * off0, y0, zi + nzi * off0,
+    xj + nxj * off0, y0, zj + nzj * off0,
+    xj + nxj * off1, y1, zj + nzj * off1,
+    xi + nxi * off1, y1, zi + nzi * off1,
+    wx, wy, wz, shade
+  );
+}
+
+function ringBand(acc, off0, y0, off1, y1, shade) {
+  for (let i = 0; i < RING_SEGS; i++) bandSeg(acc, i, off0, y0, off1, y1, shade);
+}
+
+// vertical quad at ring vertex i spanning off0..off1 / y0..y1, facing the ring
+// tangent (dir = ±1) — vomitory jambs and stair-gap cheeks
+function jambSeg(acc, i, off0, off1, y0, y1, dir, shade) {
+  const x = RING.x[i], z = RING.z[i], nx = RING.nx[i], nz = RING.nz[i];
+  acc.quad(
+    x + nx * off0, y0, z + nz * off0,
+    x + nx * off1, y0, z + nz * off1,
+    x + nx * off1, y1, z + nz * off1,
+    x + nx * off0, y1, z + nz * off0,
+    -dir * nz, 0, dir * nx, shade
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -601,6 +669,118 @@ function makeJumbotron(palette) {
 
 const NEUTRAL_EGGS = [0xdcd6ca, 0x9aa2ab, 0xead9b0, 0x7d8790, 0xcbb9a2, 0x556066];
 
+// V3 stadium sections: 20 seat blocks (7 ring segments each) split by aisle stairs
+// on every 8th segment. Raked rows inside each tier.
+const AISLE = 8;
+const SEAT_ROWS = 3;
+const ROW_DEPTH = 1.2;             // m per seat row (walkway = tierDepth − 3·rowDepth)
+const ROW_RISE = 0.85;             // rake per row; fascia = tierRise − 2·rowRise = 1.5
+const SEAT_GREY_MIX = new Color(0x676d75); // team seat tint = lerp(teamColor, this, 0.38)
+
+// procedural LED ad ribbon — brand marks scroll around the tier-1/2 balustrade
+const RIBBON_BRANDS = [
+  ['ROCKET WAKE', '#5ac8ff', '#0a2a44'],
+  ['WAVE BLASTER', '#ffb04a', '#331c08'],
+  ['SEA BREEZE', '#7dffc9', '#07301f'],
+  ['ARC MARINE', '#e8f2ff', '#1a2430']
+];
+
+function makeRibbonScreen() {
+  const mat = new MeshBasicMaterial({ color: 0x0a1420, toneMapped: false });
+  if (typeof document === 'undefined') return { mat, tex: null }; // headless smoke import
+  const canvas = document.createElement('canvas');
+  canvas.width = 4096;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const cell = 1024;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let b = 0; b < RIBBON_BRANDS.length; b++) {
+    const [name, fg, bg] = RIBBON_BRANDS[b];
+    const x0 = b * cell;
+    const grad = ctx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0, '#060d16');
+    grad.addColorStop(0.5, bg);
+    grad.addColorStop(1, '#04080e');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x0, 0, cell, 128);
+    ctx.fillStyle = fg;
+    ctx.font = 'bold 64px "Arial Black", Arial, sans-serif';
+    ctx.fillText(name, x0 + cell / 2, 58);
+    ctx.globalAlpha = 0.55;
+    ctx.fillRect(x0 + cell / 2 - 190, 100, 380, 5);   // accent underline
+    ctx.globalAlpha = 0.8;
+    ctx.save();
+    ctx.translate(x0 + 26, 64);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillRect(-9, -9, 18, 18);                     // separator diamond
+    ctx.restore();
+    ctx.globalAlpha = 1;
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';                 // LED scanlines
+  for (let y = 0; y < 128; y += 4) ctx.fillRect(0, y, 4096, 1);
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  tex.wrapS = RepeatWrapping;
+  mat.map = tex;
+  mat.color.setHex(0xffffff);
+  return { mat, tex };
+}
+
+// section number plates: one shared atlas, 2 rows (tier-2 = 1xx, tier-3 = 2xx) × 20 cells
+function makePlateAtlas() {
+  const mat = new MeshBasicMaterial({ color: 0x22282f, toneMapped: false });
+  if (typeof document === 'undefined') return { mat };
+  const canvas = document.createElement('canvas');
+  canvas.width = 2048;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#1b2129';
+  ctx.fillRect(0, 0, 2048, 128);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const cw = 2048 / 20;
+  for (let row = 0; row < 2; row++) {
+    for (let b = 0; b < 20; b++) {
+      const x = b * cw, y = row * 64;
+      ctx.strokeStyle = '#39424d';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(x + 4, y + 4, cw - 8, 56);
+      ctx.fillStyle = '#dfe6ee';
+      ctx.font = 'bold 38px Arial, sans-serif';
+      ctx.fillText(String((row === 0 ? 101 : 201) + b), x + cw / 2, y + 33);
+    }
+  }
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  mat.map = tex;
+  mat.color.setHex(0xffffff);
+  return { mat };
+}
+
+// soft radial glow sprite for the floodlight clusters (additive, canvas gradient)
+function makeGlowMaterial() {
+  const mat = new MeshBasicMaterial({
+    color: 0xfff2cf, transparent: true, opacity: 0.5,
+    blending: AdditiveBlending, depthWrite: false, side: DoubleSide, toneMapped: false
+  });
+  if (typeof document === 'undefined') { mat.opacity = 0.15; return mat; }
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,246,220,0.9)');
+  g.addColorStop(0.3, 'rgba(255,240,198,0.28)');
+  g.addColorStop(1, 'rgba(255,240,198,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  mat.map = tex;
+  return mat;
+}
+
 function buildBowl(quality, palette, sharedU, crowdU, registries) {
   const bowl = new Group();
   bowl.name = 'stadiumBowl';
@@ -609,24 +789,166 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
   const rise = STADIUM.tierRise;
   const baseY = STADIUM.baseHeight;
   const standsOut = STADIUM.tiers * d;              // 18
-  const topTreadY = baseY + (STADIUM.tiers - 1) * rise; // 12.1
   const roofBotY = 17.4, roofTopY = 18.3, roofIn = 10, roofOut = 19.5;
+  const S = RING_SEGS;
+  const walk = d - SEAT_ROWS * ROW_DEPTH;           // 0.9 m walkway at each tier front
+  const topRowY = baseY + (STADIUM.tiers - 1) * rise + (SEAT_ROWS - 1) * ROW_RISE; // 13.8
+  const rng = mulberry32(0x5EA7 ^ 0xC0FFEE);        // one deterministic stream for the build
 
-  // --- merged concrete stands (edges ordered per the ringBand normal rule) ---
-  const concrete = new GeoAcc();
-  ringBand(concrete, 0, 1.0, 0, baseY, 0.88);                       // facade riser (inward)
+  // --- section blocks: two-tone team banks behind the goals, greys + the odd
+  // muted-teal accent on the sides; per-block tone jitter kills the plastic look
+  const blocks = S / AISLE;                         // 20
+  const blockKind = new Uint8Array(blocks);         // 0 blue, 1 orange, 2 grey, 3 accent
+  const blockTone = new Float32Array(blocks);
+  for (let b = 0; b < blocks; b++) {
+    ringPoint((b * AISLE + 4.5) / S, d * 2, _rp);
+    const zLim = STADIUM.innerRz + d * 2;
+    const bank = _rp.z < -0.62 * zLim ? 0 : _rp.z > 0.62 * zLim ? 1 : 2;
+    blockKind[b] = bank === 2 && b % 5 === 2 ? 3 : bank;
+    blockTone[b] = (b % 2 ? 0.72 : 1.0) * (0.95 + rng() * 0.1); // deep / medium alternation
+  }
+  const applySeatTint = (acc, b, elemShade, segNoise) => {
+    const kind = blockKind[b];
+    const m = blockTone[b] * elemShade * segNoise;
+    if (kind < 2) {
+      acc.tag = kind; // recolorable by setTeamColors
+      _color.setHex(kind === 0 ? palette.blue : palette.orange).lerp(SEAT_GREY_MIX, 0.38);
+    } else {
+      acc.tag = 255;
+      _color.setHex(kind === 3 ? 0x4f7280 : 0x7a808a);
+    }
+    acc.mul = m;
+    acc.setTint(_color.r * m, _color.g * m, _color.b * m);
+  };
+
+  const concrete = new GeoAcc(); // structural: facade, walkways, stairs, fascias, back wall
+  const seats = new GeoAcc();    // tinted seat rows per block
+  const steel = new GeoAcc();    // railings, posts, stringers, columns, trusses, ribs
+  const glassAcc = new GeoAcc(); // thin railing glass (fresnel)
+
+  // --- water facade: wall + recessed dark reveal + protruding crown (real depth) ---
+  ringBand(concrete, 0, 1.0, 0, baseY - 0.45, 0.88);                 // main wall (inward)
+  ringBand(concrete, 0, baseY - 0.45, 0.28, baseY - 0.45, 0.5);      // reveal sill (up)
+  ringBand(concrete, 0.28, baseY - 0.45, 0.28, baseY - 0.18, 0.13);  // recessed shadow band
+  ringBand(concrete, 0.28, baseY - 0.18, -0.18, baseY - 0.18, 0.22); // crown soffit (down)
+  ringBand(concrete, -0.18, baseY - 0.18, -0.18, baseY, 0.95);       // crown lip face
+  ringBand(concrete, -0.18, baseY, 0, baseY, 0.95);                  // crown top (up)
+
+  // --- tiers: front walkway + 3 raked seat rows per block + aisle stairs ---
   for (let k = 0; k < STADIUM.tiers; k++) {
-    const y = baseY + k * rise;
-    ringBand(concrete, k * d, y, k * d + d, y, k % 2 ? 0.90 : 0.97); // tread (up)
-    if (k < STADIUM.tiers - 1) {
-      ringBand(concrete, (k + 1) * d, y, (k + 1) * d, y + rise, 1.0); // riser (inward)
+    const yT = baseY + k * rise, offT = k * d;
+    ringBand(concrete, offT, yT, offT + walk, yT, 0.9);              // walkway (up)
+    for (let j = 0; j < SEAT_ROWS; j++) {
+      const yR = yT + j * ROW_RISE;
+      const offR = offT + walk + j * ROW_DEPTH;
+      for (let i = 0; i < S; i++) {
+        if (i % AISLE === 0) continue;                               // aisle gap
+        const b = (i / AISLE) | 0;
+        const segNoise = 0.95 + rng() * 0.1;                         // per-seat-run color noise
+        applySeatTint(seats, b, 0.97, segNoise);
+        bandSeg(seats, i, offR, yR, offR + ROW_DEPTH, yR, 1);        // seat tread (up)
+        if (j > 0) {
+          applySeatTint(seats, b, 0.62, segNoise);
+          bandSeg(seats, i, offR, yR - ROW_RISE, offR, yR, 1);       // row riser (inward, darker)
+        }
+      }
+    }
+    seats.clearTint();
+
+    // aisle stairs (through the fascia to the next tier; top tier stops at its back row)
+    const stepD = (d - walk) / 8;
+    const nSteps = k < STADIUM.tiers - 1 ? 8 : 4;
+    const stepR = k < STADIUM.tiers - 1 ? rise / 8 : ((SEAT_ROWS - 1) * ROW_RISE) / 4;
+    const runD = nSteps * stepD, runR = nSteps * stepR;
+    for (let i = 0; i < S; i += AISLE) {
+      for (let s = 0; s < nSteps; s++) {
+        const o0 = offT + walk + s * stepD, y0 = yT + s * stepR;
+        bandSeg(concrete, i, o0, y0, o0, y0 + stepR, 0.68);               // step riser (inward)
+        bandSeg(concrete, i, o0, y0 + stepR, o0 + stepD, y0 + stepR, 0.93); // step tread (up)
+      }
+      if (nSteps < 8) { // top-tier landing back to the wall
+        bandSeg(concrete, i, offT + walk + runD, yT + runR, standsOut, yT + runR, 0.85);
+      }
+      // steel stair stringers at both aisle edges + raked center handrail
+      for (const e of [i, (i + 1) % S]) {
+        const px = RING.x[e] + RING.nx[e] * (offT + walk + runD / 2);
+        const pz = RING.z[e] + RING.nz[e] * (offT + walk + runD / 2);
+        const len = Math.hypot(runD, runR);
+        obox(steel, px, yT + runR / 2 + 0.12, pz, 0.045, 0.2, len / 2,
+          RING.nx[e] * runD, runR, RING.nz[e] * runD, 0.45);
+      }
+      ringPoint((i + 0.5) / S, offT + walk + runD / 2, _rp);
+      obox(steel, _rp.x, yT + runR / 2 + 0.62, _rp.z, 0.03, 0.03, Math.hypot(runD, runR) / 2,
+        RING.nx[i] * runD, runR, RING.nz[i] * runD, 0.75);
     }
   }
-  ringBand(concrete, standsOut, topTreadY, standsOut, roofBotY, 0.82); // back wall (inward)
+
+  // --- tier fascias: recessed shadow base, vomitory tunnels, overhang lip + dark soffit ---
+  for (let kB = 1; kB <= STADIUM.tiers - 1; kB++) {
+    const F = kB * d;
+    const yB = baseY + (kB - 1) * rise + (SEAT_ROWS - 1) * ROW_RISE;
+    const yTp = baseY + kB * rise;
+    for (let i = 0; i < S; i++) {
+      if (i % AISLE !== 0) {
+        const vom = kB > 1 && i % AISLE === 4 && (((i / AISLE) | 0) % 2 === kB % 2);
+        if (vom) {
+          // vomitory: dark recessed tunnel with real jambs + floor
+          bandSeg(concrete, i, F + 1.4, yB, F + 1.4, yTp - 0.35, 0.05);       // back panel
+          bandSeg(concrete, i, F, yB, F + 1.4, yB, 0.18);                     // floor (up)
+          jambSeg(concrete, i, F, F + 1.4, yB, yTp - 0.35, 1, 0.12);
+          jambSeg(concrete, (i + 1) % S, F, F + 1.4, yB, yTp - 0.35, -1, 0.12);
+        } else {
+          bandSeg(concrete, i, F, yB, F + 0.3, yB, 0.35);                     // recess sill (up)
+          bandSeg(concrete, i, F + 0.3, yB, F + 0.3, yB + 0.28, 0.12);        // shadow band (recessed)
+          bandSeg(concrete, i, F + 0.3, yB + 0.28, F, yB + 0.28, 0.3);        // recess head (down)
+          bandSeg(concrete, i, F, yB + 0.28, F, yTp - 0.35, kB === 1 ? 0.3 : 0.78); // fascia face
+        }
+      }
+      // overhang lip + soffit run the full ring except across the stair gaps
+      if (i % AISLE !== 0) {
+        bandSeg(concrete, i, F - 0.3, yTp - 0.35, F - 0.3, yTp, 0.95);        // lip face
+        bandSeg(concrete, i, F, yTp - 0.35, F - 0.3, yTp - 0.35, 0.16);       // soffit (down)
+        bandSeg(concrete, i, F - 0.3, yTp, F, yTp, 0.9);                      // lip top (up)
+      }
+    }
+  }
+
+  // --- back wall with two recessed reveal strips (cheap self-shadow depth) ---
+  ringBand(concrete, standsOut, topRowY, standsOut, 15.0, 0.8);
+  ringBand(concrete, standsOut, 15.0, standsOut + 0.25, 15.0, 0.4);
+  ringBand(concrete, standsOut + 0.25, 15.0, standsOut + 0.25, 15.25, 0.12);
+  ringBand(concrete, standsOut + 0.25, 15.25, standsOut, 15.25, 0.3);
+  ringBand(concrete, standsOut, 15.25, standsOut, 16.3, 0.8);
+  ringBand(concrete, standsOut, 16.3, standsOut + 0.25, 16.3, 0.4);
+  ringBand(concrete, standsOut + 0.25, 16.3, standsOut + 0.25, 16.55, 0.12);
+  ringBand(concrete, standsOut + 0.25, 16.55, standsOut, 16.55, 0.3);
+  ringBand(concrete, standsOut, 16.55, standsOut, roofBotY, 0.8);
+
+  // --- perimeter railings with thin glass (facade crown + tier-3/4 balconies) ---
+  const railRing = (off, y0, skipAisles) => {
+    for (let i = 0; i < S; i++) {
+      if (skipAisles && i % AISLE === 0) continue;
+      bandSeg(glassAcc, i, off, y0 + 0.05, off, y0 + 0.75, 1);
+      bandSeg(steel, i, off - 0.05, y0 + 0.78, off + 0.05, y0 + 0.78, 0.85); // cap rail (up)
+      if (i % 2 === 0) {
+        const x = RING.x[i] + RING.nx[i] * off, z = RING.z[i] + RING.nz[i] * off;
+        obox(steel, x, y0 + 0.4, z, 0.035, 0.4, 0.035, 0, 1, 0, 0.7);
+      }
+    }
+  };
+  railRing(-0.12, baseY, false);
+  railRing(2 * d - 0.3, baseY + 2 * rise, true);
+  railRing(3 * d - 0.3, baseY + 3 * rise, true);
+
   const concreteMesh = new Mesh(concrete.build(), new MeshStandardMaterial({
-    color: 0xb4bac2, roughness: 0.95, metalness: 0.0, vertexColors: true, side: DoubleSide
+    color: 0xb4bac2, roughness: 0.97, metalness: 0.0, vertexColors: true, side: DoubleSide
   }));
-  bowl.add(concreteMesh);
+  const seatGeo = seats.build();
+  const seatMesh = new Mesh(seatGeo, new MeshStandardMaterial({
+    color: 0xffffff, roughness: 0.8, metalness: 0.02, vertexColors: true, side: DoubleSide
+  }));
+  bowl.add(concreteMesh, seatMesh);
+  registries.seats = { geo: seatGeo, tag: Uint8Array.from(seats.tags), mul: Float32Array.from(seats.muls) };
 
   // --- floating hull ring + outer shell (dark) ---
   const hull = new GeoAcc();
@@ -639,9 +961,9 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
   }));
   bowl.add(hullMesh);
 
-  // --- roof lip ring (+ jumbotron housings merged in) ---
+  // --- roof ring (+ jumbotron housings merged in), underside dark = shadowed soffit ---
   const roof = new GeoAcc();
-  ringBand(roof, roofOut, roofBotY, roofIn, roofBotY, 0.75);  // underside (down)
+  ringBand(roof, roofOut, roofBotY, roofIn, roofBotY, 0.5);   // underside (down, in shadow)
   ringBand(roof, roofIn, roofTopY, roofOut, roofTopY, 1.0);   // top (up)
   ringBand(roof, roofIn, roofBotY - 0.5, roofIn, roofTopY, 0.92); // inner fascia / lip (inward)
   ringBand(roof, roofOut, roofTopY, roofOut, roofBotY, 0.85); // outer edge band (outward)
@@ -651,6 +973,78 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
     color: 0xdfe3e8, roughness: 0.6, metalness: 0.3, vertexColors: true, side: DoubleSide
   }));
   bowl.add(roofMesh);
+
+  // --- structure: roof columns at every aisle, raking trusses, radial roof ribs,
+  // corbel brackets under each tier lip — all merged into the one steel mesh ---
+  for (let i = 0; i < S; i += AISLE) {
+    const f = i / S;
+    ringPoint(f, standsOut - 0.4, _rp);
+    obox(steel, _rp.x, (topRowY + roofBotY) / 2, _rp.z, 0.3, 0.3, (roofBotY - topRowY) / 2,
+      0, 1, 0, 0.55); // column
+    ringPoint(f, standsOut - 0.6, _rp);
+    const x0 = _rp.x, z0 = _rp.z, sy0 = topRowY + 0.7;
+    ringPoint(f, roofIn + 0.5, _rp);
+    const x1 = _rp.x, z1 = _rp.z, sy1 = roofBotY - 0.1;
+    const slen = Math.hypot(x1 - x0, sy1 - sy0, z1 - z0);
+    obox(steel, (x0 + x1) / 2, (sy0 + sy1) / 2, (z0 + z1) / 2, 0.12, 0.12, slen / 2,
+      x1 - x0, sy1 - sy0, z1 - z0, 0.6); // raking truss under the roof overhang
+  }
+  for (let i = 2; i < S; i += 4) {
+    ringPoint(i / S, (roofIn + roofOut) / 2, _rp);
+    obox(steel, _rp.x, roofBotY - 0.16, _rp.z, 0.09, 0.16, (roofOut - roofIn) / 2,
+      RING.nx[i], 0, RING.nz[i], 0.65); // roof rib
+  }
+  for (let kB = 1; kB <= STADIUM.tiers - 1; kB++) {
+    const yTp = baseY + kB * rise;
+    for (let i = 2; i < S; i += 4) {
+      ringPoint(i / S, kB * d - 0.15, _rp);
+      obox(steel, _rp.x, yTp - 0.52, _rp.z, 0.06, 0.16, 0.2, RING.nx[i], 0, RING.nz[i], 0.5);
+    }
+  }
+
+  // --- LED ad ribbon: continuous balustrade board around the tier-1/2 boundary ---
+  const ribbonOff = d - 0.28;
+  const ribY0 = baseY + rise - 0.15, ribY1 = baseY + rise + 0.55;
+  const ribbonAcc = new GeoAcc();
+  const REP = Math.max(1, Math.round(RING.total / ((4096 / 128) * (ribY1 - ribY0))));
+  for (let i = 0; i < S; i++) {
+    ribbonAcc.setUV((i / S) * REP, 0, ((i + 1) / S) * REP, 1);
+    bandSeg(ribbonAcc, i, ribbonOff, ribY0, ribbonOff, ribY1, 1);
+    bandSeg(steel, i, ribbonOff - 0.05, ribY1 + 0.03, ribbonOff + 0.08, ribY1 + 0.03, 0.8);
+    bandSeg(steel, i, ribbonOff, ribY0 - 0.12, ribbonOff, ribY0, 0.4);
+  }
+  const ribbon = makeRibbonScreen();
+  const ribbonMesh = new Mesh(ribbonAcc.build(), ribbon.mat);
+  bowl.add(ribbonMesh);
+  registries.ribbonTex = ribbon.tex;
+
+  // --- section number plates on the tier-3/4 fascias ---
+  const plateAcc = new GeoAcc();
+  for (let kB = 2; kB <= 3; kB++) {
+    const F = kB * d - 0.08;
+    const yB = baseY + (kB - 1) * rise + (SEAT_ROWS - 1) * ROW_RISE;
+    const yC = (yB + 0.28 + baseY + kB * rise - 0.35) / 2;
+    for (let b = 0; b < blocks; b++) {
+      const i = b * AISLE + 2;
+      ringPoint((i + 0.5) / S, F, _rp);
+      const tx = -RING.nz[i], tz = RING.nx[i]; // viewer-right tangent
+      plateAcc.setUV(b / blocks, kB === 2 ? 0.5 : 0, (b + 1) / blocks, kB === 2 ? 1 : 0.5);
+      plateAcc.quad(
+        _rp.x - tx * 0.44, yC - 0.275, _rp.z - tz * 0.44,
+        _rp.x + tx * 0.44, yC - 0.275, _rp.z + tz * 0.44,
+        _rp.x + tx * 0.44, yC + 0.275, _rp.z + tz * 0.44,
+        _rp.x - tx * 0.44, yC + 0.275, _rp.z - tz * 0.44,
+        -RING.nx[i], 0, -RING.nz[i], 1);
+    }
+  }
+  const plateMesh = new Mesh(plateAcc.build(), makePlateAtlas().mat);
+  bowl.add(plateMesh);
+
+  const steelMesh = new Mesh(steel.build(), new MeshStandardMaterial({
+    color: 0x353b44, roughness: 0.5, metalness: 0.65, vertexColors: true
+  }));
+  const railGlassMesh = new Mesh(glassAcc.build(), makeFresnelMaterial());
+  bowl.add(steelMesh, railGlassMesh);
 
   // --- jumbotron screens (one shared canvas texture, two meshes) ---
   const jumbo = makeJumbotron(palette);
@@ -670,34 +1064,50 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
 
   const poleGeo = new CylinderGeometry(1, 1, 1, 8);
   poleGeo.translate(0, 0.5, 0); // base at y=0 so per-instance y-scale = height
-  const poleMat = new MeshStandardMaterial({ color: 0x3c4249, roughness: 0.6, metalness: 0.5 });
+  const poleMat = new MeshStandardMaterial({ color: 0x2c3138, roughness: 0.55, metalness: 0.6 });
   const poles = new InstancedMesh(poleGeo, poleMat, mastFracs.length + flagFracs.length);
   poles.frustumCulled = false;
 
-  const headGeo = new BoxGeometry(3.4, 1.1, 0.7);
-  const heads = new InstancedMesh(headGeo, poleMat, mastFracs.length);
+  // floodlight clusters: truss frame + 2×4 lamp grid + soft glow sprite per mast
+  const headAcc = new GeoAcc();
+  headAcc.box(0, 0.55, 0, 3.9, 0.3, 0.55, 0.9);
+  headAcc.box(0, -0.75, 0, 3.9, 0.3, 0.55, 0.9);
+  headAcc.box(-1.8, -0.1, 0, 0.3, 1.6, 0.55, 0.9);
+  headAcc.box(1.8, -0.1, 0, 0.3, 1.6, 0.55, 0.9);
+  headAcc.box(0, -0.1, -0.12, 0.22, 1.6, 0.3, 0.65);
+  const heads = new InstancedMesh(headAcc.build(), new MeshStandardMaterial({
+    color: 0x3a4047, roughness: 0.55, metalness: 0.6, vertexColors: true
+  }), mastFracs.length);
   heads.frustumCulled = false;
-  const lampGeo = new BoxGeometry(3.0, 0.8, 0.2);
-  const lamps = new InstancedMesh(lampGeo,
-    new MeshStandardMaterial({ color: 0x111111, emissive: 0xfff1cf, emissiveIntensity: 1.8 }),
+  const lampAcc = new GeoAcc();
+  for (let r = 0; r < 2; r++) {
+    for (let c = 0; c < 4; c++) {
+      lampAcc.box(-1.29 + c * 0.86, 0.33 - r * 0.86, 0.2, 0.66, 0.6, 0.24, 1);
+    }
+  }
+  const lamps = new InstancedMesh(lampAcc.build(),
+    new MeshStandardMaterial({ color: 0x111111, emissive: 0xfff1cf, emissiveIntensity: 2.2 }),
     mastFracs.length);
   lamps.frustumCulled = false;
+  const glows = new InstancedMesh(new PlaneGeometry(7.5, 4.5), makeGlowMaterial(), mastFracs.length);
+  glows.frustumCulled = false;
+  glows.renderOrder = 4;
 
   let pi = 0;
-  const rng = mulberry32(0x5EA7 ^ 0xC0FFEE);
   for (let k = 0; k < mastFracs.length; k++) {
     ringPoint(mastFracs[k], 19.2, _rp);
     const yaw = Math.atan2(-_rp.x, -_rp.z); // face the field
     _tq.setFromAxisAngle(_yAxis, yaw);
     _trs.compose(_tp.set(_rp.x, 0.9, _rp.z), _tq, _ts.set(0.42, 26, 0.42));
     poles.setMatrixAt(pi++, _trs);
-    // head + lamp at the pole top, nudged toward the field
+    // cluster at the pole top, nudged toward the field
     const il = 1 / Math.hypot(_rp.x, _rp.z);
     const dx = -_rp.x * il, dz = -_rp.z * il;
-    _trs.compose(_tp.set(_rp.x + dx * 1.1, 25.6, _rp.z + dz * 1.1), _tq, _ts.set(1, 1, 1));
+    _trs.compose(_tp.set(_rp.x + dx * 1.1, 25.7, _rp.z + dz * 1.1), _tq, _ts.set(1, 1, 1));
     heads.setMatrixAt(k, _trs);
-    _trs.compose(_tp.set(_rp.x + dx * 1.55, 25.6, _rp.z + dz * 1.55), _tq, _ts.set(1, 1, 1));
     lamps.setMatrixAt(k, _trs);
+    _trs.compose(_tp.set(_rp.x + dx * 2.0, 25.6, _rp.z + dz * 2.0), _tq, _ts.set(1, 1, 1));
+    glows.setMatrixAt(k, _trs);
   }
 
   // --- team flags on the roof edge (instanced, vertex-sin wave) --------------
@@ -767,7 +1177,7 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
   penGeo.setAttribute('aPhase', new InstancedBufferAttribute(penPhase, 1));
   pennants.instanceColor.needsUpdate = true;
 
-  bowl.add(poles, heads, lamps, flags, pennants);
+  bowl.add(poles, heads, lamps, glows, flags, pennants);
 
   // --- the egg crowd ---------------------------------------------------------
   const crowd = buildCrowd(quality, palette, crowdU, registries);
@@ -820,23 +1230,28 @@ function buildCrowd(quality, palette, crowdU, registries) {
   const target = CROWD.counts[quality] != null ? CROWD.counts[quality] : CROWD.counts.med;
   const rng = mulberry32(0xE66 ^ (target | 0));
   const d = STADIUM.tierDepth;
-  const rowDepths = [1.0, 2.3, 3.6];
+  const walk = d - SEAT_ROWS * ROW_DEPTH;
 
-  // spacing chosen so the seat walk lands on the requested head count
+  // spacing chosen so the seat walk lands on the requested head count;
+  // ×(1 − 1/AISLE) compensates for the eggs skipped on the aisle-stair segments
   let totalLen = 0;
   for (let k = 0; k < STADIUM.tiers; k++) {
-    for (let j = 0; j < rowDepths.length; j++) totalLen += RING.total + TAU * (k * d + rowDepths[j]);
+    for (let j = 0; j < SEAT_ROWS; j++) {
+      totalLen += RING.total + TAU * (k * d + walk + j * ROW_DEPTH + ROW_DEPTH / 2);
+    }
   }
-  const spacing = totalLen / target;
+  const spacing = (totalLen * (1 - 1 / AISLE)) / target;
 
   const seats = []; // flat records: x,y,z, yaw, scale, kind, varr, phase, angle, rSeed
   for (let k = 0; k < STADIUM.tiers; k++) {
-    const y = STADIUM.baseHeight + k * STADIUM.tierRise + 0.02;
-    for (let j = 0; j < rowDepths.length; j++) {
-      const off = k * d + rowDepths[j];
+    for (let j = 0; j < SEAT_ROWS; j++) {
+      const y = STADIUM.baseHeight + k * STADIUM.tierRise + j * ROW_RISE + 0.02;
+      const off = k * d + walk + j * ROW_DEPTH + ROW_DEPTH / 2;
       const count = Math.max(8, Math.round((RING.total + TAU * off) / spacing));
       for (let m = 0; m < count; m++) {
-        const f = (m + 0.5 + (rng() - 0.5) * 0.5) / count;
+        const fRaw = (m + 0.5 + (rng() - 0.5) * 0.5) / count;
+        const f = ((fRaw % 1) + 1) % 1;
+        if (Math.floor(f * RING_SEGS) % AISLE === 0) continue; // aisle stairs stay clear
         ringPoint(f, off + (rng() - 0.5) * 0.5, _rp);
         const zLim = STADIUM.innerRz + off;
         const bank = _rp.z < -0.62 * zLim ? 0 : _rp.z > 0.62 * zLim ? 1 : -1;
@@ -970,6 +1385,15 @@ export function createArena(quality = 'med') {
       c.mesh.setColorAt(i, eggColor(_color, c.kind[i], c.varr[i], palette, c.seed[i]));
     }
     c.mesh.instanceColor.needsUpdate = true;
+    const sr = registries.seats; // team-tinted seat banks follow the palette too
+    const colAttr = sr.geo.attributes.color;
+    for (let i = 0; i < sr.tag.length; i++) {
+      if (sr.tag[i] > 1) continue;
+      _color.setHex(sr.tag[i] === 0 ? palette.blue : palette.orange)
+        .lerp(SEAT_GREY_MIX, 0.38).multiplyScalar(sr.mul[i]);
+      colAttr.setXYZ(i, _color.r, _color.g, _color.b);
+    }
+    colAttr.needsUpdate = true;
     jumbo.refresh();
   }
   group.userData.setTeamColors = setTeamColors;
@@ -1062,6 +1486,9 @@ export function createArena(quality = 'med') {
     bowl.position.y = swayY;
     bowl.rotation.x = swayX;
     bowl.rotation.z = swayZ;
+
+    // --- LED ad ribbon scroll (texture offset only — no repaint, no allocation)
+    if (registries.ribbonTex) registries.ribbonTex.offset.x = -((t * 0.014) % 1);
 
     // --- crowd mood: eruption, team mask, traveling stadium wave, clocks
     sharedU.uTime.value = t;

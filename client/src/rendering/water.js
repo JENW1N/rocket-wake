@@ -37,11 +37,15 @@ const WATER_MARGIN = 24;      // inner mesh extends this far beyond the arena wa
 const RING_OUTER_HALF = 1000; // outer ring half-extent (fully fogged well before this)
 const RING_BANDS = 26;        // geometric distance bands in the ring
 
-// Foam-memory tuning (client-side per-texel churn, updated in update()).
-const FOAM_TAU = 2.2;           // s — foam decay; ripple amplitude halves in 1.6 s, foam lingers
-const FOAM_HEIGHT_FLOOR = 0.05; // m of |wake height| before churn starts
-const FOAM_FROM_HEIGHT = 0.85;  // churn per meter of |wake height| above the floor
-const FOAM_FROM_RATE = 0.14;    // churn per (m/s) of |dH/dt|
+// Foam memory (G channel) — V3: this IS the churned trail, the single most
+// important wake visual. Charged in update() from |wake height| AND |dH/dt| at
+// WAKE.foamChargeRate (rate-integrated, saturates at 1), decays with
+// WAKE.foamDecayTau (~4.5 s) — far slower than the 1.6 s ripple half-life, so
+// every boat paints a thick white persistent streak that outlives its own
+// waves, and a boost run leaves an unmissable churned V lingering for seconds.
+// Local shaping constants (the rate/decay themselves come from WAKE):
+const FOAM_HEIGHT_FLOOR = 0.04; // m of |wake height| before churn starts
+const FOAM_RATE_WEIGHT = 0.3;   // weight of |dH/dt| (m/s) vs |height| (m) in the charge drive
 
 // Analytic arena wall geometry baked into the fragment shader (plan-view SDF:
 // rounded-corner walls ∪ goal cavities, plus goalpost columns at the mouths).
@@ -115,7 +119,11 @@ void main() {
   // Wake grid is cell-centered over the arena footprint (see shared/wake.js),
   // which is exactly the GPU texel-center convention: a direct UV map samples
   // the same bilinear surface the physics does. Mask fades to 0 at the walls
-  // so ClampToEdge can't smear wake outside the arena.
+  // so ClampToEdge can't smear wake outside the arena. The R channel is the
+  // RAW solver height added at FULL amplitude (no scaling below), so the V3
+  // hull-displacement dipole — bow mound + stern trough injected in
+  // depositBoatWake — displaces the rendered surface 1:1: driving visibly
+  // parts the water.
   vec2 wuv = (p0 + uWakeHalf) / (2.0 * uWakeHalf);
   vec2 rim = abs(p0) - (uWakeHalf - vec2(2.5));
   float mask = (1.0 - smoothstep(0.0, 2.5, rim.x)) * (1.0 - smoothstep(0.0, 2.5, rim.y));
@@ -232,8 +240,9 @@ void main() {
   vec3 water = mix(uDeepColor, uShallowColor, rampT);
   // Sun bleeding through crests when looking into the light (cheap subsurface).
   water += uShallowColor * (pow(max(dot(V, -L), 0.0), 3.0) * hgt * 0.3);
-  // Churned water lightens even below the foam threshold.
-  water = mix(water, uShallowColor, clamp(abs(wakeH) * 0.9, 0.0, 0.4));
+  // Churned water lightens even below the foam threshold; the foam MEMORY also
+  // milks the water so the trail body reads between the white streaks (V3).
+  water = mix(water, uShallowColor, clamp(abs(wakeH) * 0.9 + foamMem * 0.4, 0.0, 0.55));
 
   // Fresnel-weighted environment reflection: PMREM env from sky.js when bound,
   // otherwise the analytic sky gradient (identical palette).
@@ -245,23 +254,16 @@ void main() {
   vec3 refl = rwSkyColor(normalize(R), L);
 #endif
 
-  // --- Foam (V2 §4): three sources ---
+  // --- Foam (V2 §4, V3 trail-first rework): three sources ---
+  // Ambient foam (crest pinch + wall band) is assembled FIRST and torn by the
+  // global breakup noise; the wake TRAIL is added AFTER at full strength — the
+  // churned streak a boat paints must never be dimmed by ambient breakup.
   // 1) Gerstner crest pinch (q styles foam here even though it no longer moves
   //    vertices).
   float crest = smoothstep(0.88, 0.60, vJacobian);
   float foam = crest * 0.6;
 #ifndef RING
-  // 2) Wake churn: bright streaky foam driven by the foam MEMORY (outlives the
-  //    ripple) plus instant churn where the bump is right now. Two crossed
-  //    elongated noise octaves tear it into streaks.
-  float s1 = rwNoise(vWorldPos.xz * vec2(4.6, 1.3) + vec2(uTime * 0.34, -uTime * 0.11));
-  float s2 = rwNoise(vWorldPos.xz * vec2(1.3, 4.6) + vec2(-uTime * 0.12, uTime * 0.37));
-  float streak = max(s1, s2);
-  float churnNow = smoothstep(0.06, 0.35, abs(wakeH));
-  float wakeFoam = clamp(foamMem * (0.5 + 0.8 * streak) + churnNow * 0.55, 0.0, 1.0);
-  wakeFoam *= smoothstep(0.08, 0.5, wakeFoam); // kill the dim haze, keep the streaks
-  foam += wakeFoam;
-  // 3) Wall-contact band: churned foam where the surface meets walls/goalposts,
+  // 2) Wall-contact band: churned foam where the surface meets walls/goalposts,
   //    surging with the local water height, edge broken up by animated noise.
   float wallD = rwWallDist(vWorldPos.xz);
   float wchurn = rwNoise(vWorldPos.xz * 2.3 + vec2(uTime * 0.9, -uTime * 0.7));
@@ -274,6 +276,25 @@ void main() {
   breakup += 0.5 * rwNoise(vWorldPos.xz * 5.1 - vec2(uTime * 0.5, uTime * 0.9));
   foam = clamp(foam, 0.0, 1.0);
   foam *= smoothstep(0.2, 0.9, breakup * 0.7 + foam * 0.5);
+#ifndef RING
+  // 3) Wake churn TRAIL (V3 — the star): a thick white body driven by the foam
+  //    MEMORY (charged from |h| + |dH/dt| in update(), ~4.5 s decay) plus
+  //    instant churn where the bump is right now. Two crossed elongated
+  //    octaves tear it into direction-of-travel streaks, and a finer micro
+  //    octave — elongated along whichever streak axis wins locally — pokes
+  //    bubble-holes and filaments inside the foam body.
+  float s1 = rwNoise(vWorldPos.xz * vec2(4.6, 1.3) + vec2(uTime * 0.34, -uTime * 0.11));
+  float s2 = rwNoise(vWorldPos.xz * vec2(1.3, 4.6) + vec2(-uTime * 0.12, uTime * 0.37));
+  float streak = max(s1, s2);
+  vec2 mf = s1 > s2 ? vec2(9.5, 2.8) : vec2(2.8, 9.5);
+  float micro = rwNoise(vWorldPos.xz * mf + vec2(uTime * 0.6, uTime * 0.18));
+  float churnNow = smoothstep(0.05, 0.30, abs(wakeH));
+  float trail = foamMem * (0.72 + 0.5 * streak) + churnNow * 0.5;
+  trail *= 0.78 + 0.44 * micro;                // streaky filaments + pinholes
+  trail = clamp(trail, 0.0, 1.0);
+  trail *= smoothstep(0.03, 0.30, trail);      // kill the dim haze, keep the body
+  foam = clamp(foam + trail, 0.0, 1.0);
+#endif
 
   vec3 col = mix(water, refl, fresnel * (1.0 - 0.85 * foam));
 
@@ -485,21 +506,25 @@ export function createWater(waves, quality) {
     if (wakeField && wakeField.data && wakeField.data.length === texN) {
       const src = wakeField.data;
       const dt = primed ? Math.min(Math.max(t - lastT, 0), 0.1) : 0;
-      // Foam memory: churn is generated by |wake height| AND |dH/dt|, then
-      // decays with FOAM_TAU — slower than the ripple, so foam outlives the
-      // bump and a drive-by leaves a lingering white V. Single fused pass,
-      // zero allocation.
-      const decay = dt > 0 ? Math.exp(-dt / FOAM_TAU) : 1;
+      // Foam memory (V3): rate-integrated churn. The drive is |wake height|
+      // above a small floor PLUS |dH/dt| (a fast pass swings the surface
+      // + mound → − trough in a fraction of a second, so the rate term is what
+      // slams the trail to full white behind a boost run); it charges the
+      // texel at WAKE.foamChargeRate, saturates at 1, and decays with
+      // WAKE.foamDecayTau — slower than the ripple, so the churned streak
+      // outlives the waves that made it. Single fused pass, zero allocation.
+      const decay = dt > 0 ? Math.exp(-dt / WAKE.foamDecayTau) : 1;
       const invDt = dt > 1e-4 ? 1 / dt : 0;
+      const charge = WAKE.foamChargeRate * dt;
       for (let i = 0, j = 0; i < texN; i++, j += 2) {
         const h = src[i];
         const ah = h < 0 ? -h : h;
-        let gen = (ah > FOAM_HEIGHT_FLOOR ? (ah - FOAM_HEIGHT_FLOOR) * FOAM_FROM_HEIGHT : 0)
-          + Math.abs(h - prevWakeH[i]) * invDt * FOAM_FROM_RATE;
-        if (gen > 1) gen = 1;
-        const f = wakeData[j + 1] * decay;
+        const drive = (ah > FOAM_HEIGHT_FLOOR ? ah - FOAM_HEIGHT_FLOOR : 0)
+          + Math.abs(h - prevWakeH[i]) * invDt * FOAM_RATE_WEIGHT;
+        let f = wakeData[j + 1] * decay + drive * charge;
+        if (f > 1) f = 1;
         wakeData[j] = h;
-        wakeData[j + 1] = gen > f ? gen : f;
+        wakeData[j + 1] = f;
         prevWakeH[i] = h;
       }
       primed = true;

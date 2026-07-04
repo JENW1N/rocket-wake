@@ -1,8 +1,13 @@
-// Rocket Wake V2 — beach-ball contract tests (DESIGN-V2 §3).
-// Locks the V2 canon: never-submerge hard clamp + overdamped pop, airborne gravity
-// scale, crest skimming, boat-hit loft, and wake splash injection. Everything runs
-// through the real step functions with env.t derived from tick counters — no wall
-// clock anywhere.
+// Rocket Wake V3 — beach-ball contract tests (DESIGN-V2 §3 + John's fix round 2:
+// "the ball should never submerge… it should stay above the water at all times
+// unless a boat lands on top of it, then at most it should bobble down like 1/3 in",
+// "it should visibly spin if I hit it on the right side or the left side", and
+// "sometimes the boat noclips through the ball — double check collisions").
+// Locks the V3 canon: ride-on-top float equilibrium at restFloatFrac·r, the
+// absolute maxPressFrac·r press floor, springy surface bounces, crest skimming
+// (unchanged), boat-hit loft, side-swipe spin pickup + Magnus curve, and swept
+// (CCD) boat↔ball collision. Everything runs through the real step functions with
+// env.t derived from tick counters — no wall clock anywhere.
 
 import { describe, it, expect } from 'vitest';
 import { DT, TICK_RATE, GRAVITY, BALL, BOATS, WAKE } from '../shared/constants.js';
@@ -11,18 +16,15 @@ import { createBallState, stepBall } from '../shared/ballSim.js';
 import { makeBody, collideOBBSphere } from '../shared/physics.js';
 
 const calm = createWaveField(42, 0);   // intensity 0 ⇒ surface ≡ 0
-const swell = createWaveField(7, 1);   // real ambient waves for the wavy variant
+const swell = createWaveField(7, 1);   // real ambient waves for the wavy variants
 
 const env = (waves, tick, wake = null) => ({ waves, wake, t: tick / TICK_RATE });
 
-// Depth floor under the never-submerge rule, for a given local surface height.
-const clampY = (surfaceY) => surfaceY - BALL.maxSubmergeFrac * BALL.radius;
-
-// Rest equilibrium on calm water: buoyFactor·g·frac = g ⇒ frac = 1/buoyFactor,
-// and frac = (r − y)/2r ⇒ y = r·(1 − 2/buoyFactor). Only holds if FULL gravity
-// applies in the water column (the V2 gravityScale is airborne-only) — so the
-// rest-bobbing test below doubles as the in-water-gravity lock.
-const EQ_Y = BALL.radius * (1 - 2 / BALL.buoyFactor);
+// V3 heights, as center offsets above the local water surface.
+const FLOAT_OFF = BALL.restFloatFrac * BALL.radius; // free-float equilibrium center
+const PRESS_OFF = BALL.maxPressFrac * BALL.radius;  // absolute press floor (⅓ ball)
+const floatY = (surfaceY) => surfaceY + FLOAT_OFF;
+const pressY = (surfaceY) => surfaceY + PRESS_OFF;
 
 // Settle a ball on the given water until it floats quietly; returns the tick count used.
 function settle(ball, waves, seconds = 4) {
@@ -31,53 +33,138 @@ function settle(ball, waves, seconds = 4) {
   return ticks;
 }
 
-describe('ballSim V2: never-submerge', () => {
-  it('holds the depth clamp under a forced -30 m/s spike on calm water, then resurfaces', () => {
-    const ball = createBallState();
-    let tick = settle(ball, calm);
-    ball.vel.y = -30; // violent dunk, injected straight into the floating state
-
-    const bound = clampY(0); // calm surface is y = 0 everywhere
-    let minY = Infinity;
-    let resurfaced = false;
-    const ticks = 5 * TICK_RATE;
-    for (let i = 0; i < ticks; i++, tick++) {
+describe('ballSim V3: rides ON TOP of the water', () => {
+  it('free-floats with its center at restFloatFrac·radius above calm water, no jitter', () => {
+    const ball = createBallState(); // spawn drop at 3.2 m — the standard entry
+    let tick = settle(ball, calm, 6);
+    let maxDev = 0;
+    let maxVy = 0;
+    for (let i = 0; i < 2 * TICK_RATE; i++, tick++) {
       stepBall(ball, env(calm, tick), DT);
-      minY = Math.min(minY, ball.pos.y);
-      // The contract bound, checked after EVERY clamp step:
-      expect(ball.pos.y).toBeGreaterThanOrEqual(bound - 1e-6);
-      if (i > 10 && ball.pos.y > 0) resurfaced = true;
+      maxDev = Math.max(maxDev, Math.abs(ball.pos.y - floatY(0)));
+      maxVy = Math.max(maxVy, Math.abs(ball.vel.y));
     }
-
-    expect(minY).toBeLessThanOrEqual(bound + 1e-9); // the clamp actually engaged
-    expect(resurfaced).toBe(true);                   // …and the ball popped back up
-    expect(Math.abs(ball.vel.y)).toBeLessThan(1.5);  // no lingering pop oscillation
-    expect(Math.abs(ball.pos.y - EQ_Y)).toBeLessThan(0.3);
+    // John's contract: rest float height ≈ restFloatFrac·r within a tenth of a radius.
+    expect(maxDev).toBeLessThan(0.1 * BALL.radius);
+    // …and the overdamped spring means genuinely parked, not micro-bouncing.
+    expect(maxVy).toBeLessThan(0.1);
   });
 
-  it('holds the clamp against the moving wave surface too', () => {
+  it('tracks a moving swell at the same ride height, never near the press floor', () => {
     const ball = createBallState();
-    let tick = settle(ball, swell);
-    ball.vel.y = -30;
-
-    let engaged = false;
-    let resurfaced = false;
-    const ticks = 5 * TICK_RATE;
-    for (let i = 0; i < ticks; i++, tick++) {
+    let tick = settle(ball, swell, 6);
+    let maxDev = 0;
+    for (let i = 0; i < 6 * TICK_RATE; i++, tick++) {
       const t = tick / TICK_RATE;
       stepBall(ball, env(swell, tick), DT);
       // Same surface sample the sim used this tick (same x, z, t ⇒ identical floats).
       const surf = swell.height(ball.pos.x, ball.pos.z, t);
-      expect(ball.pos.y).toBeGreaterThanOrEqual(clampY(surf) - 1e-6);
-      if (ball.pos.y <= clampY(surf) + 1e-9) engaged = true;
-      if (i > 10 && ball.pos.y > surf) resurfaced = true;
+      maxDev = Math.max(maxDev, Math.abs(ball.pos.y - floatY(surf)));
+      expect(ball.pos.y).toBeGreaterThan(pressY(surf) + 0.3);
     }
-    expect(engaged).toBe(true);
-    expect(resurfaced).toBe(true);
+    expect(maxDev).toBeLessThan(0.3); // spring bandwidth ≫ swell frequency
   });
 });
 
-describe('ballSim V2: airborne gravity scale', () => {
+describe('ballSim V3: never submerge', () => {
+  it('holds the press floor under a forced -40 m/s spike, then resurfaces smoothly', () => {
+    const ball = createBallState();
+    let tick = settle(ball, calm);
+    ball.vel.y = -40; // violent spike, injected straight into the floating state
+
+    const ticks = 5 * TICK_RATE;
+    for (let i = 0; i < ticks; i++, tick++) {
+      stepBall(ball, env(calm, tick), DT);
+      // The V3 contract bound, checked after EVERY step: center never below
+      // surface + maxPressFrac·r under ANY force.
+      expect(ball.pos.y).toBeGreaterThanOrEqual(pressY(0) - 1e-6);
+    }
+    // Popped back out and re-parked at the ride height with no lingering bounce.
+    expect(Math.abs(ball.pos.y - floatY(0))).toBeLessThan(0.1 * BALL.radius);
+    expect(Math.abs(ball.vel.y)).toBeLessThan(0.5);
+  });
+
+  it('holds the press floor against the moving wave surface too', () => {
+    const ball = createBallState();
+    let tick = settle(ball, swell);
+    ball.vel.y = -40;
+    for (let i = 0; i < 5 * TICK_RATE; i++, tick++) {
+      const t = tick / TICK_RATE;
+      stepBall(ball, env(swell, tick), DT);
+      const surf = swell.height(ball.pos.x, ball.pos.z, t);
+      expect(ball.pos.y).toBeGreaterThanOrEqual(pressY(surf) - 1e-6);
+    }
+  });
+
+  it('boat-press analog: forced below the floor, it clamps and pops back out smoothly', () => {
+    const ball = createBallState();
+    let tick = settle(ball, calm);
+    // A hull positional push can place the center arbitrarily deep pre-step;
+    // the step must restore the floor immediately.
+    ball.pos.y = pressY(0) - 0.5;
+    ball.vel.y = 0;
+
+    stepBall(ball, env(calm, tick), DT);
+    tick++;
+    expect(ball.pos.y).toBeGreaterThanOrEqual(pressY(0) - 1e-6); // clamp engaged NOW
+
+    let maxY = -Infinity;
+    for (let i = 0; i < 2 * TICK_RATE; i++, tick++) {
+      stepBall(ball, env(calm, tick), DT);
+      expect(ball.pos.y).toBeGreaterThanOrEqual(pressY(0) - 1e-6);
+      maxY = Math.max(maxY, ball.pos.y);
+    }
+    // Smooth pop: overdamped return to the ride height with NO overshoot hop.
+    expect(maxY).toBeLessThanOrEqual(floatY(0) + 0.02);
+    expect(Math.abs(ball.pos.y - floatY(0))).toBeLessThan(0.05);
+  });
+});
+
+describe('ballSim V3: springy surface bounce', () => {
+  it('a dropped beach ball bounces off the water a couple of times, then settles', () => {
+    const ball = createBallState();
+    ball.pos.y = 6;
+    const bounces = [];
+    let prevVy = 0;
+    for (let i = 0; i < 6 * TICK_RATE; i++) {
+      prevVy = ball.vel.y;
+      stepBall(ball, env(calm, i), DT);
+      expect(ball.pos.y).toBeGreaterThanOrEqual(pressY(0) - 1e-6);
+      if (prevVy < -2 && ball.vel.y > 0.3) {
+        bounces.push({ ratio: ball.vel.y / -prevVy, y: ball.pos.y });
+      }
+    }
+    expect(bounces.length).toBeGreaterThanOrEqual(2); // "bounces a couple times"
+    for (const b of bounces) {
+      // Surface restitution ≈ 0.45 (measured against the pre-step fall speed),
+      // strictly lossy — and the rebound leaves FROM the surface ride height,
+      // the signature of a surface bounce rather than a dig-in-and-pop.
+      expect(b.ratio).toBeGreaterThan(0.35);
+      expect(b.ratio).toBeLessThan(0.55);
+      expect(b.y).toBeCloseTo(floatY(0), 6);
+    }
+    // …and after the bounces die out it parks at the float height.
+    expect(Math.abs(ball.pos.y - floatY(0))).toBeLessThan(0.1 * BALL.radius);
+  });
+
+  it('gentle arrivals do not bounce — the float spring catches them without overshoot', () => {
+    const ball = createBallState();
+    ball.pos.y = floatY(0) + 0.15; // impact ≈ 1.7 m/s < the 2 m/s bounce gate
+    ball.vel.y = 0;
+    let maxYAfterContact = -Infinity;
+    let touched = false;
+    for (let i = 0; i < 3 * TICK_RATE; i++) {
+      stepBall(ball, env(calm, i), DT);
+      if (ball.pos.y < floatY(0)) touched = true;
+      if (touched) maxYAfterContact = Math.max(maxYAfterContact, ball.pos.y);
+    }
+    expect(touched).toBe(true);
+    expect(maxYAfterContact).toBeLessThanOrEqual(floatY(0) + 0.02); // no rebound hop
+    expect(Math.abs(ball.pos.y - floatY(0))).toBeLessThan(0.05);
+  });
+});
+
+describe('ballSim V2: airborne gravity scale (unchanged)', () => {
   it('applies GRAVITY·gravityScale while airborne', () => {
     const ball = createBallState();
     ball.pos.y = 20; // far above water, zero velocity ⇒ no drag/magnus terms
@@ -86,9 +173,9 @@ describe('ballSim V2: airborne gravity scale', () => {
   });
 });
 
-describe('ballSim V2: crest skim', () => {
-  // Runs the ball until its bottom first touches the surface; returns velocities
-  // around the crossing tick plus the position at the crossing.
+describe('ballSim V2: crest skim (rule unchanged)', () => {
+  // Runs the ball until the water responds (vertical velocity flips upward, or the
+  // spring makes contact); returns velocities around that tick plus the position.
   function impact(vel) {
     const ball = createBallState();
     ball.pos.x = 0; ball.pos.y = 2.5; ball.pos.z = -30;
@@ -96,7 +183,7 @@ describe('ballSim V2: crest skim', () => {
     let prevVy = ball.vel.y;
     for (let i = 0; i < 2 * TICK_RATE; i++) {
       stepBall(ball, env(calm, i), DT);
-      if (ball.pos.y - BALL.radius <= 1e-9) {
+      if (prevVy < 0 && (ball.vel.y >= 0 || ball.pos.y <= floatY(0) + 1e-9)) {
         return { vyBefore: prevVy, vyAfter: ball.vel.y, y: ball.pos.y, ball, tick: i };
       }
       prevVy = ball.vel.y;
@@ -104,10 +191,10 @@ describe('ballSim V2: crest skim', () => {
     throw new Error('ball never reached the water');
   }
 
-  it('shallow + fast impact reflects off the surface with skimRestitution', () => {
+  it('shallow + fast impact skips off the surface with skimRestitution', () => {
     const hit = impact({ x: 0, y: -2, z: 24 }); // ~5° incidence at ~24 m/s
-    expect(hit.vyAfter).toBeGreaterThan(0);                    // skipped, not dug in
-    expect(hit.y).toBeCloseTo(BALL.radius, 6);                 // set back onto the surface
+    expect(hit.vyAfter).toBeGreaterThan(0);                    // skipped, not caught
+    expect(hit.y).toBeCloseTo(BALL.radius, 6);                 // set back ONTO the surface
     expect(hit.vyAfter).toBeLessThan(-hit.vyBefore);           // no energy gain
     expect(hit.vyAfter).toBeGreaterThan(-hit.vyBefore * 0.3);  // meaningful skip (e ≈ 0.55)
     // Horizontal motion survives the skim (air drag bleeds some speed pre-impact,
@@ -115,46 +202,17 @@ describe('ballSim V2: crest skim', () => {
     expect(Math.abs(hit.ball.vel.z)).toBeGreaterThan(15);
   });
 
-  it('steep impact does not skim — it digs in and buoyancy takes over', () => {
+  it('steep impact does not skim — it takes the springy surface bounce instead', () => {
     const hit = impact({ x: 0, y: -14, z: 2 }); // fast but ~82° incidence
-    expect(hit.vyAfter).toBeLessThan(0);
-    // Keep stepping: it should actually penetrate rather than sit on the surface.
-    let minY = hit.ball.pos.y;
-    for (let i = hit.tick + 1; i < hit.tick + TICK_RATE; i++) {
-      stepBall(hit.ball, env(calm, i), DT);
-      minY = Math.min(minY, hit.ball.pos.y);
-    }
-    expect(minY).toBeLessThan(BALL.radius - 0.5);
-    expect(minY).toBeGreaterThanOrEqual(clampY(0) - 1e-6); // still never submerged
+    expect(hit.vyAfter).toBeGreaterThan(0);
+    expect(hit.y).toBeCloseTo(floatY(0), 6);      // bounce signature: parked at floatY
+    expect(hit.vyAfter).toBeLessThan(-hit.vyBefore * 0.55); // 0.45 surface e, not 0.55 skim
   });
 
-  it('slow shallow impact does not skim', () => {
-    const hit = impact({ x: 0, y: -2, z: 8 }); // shallow but ~8 m/s < 12
-    expect(hit.vyAfter).toBeLessThan(0);
-  });
-});
-
-describe('ballSim V2: rest bobbing stays calm', () => {
-  it('settles to the full-gravity equilibrium with no pop oscillation', () => {
-    const ball = createBallState(); // spawn drop at 3.2 m — the standard entry
-    const ticks = 12 * TICK_RATE;
-    const watchFrom = 8 * TICK_RATE;
-    let maxDev = 0;
-    let maxVy = 0;
-    let minY = Infinity;
-    for (let i = 0; i < ticks; i++) {
-      stepBall(ball, env(calm, i), DT);
-      if (i >= watchFrom) {
-        maxDev = Math.max(maxDev, Math.abs(ball.pos.y - EQ_Y));
-        maxVy = Math.max(maxVy, Math.abs(ball.vel.y));
-      }
-      if (i >= 3 * TICK_RATE) minY = Math.min(minY, ball.pos.y);
-    }
-    expect(maxDev).toBeLessThan(0.12);  // parked at equilibrium (locks in-water full G)
-    expect(maxVy).toBeLessThan(0.6);    // no residual pop energy
-    // After settling, the ball never gets anywhere near the clamp depth — the
-    // never-submerge pop cannot be the thing holding it up at rest.
-    expect(minY).toBeGreaterThan(clampY(0) + 0.3);
+  it('slow shallow impact does not skim — bounce height marks it as a surface bounce', () => {
+    const hit = impact({ x: 0, y: -2, z: 8 }); // shallow but ~9 m/s < the 12 m/s skim gate
+    expect(hit.y).toBeCloseTo(floatY(0), 6);   // caught at the surface, never set to r
+    expect(hit.vyAfter).toBeLessThan(-hit.vyBefore * 0.55);
   });
 });
 
@@ -167,7 +225,7 @@ describe('ballSim V2: wake splash injection', () => {
   it('injects one ring ∝ vertical impact speed on a hard water impact', () => {
     const wake = recordingWake();
     const ball = createBallState();
-    ball.pos.y = 6; // impact at ≈ √(2·g·scale·3.9) ≈ 8.6 m/s > threshold
+    ball.pos.y = 6; // first surface contact at ≈ 8 m/s — well over the threshold
     let vyPrev = 0;
     let impactSpeed = 0;
     for (let i = 0; i < 2 * TICK_RATE; i++) {
@@ -180,8 +238,8 @@ describe('ballSim V2: wake splash injection', () => {
     expect(first.radius).toBeCloseTo(1.5 * BALL.radius, 9);
     expect(first.x).toBeCloseTo(0, 6);
     expect(first.z).toBeCloseTo(0, 6);
-    // amount = injectBallPerSpeed · impact speed; the sim reflects/damps within the
-    // impact tick, so compare against the pre-tick downward speed with slack.
+    // amount = injectBallPerSpeed · impact speed; the sim bounces within the impact
+    // tick, so compare against the pre-tick downward speed with slack.
     expect(first.amount).toBeGreaterThan(WAKE.injectBallPerSpeed * 2);
     expect(first.amount).toBeLessThanOrEqual(WAKE.injectBallPerSpeed * (impactSpeed + 1));
     expect(first.amount).toBeGreaterThanOrEqual(WAKE.injectBallPerSpeed * (impactSpeed - 1));
@@ -197,7 +255,7 @@ describe('ballSim V2: wake splash injection', () => {
       stepBall(ball, env(calm, i, wake), DT);
       if (i >= 2 * TICK_RATE && wake.calls.length > before) lateCalls++;
     }
-    expect(lateCalls).toBe(0); // splash on entry only — rest bobbing is silent
+    expect(lateCalls).toBe(0); // splash on entry bounces only — resting ride is silent
   });
 
   it('keeps working when env.wake has no inject() (pre-V2 wake field)', () => {
@@ -206,25 +264,37 @@ describe('ballSim V2: wake splash injection', () => {
     ball.pos.y = 6;
     for (let i = 0; i < 2 * TICK_RATE; i++) stepBall(ball, env(calm, i, legacyWake), DT);
     expect(Number.isFinite(ball.pos.y)).toBe(true);
-    expect(ball.pos.y).toBeGreaterThanOrEqual(clampY(0) - 1e-6);
+    expect(ball.pos.y).toBeGreaterThanOrEqual(pressY(0) - 1e-6);
   });
 });
 
+// Shared rig for the boat↔ball physics suites below.
+const BALL_I = (2 / 3) * BALL.mass * BALL.radius * BALL.radius; // hollow sphere
+
+function boatBody(stats) {
+  return makeBody(stats.mass, {
+    x: (stats.mass / 12) * (stats.hitbox[2] ** 2 + stats.hitbox[0] ** 2),
+    y: (stats.mass / 12) * (stats.hitbox[1] ** 2 + stats.hitbox[0] ** 2),
+    z: (stats.mass / 12) * (stats.hitbox[1] ** 2 + stats.hitbox[2] ** 2)
+  });
+}
+function ballBody() {
+  return makeBody(BALL.mass, { x: BALL_I, y: BALL_I, z: BALL_I });
+}
+function halfOf(stats) {
+  return { x: stats.hitbox[1] / 2, y: stats.hitbox[2] / 2, z: stats.hitbox[0] / 2 };
+}
+
 describe('physics V2: boat-hit loft', () => {
   const stats = BOATS.speedboat;
-  const HALF = { x: stats.hitbox[1] / 2, y: stats.hitbox[2] / 2, z: stats.hitbox[0] / 2 };
-  const BALL_I = (2 / 3) * BALL.mass * BALL.radius * BALL.radius;
+  const HALF = halfOf(stats);
 
   // Boat driving +z into a resting ball dead ahead (contact normal exactly +z, so
   // the pre-V2 response has ZERO vertical component — any vel.y is pure V2 loft).
   function hit(boatSpeed, opts) {
-    const boat = makeBody(stats.mass, {
-      x: (stats.mass / 12) * (stats.hitbox[2] ** 2 + stats.hitbox[0] ** 2),
-      y: (stats.mass / 12) * (stats.hitbox[1] ** 2 + stats.hitbox[0] ** 2),
-      z: (stats.mass / 12) * (stats.hitbox[1] ** 2 + stats.hitbox[2] ** 2)
-    });
+    const boat = boatBody(stats);
     boat.vel.z = boatSpeed;
-    const ball = makeBody(BALL.mass, { x: BALL_I, y: BALL_I, z: BALL_I });
+    const ball = ballBody();
     ball.pos.z = HALF.z + BALL.radius - 0.2; // 0.2 m penetration, centers aligned
     const contact = opts === undefined
       ? collideOBBSphere(boat, HALF, ball, BALL.radius)
@@ -249,5 +319,140 @@ describe('physics V2: boat-hit loft', () => {
     const soft = hit(8);
     expect(hard.ball.vel.y).toBeGreaterThan(soft.ball.vel.y);
     expect(soft.ball.vel.y).toBeGreaterThan(0);
+  });
+
+  it('head-on center hit picks up no spin (no slip ⇒ no friction)', () => {
+    const { ball } = hit(20);
+    expect(Math.hypot(ball.angVel.x, ball.angVel.y, ball.angVel.z)).toBeLessThan(1e-9);
+  });
+});
+
+describe('physics V3: side-swipe spin pickup', () => {
+  const stats = BOATS.speedboat;
+  const HALF = halfOf(stats);
+
+  // Ball floating just off the boat's RIGHT (+x) flank, boat swiping past along +z
+  // while leaning into it — the tangential slip at the contact is the swipe itself.
+  function swipe(swipeSpeed, leanSpeed, opts) {
+    const boat = boatBody(stats);
+    boat.vel.x = leanSpeed;
+    boat.vel.z = swipeSpeed;
+    const ball = ballBody();
+    ball.pos.x = HALF.x + BALL.radius - 0.2; // 0.2 m penetration on the flank
+    const contact = opts === undefined
+      ? collideOBBSphere(boat, HALF, ball, BALL.radius)
+      : collideOBBSphere(boat, HALF, ball, BALL.radius, opts);
+    return { contact, ball };
+  }
+
+  it('a side swipe leaves visible sidespin — several rad/s about the vertical', () => {
+    const { contact, ball } = swipe(24, 6);
+    expect(contact).not.toBeNull();
+    const spinMag = Math.hypot(ball.angVel.x, ball.angVel.y, ball.angVel.z);
+    expect(spinMag).toBeGreaterThan(3);                    // John: VISIBLE spin
+    expect(spinMag).toBeLessThanOrEqual(BALL.maxSpin + 1e-9);
+    // Lateral swipe about a vertical-plane contact ⇒ the spin axis is vertical
+    // (sidespin), which is exactly what Magnus turns into a curving shot.
+    expect(Math.abs(ball.angVel.y)).toBeGreaterThan(spinMag * 0.99);
+    // …and the matching tangential kick drags the ball along the swipe direction.
+    expect(ball.vel.z).toBeGreaterThan(5);
+  });
+
+  it('spinPickup opts override disables it (pre-V3 response recovered)', () => {
+    const { ball } = swipe(24, 6, { spinPickup: 0 });
+    expect(Math.hypot(ball.angVel.x, ball.angVel.y, ball.angVel.z)).toBeLessThan(1e-9);
+  });
+
+  it('extreme swipes clamp at BALL.maxSpin', () => {
+    const { ball } = swipe(46, 20);
+    const spinMag = Math.hypot(ball.angVel.x, ball.angVel.y, ball.angVel.z);
+    expect(spinMag).toBeLessThanOrEqual(BALL.maxSpin + 1e-9);
+    expect(spinMag).toBeGreaterThan(BALL.maxSpin - 0.05); // actually hit the ceiling
+  });
+
+  it('the imparted sidespin makes the ball curve over the following second (Magnus)', () => {
+    const { ball } = swipe(24, 6);
+    const launch = (withSpin) => ({
+      pos: { x: 0, y: 12, z: 0 }, // high enough to stay airborne for the whole second
+      vel: { x: ball.vel.x, y: ball.vel.y, z: ball.vel.z },
+      spin: withSpin
+        ? { x: ball.angVel.x, y: ball.angVel.y, z: ball.angVel.z }
+        : { x: 0, y: 0, z: 0 }
+    });
+    const spun = launch(true);
+    const straight = launch(false);
+    for (let i = 0; i < TICK_RATE; i++) {
+      stepBall(spun, env(calm, i), DT);
+      stepBall(straight, env(calm, i), DT);
+    }
+    const lateral = Math.hypot(spun.pos.x - straight.pos.x, spun.pos.z - straight.pos.z);
+    expect(lateral).toBeGreaterThan(2); // an unmistakable curve, not a subtle drift
+    expect(spun.pos.y).toBeGreaterThan(floatY(0)); // both stayed airborne — pure Magnus
+  });
+});
+
+describe('physics V3: swept collision (CCD) — hulls cannot noclip the ball', () => {
+  const stats = BOATS.jetski; // thinnest hull = the worst tunneling candidate
+  const HALF = halfOf(stats);
+  const CLOSING = 40; // m/s — the contract closing speed
+  const PHASES = 8;   // sub-tick phase offsets spanning one full 40 m/s tick step
+
+  // Boat charges +z at the resting ball (server ordering: boat integrates, then the
+  // pair collides, then the ball integrates). Returns first-contact depth + outcome.
+  function charge(phaseFrac, opts) {
+    const boat = boatBody(stats);
+    const ball = ballBody();
+    ball.pos.x = 0.3; // slightly off-axis: baits wrong-side push-outs on deep clips
+    boat.pos.z = -8 - phaseFrac * CLOSING * DT;
+    let firstDepth = -1;
+    let hits = 0;
+    for (let t = 0; t < 40; t++) {
+      boat.vel.x = 0; boat.vel.y = 0; boat.vel.z = CLOSING; // driver holds the line
+      boat.pos.z += boat.vel.z * DT;
+      const c = opts === undefined
+        ? collideOBBSphere(boat, HALF, ball, BALL.radius)
+        : collideOBBSphere(boat, HALF, ball, BALL.radius, opts);
+      if (c) {
+        hits++;
+        if (firstDepth < 0) firstDepth = c.depth;
+      }
+      ball.pos.x += ball.vel.x * DT;
+      ball.pos.y += ball.vel.y * DT;
+      ball.pos.z += ball.vel.z * DT;
+    }
+    return { hits, firstDepth, ball };
+  }
+
+  it('40 m/s closing speed never tunnels at any sub-tick phase', () => {
+    for (let k = 0; k < PHASES; k++) {
+      const { hits, firstDepth, ball } = charge(k / PHASES);
+      expect(hits, `phase ${k}: contact missed`).toBeGreaterThanOrEqual(1);
+      // First contact is caught within one SUBSTEP of travel (40·DT/4 ≈ 0.17 m),
+      // never a full-tick 0.67 m clip — the hull can't reach the ball's far side.
+      expect(firstDepth, `phase ${k}: first contact too deep`).toBeLessThan(0.2);
+      // And the ball is launched AWAY down the charge line, never left behind.
+      expect(ball.vel.z, `phase ${k}: ball not launched`).toBeGreaterThan(10);
+      expect(ball.pos.z, `phase ${k}: ball ended up behind the hull`).toBeGreaterThan(0.5);
+    }
+  });
+
+  it('without the sweep, some phase clips a multiple deeper (the mechanism matters)', () => {
+    let worst = 0;
+    for (let k = 0; k < PHASES; k++) {
+      const { firstDepth } = charge(k / PHASES, { ccdMinSpeed: 1e9 }); // sweep disabled
+      worst = Math.max(worst, firstDepth);
+    }
+    expect(worst).toBeGreaterThan(0.3); // discrete-only: deep mid-hull clip exists
+  });
+
+  it('slow approaches keep the plain discrete path (below ccdMinSpeed)', () => {
+    const boat = boatBody(stats);
+    boat.vel.z = 5; // well under BALL.ccdMinSpeed
+    const ball = ballBody();
+    ball.pos.z = HALF.z + BALL.radius - 0.1;
+    const c = collideOBBSphere(boat, HALF, ball, BALL.radius);
+    expect(c).not.toBeNull();
+    expect(c.depth).toBeCloseTo(0.1, 6); // resolved exactly at the current overlap
+    expect(ball.vel.z).toBeGreaterThan(0);
   });
 });
