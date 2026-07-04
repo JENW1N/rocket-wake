@@ -1,9 +1,14 @@
-/* Rocket Wake — shared UI stylesheet (lobby, pause menu, HUD hooks).
+/* Rocket Wake — shared UI stylesheet (menu, lobby, pause menu, HUD hooks).
    V2 "Rocket League energy": slanted team-color split panels, big condensed
    uppercase display type, glossy chunky buttons with a hover shine sweep,
    boat cards with real model thumbnails, animated wave-crest divider, and a
-   MATCH STARTING transition flourish. Cartoony-premium, glass over the live
-   3D arena (lighter blur than v1 so the water shows through).
+   MATCH STARTING transition flourish. Glass over the live 3D arena.
+
+   V5 cartoony pass (.io landing energy): chunkier radii, springy hover/press
+   transforms (--rw-spring overshoot bezier), brighter sea-foam accents, wave
+   motifs everywhere, playful wobble on the big PLAY buttons. The in-game HUD
+   (.rw-hud*, #rw-hud, name tags) is deliberately EXCLUDED from the pass —
+   gameplay chrome stays clean and legible.
 
    Team colors are NOT declared here: settings.js applyTheme() injects
    --rw-team-blue / --rw-team-orange on <html> from shared/constants.js
@@ -15,16 +20,18 @@
   --rw-bg-deep: #082133;
   --rw-ink: #eaf6fb;
   --rw-ink-dim: rgba(234, 246, 251, 0.55);
-  --rw-accent: #59e0c2;      /* sea foam */
-  --rw-accent-2: #8fd8ff;    /* spray */
+  --rw-accent: #4beecb;      /* sea foam — V5: a notch brighter */
+  --rw-accent-2: #8fe0ff;    /* spray */
   --rw-glass: rgba(9, 28, 42, 0.42);
   --rw-glass-hi: rgba(15, 42, 60, 0.58);
   --rw-line: rgba(143, 216, 255, 0.16);
   --rw-line-strong: rgba(143, 216, 255, 0.32);
   --rw-danger: #ff5d73;
   --rw-gold: #ffd873;
-  --rw-radius: 14px;
-  --rw-radius-sm: 9px;
+  --rw-radius: 18px;         /* V5: chunkier cards */
+  --rw-radius-sm: 12px;
+  /* V5 springy interaction curve — overshoot for the bouncy cartoon feel */
+  --rw-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --rw-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
     'Helvetica Neue', Arial, sans-serif;
   /* big condensed RL display type — best-available system condensed faces */
@@ -83,7 +90,7 @@
 .rw-crest {
   height: 8px;
   margin-top: 6px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='8' viewBox='0 0 36 8'%3E%3Cpath d='M0 6 Q9 0 18 6 T36 6' fill='none' stroke='%2359e0c2' stroke-opacity='0.5' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='8' viewBox='0 0 36 8'%3E%3Cpath d='M0 6 Q9 0 18 6 T36 6' fill='none' stroke='%234beecb' stroke-opacity='0.5' stroke-width='1.6' stroke-linecap='round'/%3E%3C/svg%3E");
   background-repeat: repeat-x;
   background-position: left center;
   opacity: 0.9;
@@ -94,7 +101,7 @@
   height: 12px;
   max-width: 420px;
   margin: 12px auto 0;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12' viewBox='0 0 48 12'%3E%3Cpath d='M0 8 Q6 2 12 8 T24 8 T36 8 T48 8' fill='none' stroke='%2359e0c2' stroke-opacity='0.8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='48' height='12' viewBox='0 0 48 12'%3E%3Cpath d='M0 8 Q6 2 12 8 T24 8 T36 8 T48 8' fill='none' stroke='%234beecb' stroke-opacity='0.8' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E");
   background-repeat: repeat-x;
   background-size: 48px 12px;
   animation: rw-wave-scroll 4.5s linear infinite;
@@ -195,14 +202,14 @@
 /* Controls                                                            */
 /* ------------------------------------------------------------------ */
 
-/* Glossy chunky button + hover shine sweep. */
+/* Glossy chunky button + hover shine sweep. V5: springier, rounder, bouncier. */
 .rw-btn {
   pointer-events: auto;
   appearance: none;
   position: relative;
   overflow: hidden;
-  border: 1px solid var(--rw-line-strong);
-  border-radius: 10px;
+  border: 2px solid var(--rw-line-strong);
+  border-radius: 14px;
   padding: 11px 20px;
   font: 800 13.5px/1.2 var(--rw-font-display);
   font-stretch: condensed;
@@ -221,7 +228,7 @@
     inset 0 -2px 0 rgba(0, 0, 0, 0.28),
     0 4px 14px rgba(0, 0, 0, 0.35);
   cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.12s ease,
+  transition: border-color 0.15s ease, transform 0.22s var(--rw-spring),
     box-shadow 0.15s ease, filter 0.15s ease;
 }
 
@@ -241,7 +248,7 @@
 
 .rw-btn:hover {
   border-color: var(--rw-accent-2);
-  transform: translateY(-2px);
+  transform: translateY(-2px) scale(1.04);
   filter: brightness(1.12);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.24),
@@ -254,7 +261,7 @@
 }
 
 .rw-btn:active {
-  transform: translateY(0);
+  transform: translateY(1px) scale(0.96); /* squish — the spring pops it back */
   filter: brightness(0.98);
 }
 
@@ -611,19 +618,23 @@
   text-align: left;
   padding: 0 0 13px;
   border-radius: var(--rw-radius-sm);
-  border: 1.5px solid var(--rw-line);
+  border: 2px solid var(--rw-line);
   background: linear-gradient(180deg, rgba(15, 42, 60, 0.38), rgba(4, 16, 27, 0.44));
   color: var(--rw-ink);
   font-family: var(--rw-font);
   cursor: pointer;
   transition: border-color 0.15s ease, background 0.15s ease,
-    transform 0.12s ease, box-shadow 0.15s ease;
+    transform 0.22s var(--rw-spring), box-shadow 0.15s ease;
 }
 
 .rw-boatcard:hover {
   background: linear-gradient(180deg, rgba(20, 56, 78, 0.5), rgba(6, 22, 35, 0.55));
-  transform: translateY(-2px);
+  transform: translateY(-3px) scale(1.02);
   border-color: var(--rw-line-strong);
+}
+
+.rw-boatcard:active {
+  transform: scale(0.97);
 }
 
 /* Selected card takes the chosen team's color (--rw-self-team is set by
@@ -778,7 +789,7 @@
   cursor: pointer;
   transform: skewX(-9deg);
   transition: border-color 0.15s ease, background 0.15s ease,
-    box-shadow 0.15s ease, transform 0.12s ease;
+    box-shadow 0.15s ease, transform 0.22s var(--rw-spring);
 }
 
 .rw-teambtn > * {
@@ -786,7 +797,11 @@
 }
 
 .rw-teambtn:hover {
-  transform: skewX(-9deg) translateY(-2px);
+  transform: skewX(-9deg) translateY(-2px) scale(1.03);
+}
+
+.rw-teambtn:active {
+  transform: skewX(-9deg) scale(0.97);
 }
 
 /* shine sweep on team buttons too */
@@ -976,6 +991,14 @@
 
 .rw-btn-start:hover {
   transform: translateY(-2px) scale(1.015);
+  animation: rw-wobble-start 0.5s ease; /* V5: same playful wobble as the menu PLAY buttons */
+}
+
+@keyframes rw-wobble-start {
+  0% { transform: translateY(-2px) scale(1.015) rotate(0deg); }
+  30% { transform: translateY(-2px) scale(1.03) rotate(-1deg); }
+  60% { transform: translateY(-2px) scale(1.015) rotate(0.7deg); }
+  100% { transform: translateY(-2px) scale(1.015) rotate(0deg); }
 }
 
 .rw-wait {
@@ -1085,6 +1108,583 @@
 
 @keyframes rw-inner-out {
   to { opacity: 0; transform: translateY(-10px) scale(0.97); }
+}
+
+/* ------------------------------------------------------------------ */
+/* V5 main menu (menu.js) — the .io landing over the live arena        */
+/* ------------------------------------------------------------------ */
+
+/* Feather-light tint: the orbiting 3D arena IS the backdrop. */
+.rw-menu {
+  pointer-events: auto;
+  position: absolute;
+  inset: 0;
+  z-index: 45;
+  overflow-y: auto;
+  background:
+    radial-gradient(130% 80% at 50% -10%, rgba(75, 238, 203, 0.10), transparent 55%),
+    linear-gradient(180deg, rgba(4, 16, 27, 0.30), rgba(8, 33, 51, 0.26));
+  backdrop-filter: blur(1.5px) saturate(1.1);
+  -webkit-backdrop-filter: blur(1.5px) saturate(1.1);
+  animation: rw-fade 0.3s ease;
+}
+
+.rw-menu-inner {
+  position: relative;
+  max-width: 640px;
+  margin: 0 auto;
+  padding: 40px 20px 56px;
+}
+
+.rw-menu-head {
+  text-align: center;
+  margin-bottom: 20px;
+}
+
+/* Super-sized wordmark, gently bobbing like a buoy. */
+.rw-menu-logo {
+  font-size: clamp(54px, 11vw, 104px);
+  animation: rw-logo-bob 6s ease-in-out infinite;
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.45));
+}
+
+@keyframes rw-logo-bob {
+  0%, 100% { transform: skewX(-4deg) translateY(0) rotate(-0.4deg); }
+  50% { transform: skewX(-4deg) translateY(-7px) rotate(0.4deg); }
+}
+
+.rw-menu-card {
+  display: grid;
+  gap: 18px;
+  padding: 20px 22px 16px;
+}
+
+.rw-menu-namewrap {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.rw-menu-namelabel {
+  font-family: var(--rw-font-display);
+  font-stretch: condensed;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--rw-accent-2);
+}
+
+.rw-menu-name {
+  font-size: 17px;
+  font-weight: 700;
+  text-align: center;
+  letter-spacing: 0.06em;
+}
+
+/* --- the giant play panel ------------------------------------------ */
+
+.rw-menu-playgrid {
+  display: grid;
+  gap: 12px;
+}
+
+.rw-playbtn {
+  pointer-events: auto;
+  appearance: none;
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  gap: 3px;
+  justify-items: center;
+  padding: 14px 16px 12px;
+  border: 2.5px solid var(--rw-line-strong);
+  border-radius: 20px;
+  color: var(--rw-ink);
+  background: linear-gradient(
+    180deg,
+    rgba(143, 216, 255, 0.22),
+    rgba(143, 216, 255, 0.08) 46%,
+    rgba(4, 16, 27, 0.34) 54%,
+    rgba(143, 216, 255, 0.12)
+  );
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -3px 0 rgba(0, 0, 0, 0.30),
+    0 6px 18px rgba(0, 0, 0, 0.38);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.22s var(--rw-spring),
+    box-shadow 0.15s ease, filter 0.15s ease;
+}
+
+/* shine sweep, same trick as .rw-btn */
+.rw-playbtn::after {
+  content: '';
+  position: absolute;
+  top: -40%;
+  bottom: -40%;
+  left: -70%;
+  width: 45%;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.30), transparent);
+  transform: skewX(-22deg);
+  transition: left 0.5s ease;
+  pointer-events: none;
+}
+
+.rw-playbtn:hover {
+  border-color: var(--rw-accent-2);
+  transform: translateY(-3px) scale(1.04);
+  filter: brightness(1.12);
+  animation: rw-wobble 0.5s ease; /* the playful V5 wobble */
+}
+
+.rw-playbtn:hover::after {
+  left: 135%;
+}
+
+.rw-playbtn:active {
+  transform: translateY(1px) scale(0.95);
+  animation: none;
+}
+
+@keyframes rw-wobble {
+  0% { transform: translateY(-3px) scale(1.04) rotate(0deg); }
+  30% { transform: translateY(-3px) scale(1.06) rotate(-1.4deg); }
+  60% { transform: translateY(-3px) scale(1.04) rotate(1deg); }
+  100% { transform: translateY(-3px) scale(1.04) rotate(0deg); }
+}
+
+.rw-playbtn-big {
+  font: 800 italic 26px/1.05 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.rw-playbtn-sub {
+  font-family: var(--rw-font);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rw-ink-dim);
+}
+
+/* FREE PLAY — the hero button, sea-foam primary + slow pulse. */
+.rw-playbtn-free {
+  padding: 20px 16px 16px;
+  border-color: transparent;
+  color: #04241c;
+  background: linear-gradient(180deg, #93f6e0, var(--rw-accent) 46%, #1d9b81 54%, #2fbe9f);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.28);
+  animation: rw-pulse 2.6s ease-in-out infinite;
+}
+
+.rw-playbtn-free .rw-playbtn-big {
+  font-size: 34px;
+}
+
+.rw-playbtn-free .rw-playbtn-sub {
+  color: rgba(4, 36, 28, 0.72);
+}
+
+.rw-playbtn-free:hover {
+  border-color: transparent;
+}
+
+.rw-menu-qrow {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+
+/* ranked flavor — gold trim on the queue buttons */
+.rw-playbtn-ranked {
+  border-color: color-mix(in srgb, var(--rw-gold) 55%, transparent);
+}
+
+.rw-playbtn-ranked .rw-playbtn-mode {
+  color: var(--rw-gold);
+}
+
+.rw-playbtn-ranked:hover {
+  border-color: var(--rw-gold);
+}
+
+/* --- Casual / Ranked segmented toggle ------------------------------- */
+
+.rw-menu-rankrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rw-seg {
+  display: inline-flex;
+  padding: 4px;
+  gap: 4px;
+  border-radius: 999px;
+  border: 2px solid var(--rw-line-strong);
+  background: rgba(4, 16, 27, 0.55);
+}
+
+.rw-seg-btn {
+  pointer-events: auto;
+  appearance: none;
+  border: none;
+  border-radius: 999px;
+  padding: 7px 22px;
+  font: 800 12.5px/1.2 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--rw-ink-dim);
+  background: transparent;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.22s var(--rw-spring);
+}
+
+.rw-seg-btn:hover {
+  color: var(--rw-ink);
+  transform: scale(1.05);
+}
+
+.rw-seg-btn.rw-seg-on {
+  color: #04241c;
+  background: linear-gradient(180deg, #93f6e0, var(--rw-accent));
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--rw-accent) 45%, transparent);
+}
+
+/* guests: ranked is visibly locked (click still opens the sign-in door) */
+.rw-seg-btn.rw-seg-locked {
+  opacity: 0.45;
+}
+
+.rw-seg-btn.rw-seg-locked.rw-seg-on {
+  opacity: 1;
+}
+
+.rw-chip-signin {
+  pointer-events: auto;
+  appearance: none;
+  padding: 5px 14px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--rw-gold) 55%, transparent);
+  background: color-mix(in srgb, var(--rw-gold) 12%, transparent);
+  color: var(--rw-gold);
+  font: 700 11px/1.3 var(--rw-font);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.22s var(--rw-spring), background 0.15s ease;
+}
+
+.rw-chip-signin:hover {
+  transform: scale(1.06);
+  background: color-mix(in srgb, var(--rw-gold) 22%, transparent);
+}
+
+/* --- private match --------------------------------------------------- */
+
+.rw-menu-priv {
+  border-top: 1px solid var(--rw-line);
+  padding-top: 14px;
+}
+
+.rw-menu-privrow {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.rw-btn-private {
+  flex: 1;
+  min-width: 150px;
+}
+
+.rw-menu-joinwrap {
+  display: flex;
+  gap: 8px;
+}
+
+.rw-codeinput {
+  width: 118px;
+  text-align: center;
+  font: 800 20px/1.2 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.35em;
+  text-transform: uppercase;
+  padding: 8px 4px 8px 12px; /* letter-spacing pads the right side already */
+}
+
+.rw-btn-join:disabled {
+  opacity: 0.4;
+  cursor: default;
+  transform: none;
+  filter: none;
+}
+
+/* --- session footer --------------------------------------------------- */
+
+.rw-menu-session {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-top: 1px solid var(--rw-line);
+  padding-top: 10px;
+}
+
+.rw-menu-sessiontext {
+  font-size: 12.5px;
+  letter-spacing: 0.06em;
+  color: var(--rw-ink-dim);
+}
+
+/* --- sign-in modal ----------------------------------------------------- */
+
+.rw-authmodal {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(3, 10, 16, 0.55);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  animation: rw-fade 0.18s ease;
+}
+
+.rw-auth-panel {
+  width: min(400px, 100%);
+  display: grid;
+  gap: 12px;
+  animation: rw-rise 0.25s var(--rw-spring);
+}
+
+.rw-auth-hint {
+  margin: -6px 0 2px;
+}
+
+.rw-auth-regrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.rw-auth-reglabel {
+  font-size: 13px;
+  color: var(--rw-ink-dim);
+}
+
+.rw-auth-error {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--rw-danger);
+}
+
+.rw-auth-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.rw-btn.rw-pending {
+  opacity: 0.55;
+  cursor: wait;
+  animation: rw-breathe 1s ease-in-out infinite;
+}
+
+/* --- queue overlay ------------------------------------------------------ */
+
+.rw-queue {
+  position: fixed;
+  inset: 0;
+  z-index: 75;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(3, 10, 16, 0.30); /* light — keep watching the arena */
+  animation: rw-fade 0.2s ease;
+}
+
+.rw-queue-card {
+  width: min(360px, 100%);
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  text-align: center;
+  padding: 22px 24px;
+}
+
+.rw-queue-title {
+  font: 800 13px/1.2 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.24em;
+  text-transform: uppercase;
+  color: var(--rw-accent-2);
+}
+
+.rw-queue-playlist {
+  font: 800 italic 27px/1.1 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* bobbing buoy dots */
+.rw-queue-dots {
+  display: flex;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.rw-queue-dots i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, var(--rw-accent), var(--rw-accent-2));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--rw-accent) 55%, transparent);
+  animation: rw-dotwave 1.25s ease-in-out infinite;
+}
+
+.rw-queue-dots i:nth-child(2) { animation-delay: 0.12s; }
+.rw-queue-dots i:nth-child(3) { animation-delay: 0.24s; }
+.rw-queue-dots i:nth-child(4) { animation-delay: 0.36s; }
+.rw-queue-dots i:nth-child(5) { animation-delay: 0.48s; }
+
+@keyframes rw-dotwave {
+  0%, 100% { transform: translateY(0) scale(1); opacity: 0.7; }
+  40% { transform: translateY(-9px) scale(1.15); opacity: 1; }
+}
+
+.rw-queue-elapsed {
+  font-size: 22px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+  color: var(--rw-ink);
+}
+
+.rw-queue-code {
+  font: 800 34px/1.1 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.4em;
+  text-indent: 0.4em; /* recenter the spaced glyphs */
+  color: var(--rw-gold);
+  text-shadow: 0 0 18px color-mix(in srgb, var(--rw-gold) 50%, transparent);
+}
+
+.rw-queue-cancel {
+  margin-top: 6px;
+  min-width: 150px;
+}
+
+/* --- match-found flash ---------------------------------------------------- */
+
+.rw-mfound {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: none;
+  background: radial-gradient(80% 60% at 50% 50%, rgba(75, 238, 203, 0.16), rgba(3, 10, 16, 0.5));
+  animation: rw-fade 0.15s ease;
+}
+
+.rw-mfound-center {
+  text-align: center;
+  transform: skewX(-6deg);
+  animation: rw-flash-text 1.5s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.rw-mfound-text {
+  font: 800 italic clamp(40px, 9vw, 84px)/1 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--rw-ink);
+  text-shadow:
+    0 4px 0 rgba(0, 0, 0, 0.35),
+    0 0 38px color-mix(in srgb, var(--rw-accent) 60%, transparent);
+}
+
+.rw-mfound-sub {
+  margin-top: 12px;
+  font-family: var(--rw-font);
+  font-size: 13px;
+  letter-spacing: 0.44em;
+  text-transform: uppercase;
+  color: var(--rw-accent);
+}
+
+/* --- room code chip (lobby header; menu queue overlay reuses rw-queue-code) */
+
+.rw-roomcode {
+  pointer-events: auto;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 2px solid color-mix(in srgb, var(--rw-gold) 45%, transparent);
+  background: rgba(4, 16, 27, 0.55);
+  cursor: pointer;
+  transition: transform 0.22s var(--rw-spring), border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.rw-roomcode:hover {
+  transform: scale(1.04);
+  border-color: var(--rw-gold);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--rw-gold) 30%, transparent);
+}
+
+.rw-roomcode-label {
+  font: 700 10.5px/1.2 var(--rw-font);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--rw-ink-dim);
+}
+
+/* click-to-copy feedback: the label swaps to "copied!" for ~a second */
+.rw-roomcode.rw-copied .rw-roomcode-label {
+  font-size: 0;
+  letter-spacing: 0;
+}
+
+.rw-roomcode.rw-copied .rw-roomcode-label::after {
+  content: 'copied!';
+  font-size: 10.5px;
+  letter-spacing: 0.18em;
+  color: var(--rw-accent);
+}
+
+.rw-roomcode-code {
+  font: 800 24px/1.1 var(--rw-font-display);
+  font-stretch: condensed;
+  letter-spacing: 0.35em;
+  text-indent: 0.35em;
+  color: var(--rw-gold);
+  text-shadow: 0 0 14px color-mix(in srgb, var(--rw-gold) 45%, transparent);
+}
+
+/* V5 lobby back-to-menu button (top-left inside the lobby column) */
+.rw-lobby-back {
+  position: absolute;
+  top: 14px;
+  left: 24px;
+  z-index: 2;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1270,5 +1870,28 @@
   .rw-split {
     width: 55%;
     opacity: 0.35;
+  }
+  /* V5 menu on narrow screens */
+  .rw-menu-qrow {
+    gap: 8px;
+  }
+  .rw-playbtn-big {
+    font-size: 21px;
+  }
+  .rw-playbtn-free .rw-playbtn-big {
+    font-size: 27px;
+  }
+  .rw-menu-privrow {
+    flex-direction: column;
+  }
+  .rw-menu-joinwrap {
+    justify-content: stretch;
+  }
+  .rw-codeinput {
+    flex: 1;
+  }
+  .rw-lobby-back {
+    position: static;
+    margin-bottom: 6px;
   }
 }

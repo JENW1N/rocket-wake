@@ -1,0 +1,451 @@
+// Rocket Wake — main-menu landing (DESIGN-V5 §3 client).
+//
+// The .io front door: big logo over the LIVE orbiting arena (the overlay tint is
+// feather-light so the 3D canvas stays the backdrop), one persisted name field,
+// giant play panel (FREE PLAY · 1v1 · 2v2 · 3v3 with a Casual/Ranked toggle),
+// PRIVATE MATCH create/join-by-code, sign-in modal, queue overlay and a
+// match-found flash.
+//
+// Hand-rolled DOM like lobby.js: no framework, no top-level DOM access
+// (import-safe in plain Node — everything happens inside createMenu()).
+//
+// WIRING CHOICE (documented per the V5 contract): menu.js is PURE callbacks +
+// state pushes — it never touches the NetClient. The conductor owns the single
+// net⇄UI wiring point, exactly like lobby.js established, which keeps this file
+// trivially testable and keeps reconnect/queue edge cases in one place.
+//
+//   createMenu({ root, onQueue, onFreeplay, onPrivateCreate, onPrivateJoin,
+//                onAuth, onCancelQueue })
+//     → { el, update(state), show(), hide(), openAuth(), closeAuth(), destroy() }
+//
+// Callbacks (all optional):
+//   onQueue(playlistId, ranked)  playlistId: 'casual-1'…'ranked-3' (DESIGN-V5 ids)
+//   onFreeplay()                 instant solo room (existing lobby config inside)
+//   onPrivateCreate()            → server replies roomCode; room opens the lobby UI
+//   onPrivateJoin(code)          4-letter code, upper-cased before emit
+//   onAuth({ name, pass, register })   sign-in modal submit
+//   onCancelQueue()              queue overlay CANCEL
+//
+// update(state) — partial merge; only supplied keys change:
+//   session:    { connected: bool, authed: bool, name?: string }
+//   profile:    { name, mmr?: { [playlistId]: number }, wins?, losses? } | null
+//   queueState: { status: 'idle'|'queued'|'found', playlist?, ranked?, pos?,
+//                 countdown?, roomCode? } | null      (null → idle)
+//   authError:  string        shown in the sign-in modal ('' clears)
+//   authPending: bool         disables the modal submit while in flight
+//
+// A successful sign-in is signalled by session.authed flipping true — the modal
+// closes itself. The queue elapsed timer is local (client file: Date.now is fine).
+
+import { settings, applyTheme } from './settings.js';
+
+const NAME_MAX = 24;
+const CODE_LEN = 4;
+const TEAM_SIZES = [1, 2, 3];
+const TICK_MS = 500; // queue elapsed-label refresh
+
+function playlistId(size, ranked) {
+  return `${ranked ? 'ranked' : 'casual'}-${size}`;
+}
+
+// 'ranked-2' → '2v2 · Ranked'; unknown ids fall through readably.
+function playlistLabel(id) {
+  const m = /^(casual|ranked)-([123])$/.exec(String(id || ''));
+  if (!m) return id === 'freeplay' ? 'Free play' : String(id || 'match');
+  return `${m[2]}v${m[2]} · ${m[1] === 'ranked' ? 'Ranked' : 'Casual'}`;
+}
+
+function fmtElapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export function createMenu({
+  root,
+  onQueue,
+  onFreeplay,
+  onPrivateCreate,
+  onPrivateJoin,
+  onAuth,
+  onCancelQueue
+} = {}) {
+  if (!root) throw new Error('createMenu: root element required');
+  const doc = root.ownerDocument;
+
+  const el = (tag, cls, text) => {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+
+  // ---- state ----------------------------------------------------------------
+  const state = {
+    session: { connected: false, authed: false, name: '' },
+    profile: null,
+    queueState: null, // null = idle
+    authError: '',
+    authPending: false
+  };
+  let ranked = false; // Casual/Ranked toggle (session-local)
+  let queuedSince = 0; // Date.now() at the idle→queued transition
+  let elapsedTimer = null;
+
+  // ---- skeleton ---------------------------------------------------------------
+  const overlay = el('div', 'rw-menu');
+  const inner = el('div', 'rw-menu-inner');
+  overlay.appendChild(inner);
+
+  // logo — reuses the wordmark styling, super-sized + gently bobbing
+  const head = el('header', 'rw-menu-head');
+  const h1 = el('h1', 'rw-wordmark rw-menu-logo');
+  h1.append(el('span', 'rw-wordmark-a', 'Rocket'), el('span', 'rw-wordmark-b', ' Wake'));
+  head.appendChild(h1);
+  head.appendChild(el('p', 'rw-tagline', 'multiplayer boat soccer'));
+  head.appendChild(el('div', 'rw-wavedivider'));
+  inner.appendChild(head);
+
+  const card = el('div', 'rw-panel rw-menu-card');
+  inner.appendChild(card);
+
+  // ---- captain name -----------------------------------------------------------
+  const nameWrap = el('div', 'rw-menu-namewrap');
+  nameWrap.appendChild(el('label', 'rw-menu-namelabel', 'Captain'));
+  const nameInput = el('input', 'rw-input rw-menu-name');
+  nameInput.type = 'text';
+  nameInput.maxLength = NAME_MAX;
+  nameInput.placeholder = 'your name';
+  nameInput.autocomplete = 'off';
+  nameInput.spellcheck = false;
+  nameInput.value = settings.get('name');
+  nameInput.addEventListener('input', () => settings.set('name', nameInput.value));
+  nameWrap.appendChild(nameInput);
+  card.appendChild(nameWrap);
+
+  // ---- play panel ----------------------------------------------------------------
+  const playGrid = el('div', 'rw-menu-playgrid');
+  card.appendChild(playGrid);
+
+  const freeBtn = el('button', 'rw-playbtn rw-playbtn-free');
+  freeBtn.type = 'button';
+  freeBtn.append(el('span', 'rw-playbtn-big', 'Free play'),
+    el('span', 'rw-playbtn-sub', 'instant water · add bots in the room'));
+  freeBtn.addEventListener('click', () => onFreeplay?.());
+  playGrid.appendChild(freeBtn);
+
+  const qRow = el('div', 'rw-menu-qrow');
+  playGrid.appendChild(qRow);
+  const qBtns = [];
+  for (const size of TEAM_SIZES) {
+    const b = el('button', 'rw-playbtn rw-playbtn-q');
+    b.type = 'button';
+    b.append(el('span', 'rw-playbtn-big', `${size}v${size}`),
+      el('span', 'rw-playbtn-sub rw-playbtn-mode', 'casual'));
+    b.addEventListener('click', () => onQueue?.(playlistId(size, ranked), ranked));
+    qRow.appendChild(b);
+    qBtns.push(b);
+  }
+
+  // Casual/Ranked segmented toggle + guest sign-in chip
+  const rankRow = el('div', 'rw-menu-rankrow');
+  const seg = el('div', 'rw-seg');
+  const segCasual = el('button', 'rw-seg-btn rw-seg-on', 'Casual');
+  segCasual.type = 'button';
+  const segRanked = el('button', 'rw-seg-btn', 'Ranked');
+  segRanked.type = 'button';
+  seg.append(segCasual, segRanked);
+  rankRow.appendChild(seg);
+  const signinChip = el('button', 'rw-chip-signin', 'sign in to play ranked');
+  signinChip.type = 'button';
+  signinChip.addEventListener('click', () => openAuth());
+  rankRow.appendChild(signinChip);
+  playGrid.appendChild(rankRow);
+
+  segCasual.addEventListener('click', () => setRanked(false));
+  segRanked.addEventListener('click', () => {
+    if (!state.session.authed) {
+      openAuth(); // guests get the door, not the toggle
+      return;
+    }
+    setRanked(true);
+  });
+
+  function setRanked(r) {
+    ranked = r;
+    renderPlaylistMode();
+  }
+
+  // ---- private match ---------------------------------------------------------------
+  const priv = el('div', 'rw-menu-priv');
+  priv.appendChild(el('h3', 'rw-section-title', 'Private match'));
+  const privRow = el('div', 'rw-menu-privrow');
+  const createBtn = el('button', 'rw-btn rw-btn-private', 'Create room');
+  createBtn.type = 'button';
+  createBtn.addEventListener('click', () => onPrivateCreate?.());
+  privRow.appendChild(createBtn);
+
+  const joinWrap = el('div', 'rw-menu-joinwrap');
+  const codeInput = el('input', 'rw-input rw-codeinput');
+  codeInput.type = 'text';
+  codeInput.maxLength = CODE_LEN;
+  codeInput.placeholder = 'CODE';
+  codeInput.autocomplete = 'off';
+  codeInput.spellcheck = false;
+  const joinBtn = el('button', 'rw-btn rw-btn-join', 'Join');
+  joinBtn.type = 'button';
+  joinBtn.disabled = true;
+  const submitJoin = () => {
+    const code = codeInput.value.trim().toUpperCase();
+    if (code.length === CODE_LEN) onPrivateJoin?.(code);
+  };
+  codeInput.addEventListener('input', () => {
+    // letters only, forced upper — friend codes are shouted across the room
+    const clean = codeInput.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, CODE_LEN);
+    if (clean !== codeInput.value) codeInput.value = clean;
+    joinBtn.disabled = clean.length !== CODE_LEN;
+  });
+  codeInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitJoin();
+  });
+  joinBtn.addEventListener('click', submitJoin);
+  joinWrap.append(codeInput, joinBtn);
+  privRow.appendChild(joinWrap);
+  priv.appendChild(privRow);
+  card.appendChild(priv);
+
+  // ---- session footer (guest / signed-in chip) ---------------------------------------
+  const sessionRow = el('div', 'rw-menu-session');
+  const sessionText = el('span', 'rw-menu-sessiontext', 'playing as guest');
+  const sessionBtn = el('button', 'rw-btn rw-btn-ghost rw-btn-small', 'Sign in');
+  sessionBtn.type = 'button';
+  sessionBtn.addEventListener('click', () => openAuth());
+  sessionRow.append(sessionText, sessionBtn);
+  card.appendChild(sessionRow);
+
+  // ---- sign-in modal ------------------------------------------------------------------
+  const authOverlay = el('div', 'rw-authmodal rw-hidden');
+  const authPanel = el('div', 'rw-panel rw-auth-panel');
+  authOverlay.appendChild(authPanel);
+  authPanel.appendChild(el('h2', 'rw-title', 'Sign in'));
+  authPanel.appendChild(el('p', 'rw-hint rw-auth-hint',
+    'name + password, stored on this server only — no email, ever'));
+
+  const authName = el('input', 'rw-input');
+  authName.type = 'text';
+  authName.maxLength = NAME_MAX;
+  authName.placeholder = 'captain name';
+  authName.autocomplete = 'username';
+  authName.spellcheck = false;
+  const authPass = el('input', 'rw-input');
+  authPass.type = 'password';
+  authPass.placeholder = 'password';
+  authPass.autocomplete = 'current-password';
+  authPanel.append(authName, authPass);
+
+  const regRow = el('label', 'rw-auth-regrow');
+  const regToggle = el('input', 'rw-toggle');
+  regToggle.type = 'checkbox';
+  regRow.appendChild(regToggle);
+  regRow.appendChild(el('span', 'rw-auth-reglabel', 'new here — register this name'));
+  authPanel.appendChild(regRow);
+
+  const authErrLine = el('p', 'rw-auth-error rw-hidden');
+  authPanel.appendChild(authErrLine);
+
+  const authBtns = el('div', 'rw-auth-btns');
+  const authCancel = el('button', 'rw-btn rw-btn-ghost', 'Cancel');
+  authCancel.type = 'button';
+  authCancel.addEventListener('click', () => closeAuth());
+  const authSubmit = el('button', 'rw-btn rw-btn-primary', 'Sign in');
+  authSubmit.type = 'button';
+  authBtns.append(authCancel, authSubmit);
+  authPanel.appendChild(authBtns);
+
+  const submitAuth = () => {
+    const name = authName.value.trim();
+    const pass = authPass.value;
+    if (!name || !pass || state.authPending) return;
+    onAuth?.({ name, pass, register: regToggle.checked });
+  };
+  authSubmit.addEventListener('click', submitAuth);
+  authPass.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitAuth();
+  });
+  regToggle.addEventListener('change', () => {
+    authSubmit.textContent = regToggle.checked ? 'Register' : 'Sign in';
+  });
+  authOverlay.addEventListener('click', (e) => {
+    if (e.target === authOverlay) closeAuth(); // click-outside dismiss
+  });
+
+  // ---- queue overlay -----------------------------------------------------------------
+  const queueOverlay = el('div', 'rw-queue rw-hidden');
+  const queueCard = el('div', 'rw-panel rw-queue-card');
+  queueOverlay.appendChild(queueCard);
+  const queueTitle = el('div', 'rw-queue-title', 'Searching');
+  const queuePlaylist = el('div', 'rw-queue-playlist', '');
+  const dots = el('div', 'rw-queue-dots');
+  for (let i = 0; i < 5; i++) dots.appendChild(el('i'));
+  const queueElapsed = el('div', 'rw-queue-elapsed', '0:00');
+  const queueCode = el('div', 'rw-queue-code rw-hidden');
+  const queueCancel = el('button', 'rw-btn rw-btn-danger rw-queue-cancel', 'Cancel');
+  queueCancel.type = 'button';
+  queueCancel.addEventListener('click', () => onCancelQueue?.());
+  queueCard.append(queueTitle, queuePlaylist, dots, queueElapsed, queueCode, queueCancel);
+
+  // ---- match-found flash ---------------------------------------------------------------
+  const foundFlash = el('div', 'rw-mfound rw-hidden');
+  const foundCenter = el('div', 'rw-mfound-center');
+  const foundText = el('div', 'rw-mfound-text', 'Match found');
+  const foundSub = el('div', 'rw-mfound-sub', '');
+  foundCenter.append(foundText, foundSub);
+  foundFlash.appendChild(foundCenter);
+
+  overlay.append(authOverlay, queueOverlay, foundFlash);
+
+  // ---- rendering ---------------------------------------------------------------------
+  function renderPlaylistMode() {
+    segCasual.classList.toggle('rw-seg-on', !ranked);
+    segRanked.classList.toggle('rw-seg-on', ranked);
+    for (const b of qBtns) {
+      b.classList.toggle('rw-playbtn-ranked', ranked);
+      b.querySelector('.rw-playbtn-mode').textContent = ranked ? 'ranked' : 'casual';
+    }
+  }
+
+  function renderSession() {
+    const authed = state.session.authed;
+    segRanked.classList.toggle('rw-seg-locked', !authed);
+    signinChip.classList.toggle('rw-hidden', authed);
+    if (!authed && ranked) setRanked(false); // signed out mid-session: ranked is gone
+    if (authed) {
+      const p = state.profile;
+      let text = `signed in as ${p?.name || state.session.name || 'captain'}`;
+      if (p && (p.wins !== undefined || p.losses !== undefined)) {
+        text += ` · ${p.wins | 0}W ${p.losses | 0}L`;
+      }
+      sessionText.textContent = text;
+      sessionBtn.classList.add('rw-hidden');
+      closeAuth();
+    } else {
+      sessionText.textContent = 'playing as guest';
+      sessionBtn.classList.remove('rw-hidden');
+    }
+  }
+
+  function renderAuth() {
+    authErrLine.textContent = state.authError || '';
+    authErrLine.classList.toggle('rw-hidden', !state.authError);
+    authSubmit.disabled = !!state.authPending;
+    authSubmit.classList.toggle('rw-pending', !!state.authPending);
+  }
+
+  function stopElapsed() {
+    if (elapsedTimer !== null) {
+      clearInterval(elapsedTimer);
+      elapsedTimer = null;
+    }
+  }
+
+  function tickElapsed() {
+    queueElapsed.textContent = fmtElapsed(Date.now() - queuedSince);
+  }
+
+  function renderQueue() {
+    const q = state.queueState;
+    const status = q ? q.status : 'idle';
+
+    // queue overlay
+    const queued = status === 'queued';
+    if (queued) {
+      queuePlaylist.textContent = playlistLabel(q.playlist);
+      queueTitle.textContent = q.pos > 1 ? `Searching · #${q.pos} in line` : 'Searching';
+      if (q.roomCode) {
+        queueCode.textContent = q.roomCode;
+        queueCode.classList.remove('rw-hidden');
+        queueTitle.textContent = 'Room ready — share the code';
+      } else {
+        queueCode.classList.add('rw-hidden');
+      }
+      if (elapsedTimer === null && !overlay.classList.contains('rw-hidden')) {
+        queuedSince = Date.now();
+        tickElapsed();
+        elapsedTimer = setInterval(tickElapsed, TICK_MS); // never ticks while hidden
+      }
+    } else {
+      stopElapsed();
+    }
+    queueOverlay.classList.toggle('rw-hidden', !queued);
+
+    // match-found flash
+    const found = status === 'found';
+    if (found) {
+      foundSub.textContent = q.countdown
+        ? `${playlistLabel(q.playlist)} — launching in ${q.countdown}`
+        : playlistLabel(q.playlist);
+    }
+    foundFlash.classList.toggle('rw-hidden', !found);
+  }
+
+  function renderAll() {
+    renderPlaylistMode();
+    renderSession();
+    renderAuth();
+    renderQueue();
+  }
+
+  // ---- public API ------------------------------------------------------------------------
+  function update(next) {
+    if (!next || typeof next !== 'object') return;
+    if (next.session && typeof next.session === 'object') {
+      Object.assign(state.session, next.session);
+    }
+    if ('profile' in next) state.profile = next.profile;
+    if ('queueState' in next) state.queueState = next.queueState;
+    if ('authError' in next) state.authError = String(next.authError || '');
+    if ('authPending' in next) state.authPending = !!next.authPending;
+    renderAll();
+  }
+
+  function openAuth() {
+    state.authError = '';
+    renderAuth();
+    authOverlay.classList.remove('rw-hidden');
+    authName.value = authName.value || settings.get('name');
+    (authName.value ? authPass : authName).focus({ preventScroll: true });
+  }
+
+  function closeAuth() {
+    authOverlay.classList.add('rw-hidden');
+    authPass.value = '';
+  }
+
+  const unsubscribe = settings.subscribe((key) => {
+    if (key === 'colorblind') applyTheme(doc);
+    if (key === 'name' && doc.activeElement !== nameInput) nameInput.value = settings.get('name');
+  });
+
+  applyTheme(doc);
+  renderAll();
+  root.appendChild(overlay);
+
+  return {
+    el: overlay,
+    update,
+    show() {
+      overlay.classList.remove('rw-hidden');
+      renderQueue(); // restart the elapsed ticker if we re-show mid-queue
+    },
+    hide() {
+      overlay.classList.add('rw-hidden');
+      stopElapsed(); // no background interval while the menu is away
+    },
+    openAuth,
+    closeAuth,
+    destroy() {
+      stopElapsed();
+      unsubscribe();
+      overlay.remove();
+    }
+  };
+}

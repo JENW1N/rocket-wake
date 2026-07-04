@@ -1,14 +1,22 @@
-// server/net/rooms.js — the single Room for this server (friends over Tailscale).
+// server/net/rooms.js — Room (one live match/lobby) + RoomManager (DESIGN-V5 §3).
 //
-// Owns the Simulation, all player sessions (keyed by ws), the lobby settings, and
-// the reconnect machinery. This file is the trust boundary: every client-supplied
-// value is validated/clamped here (protocol.js unpackInput does the float work),
-// and input messages are rate-limited per client before they reach the sim.
+// V5 turns the old single-room server into a manager: sessions arrive at a menu
+// scope (hello → session), then queue (casual/ranked FIFO matchmaking), start a
+// freeplay room, or create/join a private room by 4-letter code. Each Room owns
+// a Simulation, its player seats, lobby settings and reconnect machinery — the
+// ENTIRE in-room message flow is the pre-V5 code, unchanged. The manager owns
+// the sockets: it size-checks + parses every frame once, answers menu-scope
+// messages itself, and hands in-room traffic to the session's Room. This file is
+// the trust boundary: every client-supplied value is validated/clamped here
+// (protocol.js unpackInput does the float work), inputs are rate-limited per
+// client before they reach the sim, and auth attempts are rate-limited per
+// session.
 
 import crypto from 'node:crypto';
 import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, MATCH, NET, TICK_RATE, WAVES } from '../../shared/constants.js';
-import { MSG, r3, safeParse, unpackInput } from '../../shared/protocol.js';
+import { MSG, PLAYLISTS, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { Simulation } from '../game/simulation.js';
+import { AccountStore } from './accounts.js';
 
 const MAX_MSG_BYTES = 4096;         // inputs are ~80 bytes; anything huge is garbage
 const LOBBY_RETURN_MS = 10000;      // end-screen dwell before the room returns to lobby
@@ -28,6 +36,18 @@ const BOT_SUFFIX = ' 🤖';
 const BOT_NAMES = ['Bot Skipper', 'Bot Buoy', 'Bot Gull', 'Bot Anchor', 'Bot Drift', 'Bot Wake'];
 const BOAT_TYPES = Object.keys(BOATS);
 const TEAM_NAMES = ['blue', 'orange'];
+
+// --- manager tuning (DESIGN-V5 §3) -------------------------------------------
+const MAX_ROOMS = 16;               // sim cost ~0.14 ms/tick each; refuse beyond
+const CASUAL_FILL_MS = 15000;       // casual queue: bot-fill remaining seats after this
+const RANKED_WINDOW_BASE = 150;     // ±MMR at enqueue time…
+const RANKED_WINDOW_STEP = 100;     // …expanding by this…
+const RANKED_WINDOW_STEP_MS = 10000; // …every 10 s of waiting
+const AUTH_RATE_LIMIT = 5;          // auth attempts per window per session ("5/min")
+const AUTH_RATE_WINDOW_MS = 60000;
+// Room codes: unambiguous alphabet (no I/L/O — 0/1 lookalikes), crypto random.
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ';
+const ROOM_CODE_LEN = 4;
 
 function clampInt(v, lo, hi, fallback) {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
@@ -80,10 +100,16 @@ function findBoatEntity(sim, boatId) {
 // -----------------------------------------------------------------------------
 
 export class Room {
-  constructor({ waveSeed = WAVES.defaultSeed } = {}) {
+  constructor({ waveSeed = WAVES.defaultSeed, id = 'room', playlist = 'private', code = null, teamSize = 2 } = {}) {
+    this.id = id;                 // manager-assigned; rides matchFound as roomId
+    this.playlist = playlist;     // 'private' | 'freeplay' | a PLAYLISTS key
+    this.code = code;             // 4-letter join code (private rooms only)
+    this.onEmpty = null;          // manager hook: last human seat gone → destroy
+    this.onMatchEnd = null;       // manager hook: ranked Elo application
+
     this.waveSeed = waveSeed >>> 0;
     this.settings = {
-      teamSize: 2,
+      teamSize: clampInt(teamSize, 1, MATCH.maxPerTeam, 2),
       botsBlue: 0,
       botsOrange: 0,
       botSkill: 'medium',
@@ -104,20 +130,12 @@ export class Room {
     this._lobbyReturnTimer = null; // pending post-match return to the lobby
     this._rttDirty = false;       // a displayed ping changed since the last lobby broadcast
     this._pingRefreshTicks = 0;   // cadence counter for ping-only lobby refreshes
+    this._destroyed = false;
 
     this.sim = this._buildSim();
   }
 
-  // --- wiring ----------------------------------------------------------------
-
-  handleConnection(ws) {
-    ws.on('message', (data, isBinary) => this._onMessage(ws, data, isBinary));
-    ws.on('close', () => this._onClose(ws));
-    ws.on('error', () => { try { ws.close(); } catch { /* already dead */ } });
-    ws.on('pong', (data) => this._onWsPong(ws, data));
-  }
-
-  // One 60 Hz step; called by the index.js loop. Drains sim events and broadcasts
+  // One 60 Hz step; called by the manager's loop. Drains sim events and broadcasts
   // them as protocol event messages.
   tick() {
     this.sim.tick();
@@ -129,7 +147,10 @@ export class Room {
         // Match over: after the end screen has had its moment, return the room to
         // the lobby (fresh sim in warmup) so the host can start a rematch — the
         // lobby overlay is the only START sender, and it only shows in 'lobby'.
-        if (e.kind === 'matchEnd') this._scheduleLobbyReturn();
+        if (e.kind === 'matchEnd') {
+          if (this.onMatchEnd) this.onMatchEnd(e);
+          this._scheduleLobbyReturn();
+        }
       }
     }
     // Ping freshness: lobby entries carry each human's server-measured rttMs.
@@ -161,12 +182,10 @@ export class Room {
 
   // --- message routing ---------------------------------------------------------
 
-  _onMessage(ws, data, isBinary) {
-    if (isBinary || data.length > MAX_MSG_BYTES) return;
-    const msg = safeParse(data.toString());
-    if (!msg) return;
-
-    // Ping is transport-ish: answer even before hello so RTT works during the lobby load.
+  // In-room traffic, already size-checked and parsed by the manager. The flow is
+  // the pre-V5 _onMessage body: PING answered with sim time (works even during
+  // the lobby load), then everything else requires a seat.
+  handleMessage(ws, msg) {
     if (msg.t === MSG.PING) {
       const cts = typeof msg.cts === 'number' && Number.isFinite(msg.cts) ? msg.cts : 0;
       if (ws.readyState === ws.OPEN) {
@@ -178,46 +197,48 @@ export class Room {
     }
 
     const p = this.byWs.get(ws);
-    if (!p) {
-      if (msg.t === MSG.HELLO) this._onHello(ws, msg);
-      return; // everything else requires a session
-    }
+    if (!p) return; // no seat on this socket (hello/menu traffic never lands here)
     switch (msg.t) {
       case MSG.INPUT: this._onInput(p, msg); break;
       case MSG.CONFIG: this._onConfig(p, msg); break;
       case MSG.START: this._onStart(p); break;
-      // duplicate hello on a live session is ignored
+      // duplicate hello on a live seat is ignored
     }
   }
 
-  // --- hello / join / reconnect -------------------------------------------------
+  // --- join / reconnect -----------------------------------------------------------
 
-  _onHello(ws, msg) {
-    const token = typeof msg.token === 'string' ? msg.token : null;
-    const pending = token ? this.byToken.get(token) : null;
-    if (pending) {
-      if (pending.connected) {
-        // Takeover: the client reconnected before the server noticed the old
-        // socket die (half-open TCP survives until the heartbeat reaps it). The
-        // token proves identity — drop the zombie socket and hand over the seat,
-        // instead of seating a duplicate or bouncing them with 'room full'.
-        const oldWs = pending.ws;
-        pending.connected = false;
-        pending.ws = null;
-        if (oldWs) {
-          this.byWs.delete(oldWs); // its eventual 'close' event finds no session
-          try { oldWs.terminate(); } catch { /* already dead */ }
-        }
+  // Reconnect: does this room hold a seat for the token? Reclaims it when so.
+  resumeToken(ws, token, msg) {
+    const pending = this.byToken.get(token);
+    if (!pending) return null;
+    if (pending.connected) {
+      // Takeover: the client reconnected before the server noticed the old
+      // socket die (half-open TCP survives until the heartbeat reaps it). The
+      // token proves identity — drop the zombie socket and hand over the seat,
+      // instead of seating a duplicate or bouncing them with 'room full'.
+      const oldWs = pending.ws;
+      pending.connected = false;
+      pending.ws = null;
+      if (oldWs) {
+        this.byWs.delete(oldWs); // its eventual 'close' event finds no seat
+        try { oldWs.terminate(); } catch { /* already dead */ }
       }
-      this._reclaim(ws, pending, msg);
-      return;
     }
+    this._reclaim(ws, pending, msg);
+    return pending;
+  }
 
-    // Fresh join. Reject when both teams are full of humans (incl. reconnect-pending).
+  // Fresh seat (manager-directed: queue match, freeplay, private join). Returns
+  // the player record, or null when the room can't take them — the manager
+  // answers the client (the pre-V5 code closed the socket; menus get errors now).
+  addPlayer(ws, { name, boat, team = null } = {}) {
     const { teamSize } = this.settings;
-    if (this._humanCount('blue') >= teamSize && this._humanCount('orange') >= teamSize) {
-      try { ws.close(4000, 'room full'); } catch { /* ignore */ }
-      return;
+    const forcedTeam = TEAM_NAMES.includes(team) ? team : null;
+    if (forcedTeam) {
+      if (this._humanCount(forcedTeam) >= teamSize) return null;
+    } else if (this._humanCount('blue') >= teamSize && this._humanCount('orange') >= teamSize) {
+      return null; // both teams full of humans (incl. reconnect-pending)
     }
 
     const id = this.nextId++;
@@ -225,13 +246,14 @@ export class Room {
       id,
       joinOrder: this.joinCounter++,
       token: crypto.randomUUID(),
-      name: cleanName(msg.name, `Captain ${id}`),
-      boat: validBoatType(msg.boat) ?? 'jetski',
-      team: this._balancedTeam(),
+      name: cleanName(name, `Captain ${id}`),
+      boat: validBoatType(boat) ?? 'jetski',
+      team: forcedTeam ?? this._balancedTeam(),
       boatId: undefined,
       host: false,
       connected: true,
       ws,
+      accountKey: null,     // signed-in account key (manager stamps it; ranked Elo)
       rlWindowEnd: 0,
       rlCount: 0,
       graceTimer: null,
@@ -248,6 +270,7 @@ export class Room {
     this._syncBots();             // a joining human may displace a fill bot
     this._send(p, this._welcomeMsg(p));
     this.broadcastLobby();
+    return p;
   }
 
   _reclaim(ws, p, msg) {
@@ -269,7 +292,7 @@ export class Room {
     this.broadcastLobby();
   }
 
-  _onClose(ws) {
+  handleClose(ws) {
     const p = this.byWs.get(ws);
     this.byWs.delete(ws);
     if (!p || !p.connected) return;
@@ -286,6 +309,28 @@ export class Room {
     this.broadcastLobby();
   }
 
+  // Deliberate exit (menu leaveRoom): no reconnect grace — free the seat now.
+  removePlayer(ws) {
+    const p = this.byWs.get(ws);
+    if (!p) return false;
+    this.byWs.delete(ws);
+    clearTimeout(p.graceTimer);
+    p.graceTimer = null;
+    p.connected = false;
+    p.ws = null;
+    this.sim.removeBoat(p.boatId);
+    this.players.delete(p.id);
+    this.byToken.delete(p.token);
+    if (p.host) {
+      p.host = false;
+      this._migrateHost();
+    }
+    this._syncBots();
+    this.broadcastLobby();
+    this._checkEmpty();
+    return true;
+  }
+
   _expirePlayer(p) {
     if (p.connected) return;      // reclaimed while the timeout was in flight
     this.sim.removeBoat(p.boatId);
@@ -293,6 +338,28 @@ export class Room {
     this.byToken.delete(p.token);
     this._syncBots();
     this.broadcastLobby();
+    this._checkEmpty();
+  }
+
+  // --- lifecycle (manager) -------------------------------------------------------
+
+  get isEmpty() {
+    return this.players.size === 0;
+  }
+
+  _checkEmpty() {
+    if (this.players.size === 0 && !this._destroyed && this.onEmpty) this.onEmpty(this);
+  }
+
+  // Stop every timer this room owns. The manager calls this on empty/shutdown;
+  // sockets are the manager's to close, never the room's.
+  destroy() {
+    this._destroyed = true;
+    this._clearLobbyReturn();
+    for (const p of this.players.values()) {
+      clearTimeout(p.graceTimer);
+      p.graceTimer = null;
+    }
   }
 
   // --- input (hot path: no allocation beyond unpackInput's result) --------------
@@ -324,7 +391,7 @@ export class Room {
     try { ws.ping(p.rttPending); } catch { p.rttPending = null; }
   }
 
-  _onWsPong(ws, data) {
+  handleWsPong(ws, data) {
     const p = this.byWs.get(ws);
     if (!p || p.rttPending === null) return;
     let payload = '';
@@ -430,6 +497,14 @@ export class Room {
     } else {
       return;                     // countdown/play/goal: ignore
     }
+    this.broadcastLobby();
+  }
+
+  // Queue rooms: seats were dealt by the manager; kick off without a host press.
+  startMatch() {
+    if (simPhase(this.sim) !== 'lobby') return;
+    if (this._simDirty) this._rebuildSim();
+    startSimMatch(this.sim);
     this.broadcastLobby();
   }
 
@@ -589,6 +664,10 @@ export class Room {
       host: p.host,
       waveSeed: this.waveSeed,
       settings: this.settings,
+      // V5: which room this is (menu bookkeeping; private lobbies show the code).
+      roomId: this.id,
+      playlist: this.playlist,
+      code: this.code,
       lobby: this._lobbyPayload()
     };
   }
@@ -623,5 +702,427 @@ export class Room {
 
   _send(p, msgObj) {
     if (p.ws && p.ws.readyState === p.ws.OPEN) p.ws.send(JSON.stringify(msgObj));
+  }
+}
+
+// ===============================================================================
+// RoomManager — sessions, matchmaking queues, room lifecycle (DESIGN-V5 §3).
+//
+// Owns every socket. A connection becomes a session on hello; the session lives
+// at the menu until it enters a room (queue match, freeplay, private create/join,
+// or token reconnect), and SURVIVES leaving one. The 60 Hz index.js loop calls
+// tick() (all live sims + queue matchmaking) and broadcastSnapshots().
+// ===============================================================================
+
+export class RoomManager {
+  // Injectables (tests): accounts (memory-only store), now (fake clock for queue
+  // timers), makeSeed (fixed wave seeds). Defaults are the live server behavior.
+  constructor({ maxRooms = MAX_ROOMS, accounts = null, now = Date.now, makeSeed = null } = {}) {
+    this.maxRooms = maxRooms;
+    this.accounts = accounts ?? new AccountStore();
+    this.now = now;
+    this.makeSeed = makeSeed ?? (() => crypto.randomBytes(4).readUInt32BE(0));
+
+    this.rooms = new Map();       // roomId → Room
+    this.roomsByCode = new Map(); // private code → Room
+    this.sessions = new Map();    // ws → session
+    this.queues = new Map();      // playlist → [{ session, at, mmr }] FIFO
+    for (const pl of Object.keys(PLAYLISTS)) this.queues.set(pl, []);
+    this._nextRoomId = 1;
+  }
+
+  // --- wiring ----------------------------------------------------------------
+
+  handleConnection(ws) {
+    this.sessions.set(ws, {
+      ws,
+      hello: false,
+      name: 'Captain',
+      boat: 'jetski',
+      account: null,          // AccountStore record when signed in
+      room: null,             // Room while seated
+      queued: null,           // playlist name while queued
+      authTimes: []           // auth attempt timestamps (rate limit window)
+    });
+    ws.on('message', (data, isBinary) => this._onMessage(ws, data, isBinary));
+    ws.on('close', () => this._onClose(ws));
+    ws.on('error', () => { try { ws.close(); } catch { /* already dead */ } });
+    ws.on('pong', (data) => {
+      const s = this.sessions.get(ws);
+      if (s && s.room) s.room.handleWsPong(ws, data);
+    });
+  }
+
+  // One 60 Hz step: every live room's sim, then the matchmaker (bot-fill timers
+  // and ranked window expansion are time-based, so they re-check each tick).
+  tick() {
+    for (const room of this.rooms.values()) room.tick();
+    this._matchQueues();
+  }
+
+  broadcastSnapshots() {
+    for (const room of this.rooms.values()) room.broadcastSnapshots();
+  }
+
+  // Stop every timer (rooms + queues die with their maps). index.js shutdown and
+  // test teardown both call this; sockets are terminated by the caller.
+  shutdown() {
+    for (const room of this.rooms.values()) room.destroy();
+    this.rooms.clear();
+    this.roomsByCode.clear();
+    for (const q of this.queues.values()) q.length = 0;
+    this.sessions.clear();
+  }
+
+  // --- message routing ---------------------------------------------------------
+
+  _onMessage(ws, data, isBinary) {
+    if (isBinary || data.length > MAX_MSG_BYTES) return;
+    const msg = safeParse(data.toString());
+    if (!msg) return;
+    const s = this.sessions.get(ws);
+    if (!s) return;
+
+    if (s.room) {
+      switch (msg.t) {
+        case MSG.LEAVE_ROOM: this._onLeaveRoom(ws, s); return;
+        case MSG.AUTH: this._onAuth(ws, s, msg); return;   // sign-in works anywhere
+        case MSG.QUEUE:
+        case MSG.DEQUEUE:
+        case MSG.FREEPLAY:
+        case MSG.PRIVATE_CREATE:
+        case MSG.PRIVATE_JOIN:
+          this._sendErr(ws, msg.t, 'leave the room first');
+          return;
+        default:
+          s.room.handleMessage(ws, msg);   // in-room flow, unchanged shapes
+          return;
+      }
+    }
+
+    switch (msg.t) {
+      case MSG.PING: {
+        // Menu scope has no sim clock; keep the client's RTT loop alive with st=0.
+        const cts = typeof msg.cts === 'number' && Number.isFinite(msg.cts) ? msg.cts : 0;
+        this._sendTo(ws, { t: MSG.PONG, cts, st: 0 });
+        return;
+      }
+      case MSG.HELLO: this._onHello(ws, s, msg); return;
+      case MSG.AUTH: this._onAuth(ws, s, msg); return;
+      case MSG.QUEUE: if (s.hello) this._onQueue(ws, s, msg); return;
+      case MSG.DEQUEUE: this._dequeue(s); return;
+      case MSG.FREEPLAY: if (s.hello) this._onFreeplay(ws, s); return;
+      case MSG.PRIVATE_CREATE: if (s.hello) this._onPrivateCreate(ws, s); return;
+      case MSG.PRIVATE_JOIN: if (s.hello) this._onPrivateJoin(ws, s, msg); return;
+      case MSG.LEAVE_ROOM: return;   // already at the menu
+      // INPUT/CONFIG/START without a room: silently dropped (client race after leave)
+    }
+  }
+
+  _onClose(ws) {
+    const s = this.sessions.get(ws);
+    this.sessions.delete(ws);
+    if (!s) return;
+    this._dequeue(s);
+    if (s.room) s.room.handleClose(ws);   // reconnect grace starts inside the room
+  }
+
+  // --- hello / session -----------------------------------------------------------
+
+  _onHello(ws, s, msg) {
+    // Account restore rides every hello (client persists the auth token).
+    if (typeof msg.auth === 'string') {
+      const account = this.accounts.resolveToken(msg.auth);
+      if (account) s.account = account;
+    }
+
+    // Room reconnect: a token names a seat in exactly one room. Same behavior as
+    // the pre-V5 single room (reclaim, incl. zombie-socket takeover) — the manager
+    // just finds which room holds it.
+    if (typeof msg.token === 'string' && msg.token.length > 0) {
+      for (const room of this.rooms.values()) {
+        const p = room.resumeToken(ws, msg.token, msg);
+        if (p) {
+          s.hello = true;
+          s.name = p.name;
+          s.boat = p.boat;
+          s.room = room;
+          return;
+        }
+      }
+      // Stale token (room died / seat expired): fall through to a menu session.
+    }
+
+    if (s.hello) return;   // duplicate hello on a live session is ignored
+    s.hello = true;
+    s.name = cleanName(msg.name, s.account ? s.account.name : 'Captain');
+    s.boat = validBoatType(msg.boat) ?? 'jetski';
+    this._sendSession(ws, s);
+  }
+
+  _sendSession(ws, s) {
+    this._sendTo(ws, {
+      t: MSG.SESSION,
+      name: s.name,
+      guest: !s.account,
+      profile: s.account ? this.accounts.profileOf(s.account) : null
+    });
+  }
+
+  // --- auth ------------------------------------------------------------------------
+
+  async _onAuth(ws, s, msg) {
+    // Rate limit: AUTH_RATE_LIMIT attempts per rolling window per session
+    // ("5/min/ip-ish" — sessions are 1:1 with sockets, close enough on a tailnet).
+    const now = this.now();
+    s.authTimes = s.authTimes.filter((t) => now - t < AUTH_RATE_WINDOW_MS);
+    if (s.authTimes.length >= AUTH_RATE_LIMIT) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: 'too many attempts — wait a minute' });
+      return;
+    }
+    s.authTimes.push(now);
+
+    const res = msg.register === true
+      ? await this.accounts.register(msg.name, msg.pass)
+      : await this.accounts.signIn(msg.name, msg.pass);
+    if (!this.sessions.has(ws)) return;   // socket died while scrypt ran
+    if (!res.ok) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: res.reason });
+      return;
+    }
+    s.account = res.account;
+    s.name = res.account.name;
+    const token = this.accounts.issueToken(res.account);
+    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(res.account) });
+  }
+
+  // --- queueing ---------------------------------------------------------------------
+
+  _onQueue(ws, s, msg) {
+    const playlist = typeof msg.playlist === 'string' ? msg.playlist : '';
+    const info = PLAYLISTS[playlist];
+    if (!info) return this._sendErr(ws, MSG.QUEUE, 'unknown playlist');
+    if (info.ranked && !s.account) return this._sendErr(ws, MSG.QUEUE, 'ranked requires sign-in');
+    if (this.rooms.size >= this.maxRooms) return this._sendErr(ws, MSG.QUEUE, 'server full — try again soon');
+
+    this._dequeue(s);   // switching playlists re-queues at the back
+    const q = this.queues.get(playlist);
+    q.push({
+      session: s,
+      at: this.now(),
+      mmr: info.ranked ? this.accounts.getRating(s.account, playlist) : 0
+    });
+    s.queued = playlist;
+    this._sendTo(ws, { t: MSG.QUEUED, playlist, pos: q.length });
+    this._matchQueues();   // a full lobby matches on the spot, no tick wait
+  }
+
+  _dequeue(s) {
+    if (!s.queued) return;
+    const q = this.queues.get(s.queued);
+    if (q) {
+      const i = q.findIndex((e) => e.session === s);
+      if (i >= 0) q.splice(i, 1);
+    }
+    s.queued = null;
+  }
+
+  // Matchmaker. Casual: FIFO, full lobbies first, then a bot-fill room once the
+  // head has waited CASUAL_FILL_MS. Ranked: FIFO head anchors; a candidate joins
+  // when head and candidate sit inside EACH OTHER's window (±150 expanding
+  // +100/10 s) — never bot-fills, never seats guests (enforced at queue time).
+  _matchQueues() {
+    const now = this.now();
+    for (const [playlist, info] of Object.entries(PLAYLISTS)) {
+      const q = this.queues.get(playlist);
+      if (q.length === 0) continue;
+      const need = info.teamSize * 2;
+
+      if (!info.ranked) {
+        while (q.length >= need && this.rooms.size < this.maxRooms) {
+          this._createQueueRoom(playlist, q.splice(0, need));
+        }
+        if (q.length > 0 && now - q[0].at >= CASUAL_FILL_MS && this.rooms.size < this.maxRooms) {
+          this._createQueueRoom(playlist, q.splice(0, need));   // partial + bot fill
+        }
+      } else {
+        // Re-anchor on the (new) head after each match until no match forms.
+        for (;;) {
+          if (q.length < need || this.rooms.size >= this.maxRooms) break;
+          const head = q[0];
+          const headWin = this._rankedWindow(now, head);
+          const picked = [head];
+          for (let i = 1; i < q.length && picked.length < need; i++) {
+            const e = q[i];
+            const win = Math.min(headWin, this._rankedWindow(now, e));
+            if (Math.abs(e.mmr - head.mmr) <= win) picked.push(e);
+          }
+          if (picked.length < need) break;
+          for (const e of picked) q.splice(q.indexOf(e), 1);
+          this._createQueueRoom(playlist, picked);
+        }
+      }
+    }
+  }
+
+  _rankedWindow(now, entry) {
+    const steps = Math.floor(Math.max(0, now - entry.at) / RANKED_WINDOW_STEP_MS);
+    return RANKED_WINDOW_BASE + RANKED_WINDOW_STEP * steps;
+  }
+
+  // Build a room from queue entries: matchFound to everyone, seat them (ranked:
+  // snake order by MMR so team averages balance; casual: alternating FIFO),
+  // bot-fill leftover casual seats, then start — the match countdown IS the
+  // matchFound countdown the clients display.
+  _createQueueRoom(playlist, entries) {
+    const info = PLAYLISTS[playlist];
+    const room = this._createRoom({ playlist, teamSize: info.teamSize });
+
+    let seats;
+    if (info.ranked) {
+      const sorted = [...entries].sort((a, b) => b.mmr - a.mmr);
+      // Snake: B O | O B | B O … keeps the team-average MMRs close.
+      seats = sorted.map((e, i) => ({ e, team: (i % 4 === 0 || i % 4 === 3) ? 'blue' : 'orange' }));
+    } else {
+      seats = entries.map((e, i) => ({ e, team: i % 2 === 0 ? 'blue' : 'orange' }));
+    }
+
+    for (const { e } of seats) {
+      e.session.queued = null;
+      this._sendTo(e.session.ws, {
+        t: MSG.MATCH_FOUND, roomId: room.id, playlist, countdown: MATCH.countdownSeconds
+      });
+    }
+    for (const { e, team } of seats) {
+      const s = e.session;
+      const p = room.addPlayer(s.ws, { name: s.name, boat: s.boat, team });
+      if (!p) continue;   // can't happen (seats == capacity) — but never crash the loop
+      p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+      s.room = room;
+    }
+
+    if (!info.ranked) {
+      // Fill the seats the queue couldn't: medium bots (constructor default skill).
+      room.settings.botsBlue = Math.max(0, info.teamSize - room._humanCount('blue'));
+      room.settings.botsOrange = Math.max(0, info.teamSize - room._humanCount('orange'));
+      room._syncBots();
+    } else {
+      // Elo roster is frozen at kickoff: leavers still get rated (leaving ranked
+      // eats the loss), and a host rematch in this room re-rates the same roster.
+      room.rankedTeams = { blue: [], orange: [] };
+      for (const p of room.players.values()) {
+        if (p.accountKey) room.rankedTeams[p.team].push(p.accountKey);
+      }
+    }
+
+    room.startMatch();
+    return room;
+  }
+
+  // --- freeplay / private rooms ------------------------------------------------------
+
+  _onFreeplay(ws, s) {
+    if (this.rooms.size >= this.maxRooms) return this._sendErr(ws, MSG.FREEPLAY, 'server full — try again soon');
+    this._dequeue(s);
+    const room = this._createRoom({ playlist: 'freeplay' });
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat });
+    p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+    s.room = room;   // solo host; bots addable via the existing lobby config
+  }
+
+  _onPrivateCreate(ws, s) {
+    if (this.rooms.size >= this.maxRooms) return this._sendErr(ws, MSG.PRIVATE_CREATE, 'server full — try again soon');
+    this._dequeue(s);
+    const code = this._genCode();
+    const room = this._createRoom({ playlist: 'private', code });
+    this._sendTo(ws, { t: MSG.ROOM_CODE, code });   // before welcome: menu shows the code
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat });
+    p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+    s.room = room;
+  }
+
+  _onPrivateJoin(ws, s, msg) {
+    const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
+    const room = this.roomsByCode.get(code);
+    if (!room) return this._sendErr(ws, MSG.PRIVATE_JOIN, 'no room with that code');
+    this._dequeue(s);
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat });
+    if (!p) return this._sendErr(ws, MSG.PRIVATE_JOIN, 'room is full');
+    p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+    s.room = room;   // existing lobby flow takes over inside the room
+  }
+
+  _onLeaveRoom(ws, s) {
+    const room = s.room;
+    s.room = null;
+    if (room) room.removePlayer(ws);   // may destroy the room via onEmpty
+    this._sendSession(ws, s);          // menu ack — session persists
+  }
+
+  _genCode() {
+    for (;;) {
+      let code = '';
+      for (let i = 0; i < ROOM_CODE_LEN; i++) {
+        code += ROOM_CODE_ALPHABET[crypto.randomInt(ROOM_CODE_ALPHABET.length)];
+      }
+      if (!this.roomsByCode.has(code)) return code;
+    }
+  }
+
+  // --- room lifecycle -----------------------------------------------------------------
+
+  _createRoom({ playlist, teamSize = 2, code = null }) {
+    const id = `r${this._nextRoomId++}`;
+    const room = new Room({ id, playlist, code, teamSize, waveSeed: this.makeSeed() >>> 0 });
+    room.onEmpty = () => this._destroyRoom(room);
+    room.onMatchEnd = (e) => this._onMatchEnd(room, e);
+    this.rooms.set(id, room);
+    if (code) this.roomsByCode.set(code, room);
+    return room;
+  }
+
+  _destroyRoom(room) {
+    room.destroy();
+    this.rooms.delete(room.id);
+    if (room.code) this.roomsByCode.delete(room.code);
+  }
+
+  // --- ranked results --------------------------------------------------------------------
+
+  _onMatchEnd(room, e) {
+    const teams = room.rankedTeams;
+    if (!teams || !PLAYLISTS[room.playlist]?.ranked) return;
+    const winner = e.winner === 'blue' || e.winner === 'orange' ? e.winner : null;
+    const res = this.accounts.applyRankedResult({
+      playlist: room.playlist,
+      blueKeys: teams.blue,
+      orangeKeys: teams.orange,
+      winner
+    });
+    if (!res) return;
+    // Profile pushes (mmr delta) to everyone still on a live socket in the room.
+    for (const p of room.players.values()) {
+      if (!p.accountKey || !p.connected || !p.ws) continue;
+      const onBlue = teams.blue.includes(p.accountKey);
+      if (!onBlue && !teams.orange.includes(p.accountKey)) continue;
+      const account = this.accounts.byKey(p.accountKey);
+      if (!account) continue;
+      this._sendTo(p.ws, {
+        t: MSG.PROFILE,
+        playlist: room.playlist,
+        profile: this.accounts.profileOf(account),
+        mmrDelta: onBlue ? res.blueDelta : res.orangeDelta
+      });
+    }
+  }
+
+  // --- outbound ----------------------------------------------------------------------------
+
+  _sendErr(ws, forType, reason) {
+    this._sendTo(ws, { t: MSG.ERROR, for: forType, reason });
+  }
+
+  _sendTo(ws, msgObj) {
+    if (ws && ws.readyState === ws.OPEN) ws.send(JSON.stringify(msgObj));
   }
 }

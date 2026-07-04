@@ -6,6 +6,29 @@
 import { NET, TICK_RATE } from '../../shared/constants.js';
 import { MSG, packInput, safeParse } from '../../shared/protocol.js';
 
+// V5 message types (DESIGN-V5 §3). The wire strings are fixed by the design
+// contract; prefer shared/protocol.js MSG constants when they exist so a later
+// protocol.js addition can never drift from this file.
+const V5 = Object.freeze({
+  // client → server
+  AUTH: MSG.AUTH ?? 'auth',
+  QUEUE: MSG.QUEUE ?? 'queue',
+  DEQUEUE: MSG.DEQUEUE ?? 'dequeue',
+  FREEPLAY: MSG.FREEPLAY ?? 'freeplay',
+  PRIVATE_CREATE: MSG.PRIVATE_CREATE ?? 'privateCreate',
+  PRIVATE_JOIN: MSG.PRIVATE_JOIN ?? 'privateJoin',
+  LEAVE_ROOM: MSG.LEAVE_ROOM ?? 'leaveRoom',
+  // server → client
+  SESSION: MSG.SESSION ?? 'session',
+  AUTH_OK: MSG.AUTH_OK ?? 'authOk',
+  AUTH_ERR: MSG.AUTH_ERR ?? 'authErr',
+  QUEUED: MSG.QUEUED ?? 'queued',
+  MATCH_FOUND: MSG.MATCH_FOUND ?? 'matchFound',
+  ROOM_CODE: MSG.ROOM_CODE ?? 'roomCode',
+  PROFILE: MSG.PROFILE ?? 'profile',
+  ERROR: MSG.ERROR ?? 'error'
+});
+
 // Small tolerance below the exact period so a clean 60 Hz caller with timer jitter
 // doesn't get every other input dropped.
 const INPUT_MIN_MS = 1000 / NET.inputRate - 1;
@@ -21,6 +44,10 @@ export class NetClient {
     this.token = null;
     this.isHost = false;
     this.rttMs = 0;
+    // V5 account session: token from authOk, rides every hello as `auth` so a
+    // reconnect keeps the signed-in session. profile is the latest server push.
+    this.authToken = null;
+    this.profile = null;
 
     this._handlers = new Map();
     this._ws = null;
@@ -95,6 +122,51 @@ export class NetClient {
     this._send({ t: MSG.START });
   }
 
+  // --- V5 menu/queue/account helpers (DESIGN-V5 §3) ------------------------
+  // All fire-and-forget over the live socket; replies come back as events:
+  // 'session' {name, guest, profile} (hello reply / back-to-menu ack),
+  // 'authOk' {token, profile} / 'authErr' {reason}, 'queued' {playlist, pos},
+  // 'matchFound' {roomId, playlist, countdown}, 'roomCode' {code},
+  // 'profile' {playlist, profile, mmrDelta} after ranked matches, and
+  // 'error' {for, reason} when a menu request is denied (bad code, guest-ranked…).
+  // Unknown message types emit 'msg' (catch-all) so the conductor can absorb
+  // server-side additions without touching net.js.
+
+  /** Restore a persisted account token before connect() (rides hello as `auth`). */
+  setAuthToken(token) {
+    this.authToken = token || null;
+  }
+
+  sendAuth({ name, pass, register } = {}) {
+    const m = { t: V5.AUTH, name, pass };
+    if (register) m.register = true;
+    this._send(m);
+  }
+
+  sendQueue(playlist) {
+    this._send({ t: V5.QUEUE, playlist });
+  }
+
+  sendDequeue() {
+    this._send({ t: V5.DEQUEUE });
+  }
+
+  sendFreeplay() {
+    this._send({ t: V5.FREEPLAY });
+  }
+
+  sendPrivateCreate() {
+    this._send({ t: V5.PRIVATE_CREATE });
+  }
+
+  sendPrivateJoin(code) {
+    this._send({ t: V5.PRIVATE_JOIN, code: String(code || '').trim().toUpperCase() });
+  }
+
+  sendLeaveRoom() {
+    this._send({ t: V5.LEAVE_ROOM });
+  }
+
   close() {
     this._closedByUser = true;
     this._clearTimers();
@@ -135,6 +207,7 @@ export class NetClient {
       if (ws !== this._ws) return;
       const hello = { t: MSG.HELLO, name: this._name, boat: this._boat };
       if (this.token) hello.token = this.token; // reclaim our boat after a drop
+      if (this.authToken) hello.auth = this.authToken; // keep the signed-in session (V5)
       ws.send(JSON.stringify(hello));
       this._sendPing(); // immediate first ping for a fast rtt/serverTime fix
       this._pingTimer = setInterval(() => this._sendPing(), NET.pingIntervalMs);
@@ -191,6 +264,41 @@ export class NetClient {
         break;
       case MSG.PONG:
         this._onPong(msg);
+        break;
+      // --- V5 pre-room flow ------------------------------------------------
+      case V5.SESSION:
+        // hello reply / back-to-menu ack: {name, guest, profile}
+        if (msg.profile) this.profile = msg.profile;
+        this._emit('session', msg);
+        break;
+      case V5.ERROR:
+        // menu request denied: {for: <request t>, reason}
+        this._emit('error', msg);
+        break;
+      case V5.AUTH_OK:
+        if (msg.token) this.authToken = msg.token;
+        if (msg.profile) this.profile = msg.profile;
+        this._emit('authOk', msg);
+        break;
+      case V5.AUTH_ERR:
+        this._emit('authErr', msg);
+        break;
+      case V5.QUEUED:
+        this._emit('queued', msg);
+        break;
+      case V5.MATCH_FOUND:
+        this._emit('matchFound', msg);
+        break;
+      case V5.ROOM_CODE:
+        this._emit('roomCode', msg);
+        break;
+      case V5.PROFILE:
+        if (msg.profile) this.profile = msg.profile;
+        this._emit('profile', msg);
+        break;
+      default:
+        // future server additions surface here instead of vanishing
+        this._emit('msg', msg);
         break;
     }
   }

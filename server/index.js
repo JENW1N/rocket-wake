@@ -16,7 +16,7 @@ import { WebSocketServer } from 'ws';
 
 import { AI, BOATS, MATCH, NET, TICK_RATE, WAVES } from '../shared/constants.js';
 import { Simulation } from './game/simulation.js';
-import { Room, startSimMatch } from './net/rooms.js';
+import { RoomManager, startSimMatch } from './net/rooms.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TICK_MS = 1000 / TICK_RATE;
@@ -228,12 +228,14 @@ function startServer() {
   // ws's 100 MiB default would let any client OOM the process. Mirrors rooms.js
   // MAX_MSG_BYTES.
   const wss = new WebSocketServer({ server, path: NET.wsPath, maxPayload: 4096 });
-  const room = new Room({ waveSeed: Date.now() >>> 0 });
+  // V5: sessions + queues + up to 16 concurrent Rooms (DESIGN-V5 §3); each room
+  // rolls its own waveSeed. Accounts persist at server/data/accounts.json.
+  const manager = new RoomManager();
 
   wss.on('connection', (ws) => {
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
-    room.handleConnection(ws);
+    manager.handleConnection(ws);
   });
 
   // Protocol-level heartbeat: half-open sockets (sleep lids, dropped wifi) never
@@ -257,11 +259,11 @@ function startServer() {
     last = now;
     let steps = 0;
     while (acc >= TICK_MS && steps < MAX_CATCHUP_TICKS) {
-      room.tick();
+      manager.tick();                                   // all live rooms + matchmaker
       acc -= TICK_MS;
       steps++;
       parity ^= 1;
-      if (parity === 0) room.broadcastSnapshots();   // every 2nd tick → 30 Hz
+      if (parity === 0) manager.broadcastSnapshots();   // every 2nd tick → 30 Hz
     }
     if (acc >= TICK_MS) acc = TICK_MS;               // stalled past the cap: shed the debt
   }, 4);
@@ -282,6 +284,7 @@ function startServer() {
   const shutdown = () => {
     clearInterval(loop);
     clearInterval(heartbeat);
+    manager.shutdown();          // stop every room/grace timer before the sockets go
     for (const ws of wss.clients) ws.terminate();
     wss.close();
     server.close(() => process.exit(0));

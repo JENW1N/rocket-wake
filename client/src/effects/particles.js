@@ -7,6 +7,14 @@
 //   'additive' — boost flames, heat streaks, speed lines, goal bursts
 // Randomness is mulberry32-seeded (project rule: no Math.random), which also makes
 // the visuals reproducible frame-for-frame given identical call sequences.
+//
+// V5 quality tiers (DESIGN-V5 §1): setParticleQuality(tier) is the module-wide
+// governor knob — 'potato' runs every system at 0.25× (spawn counts scaled
+// per call, allocation-free; pool capacities scaled at construction, so
+// systems rebuilt after a tier change also shrink their buffers). low/med/
+// high stay at 1× — their budgets already come from the caller's capacity
+// (effects.js particleMultiplier). A finite positive number pins an explicit
+// multiplier.
 
 import {
   AdditiveBlending,
@@ -40,6 +48,19 @@ const DEFAULT_SUN = new Vector3(-0.5752, 0.5736, -0.5831).normalize();
 
 // Spray that dips this far under the mean water line is considered "absorbed".
 const WATER_KILL_Y = WATER.level - 0.05;
+
+// --- V5 tier scale (module-wide; see header) --------------------------------
+const TIER_PARTICLE_SCALE = { potato: 0.25, low: 1, med: 1, medium: 1, high: 1 };
+let qualityScale = 1;
+
+/** Governor knob: 'potato'|'low'|'med'|'high' (or a raw multiplier > 0). */
+export function setParticleQuality(tier) {
+  if (typeof tier === 'number' && Number.isFinite(tier) && tier > 0) {
+    qualityScale = Math.min(tier, 4);
+    return;
+  }
+  qualityScale = TIER_PARTICLE_SCALE[String(tier).toLowerCase()] ?? 1;
+}
 
 // --- soft circular sprite, shared by every system --------------------------
 // CanvasTexture in the browser; procedural DataTexture with the same falloff when
@@ -162,7 +183,9 @@ void main() {
  */
 export class ParticleSystem {
   constructor(scene, { capacity = 2048, blending = 'alpha', seed = 0x5eed, sunRim = 0 } = {}) {
-    const cap = Math.max(64, capacity | 0);
+    // V5: pool size follows the module tier scale (potato 0.25×) so systems
+    // rebuilt after a governor step also shed buffer + vertex-stage cost.
+    const cap = Math.max(64, Math.round((capacity | 0) * Math.min(qualityScale, 1)));
     this.capacity = cap;
     this.alive = 0;
     this._head = 0;
@@ -238,6 +261,8 @@ export class ParticleSystem {
     const cap = this.capacity;
     let count = (o.count ?? 1) | 0;
     if (count <= 0) return 0;
+    // V5 tier scale: potato emits 0.25× per call (ceil keeps 1-particle cues).
+    if (qualityScale < 1) count = Math.ceil(count * qualityScale);
     if (count > cap) count = cap;
 
     const rnd = this._rnd;

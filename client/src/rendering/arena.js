@@ -1,6 +1,12 @@
 // Rocket Wake — arena dressing + floating FIFA bowl (DESIGN.md §9, DESIGN-V2 §5).
 //
-// createArena(quality = 'med') → { group, update, setTeamColors }
+// createArena(quality = 'med') → { group, update, setTeamColors, setQuality }
+//
+//   setQuality(tier) — V5 governor knob ('potato'|'low'|'med'|'high'): rebuilds
+//     ONLY the instanced egg crowd at CROWD.counts[tier] (potato 1200). Every
+//     other arena piece is tier-independent, so a tier step never re-runs the
+//     full stadium build. Unknown tiers fall back to 'med' (same rule as
+//     construction). Also exposed as group.userData.setQuality.
 //
 //   update(t, padMask, mood, waves, wake)
 //     t       — seconds (server-estimated world time; only deltas are used internally)
@@ -405,24 +411,26 @@ function buildGlassWalls(group) {
     shell.position.set(xs * (hw - r), ch / 2, zs * (hl - r));
     group.add(shell);
   }
-  // slim mullions so the glass reads as panels
+  // slim mullions so the glass reads as panels — one InstancedMesh (V5 §1
+  // stray merge: was 30 separate meshes sharing one geo+mat = 30 draw calls)
   const mullionMat = new MeshStandardMaterial({ color: 0x4a545e, metalness: 0.7, roughness: 0.4 });
   const mullionGeo = new BoxGeometry(0.14, ch, 0.14);
-  const addMullion = (x, z) => {
-    const m = new Mesh(mullionGeo, mullionMat);
-    m.position.set(x, ch / 2, z);
-    group.add(m);
-  };
+  const spots = [];
   for (let z = -(hl - r); z <= hl - r + 0.01; z += 13) {
-    addMullion(hw, z);
-    addMullion(-hw, z);
+    spots.push([hw, z], [-hw, z]);
   }
   for (const x of [gw / 2, 20.5, hw - r]) {
     for (const xs of [1, -1]) {
-      addMullion(xs * x, hl);
-      addMullion(xs * x, -hl);
+      spots.push([xs * x, hl], [xs * x, -hl]);
     }
   }
+  const mullions = new InstancedMesh(mullionGeo, mullionMat, spots.length);
+  mullions.frustumCulled = false; // instances ring the whole arena
+  for (let i = 0; i < spots.length; i++) {
+    _trs.compose(_tp.set(spots[i][0], ch / 2, spots[i][1]), _tq.identity(), _ts.set(1, 1, 1));
+    mullions.setMatrixAt(i, _trs);
+  }
+  group.add(mullions);
 }
 
 // ---------------------------------------------------------------------------
@@ -486,40 +494,31 @@ function buildNet(zSign) {
 function buildGoal(group, zSign, teamColorHex, trimRegistry, teamKey) {
   const gw = ARENA.goal.width, gh = ARENA.goal.height, gd = ARENA.goal.depth;
   const hl = ARENA.halfLength;
-  const frameMat = new MeshPhysicalMaterial({ color: 0xeef0f2, clearcoat: 0.8, clearcoatRoughness: 0.2, roughness: 0.45, metalness: 0.1 });
-  const trimMat = new MeshStandardMaterial({ color: teamColorHex, emissive: teamColorHex, emissiveIntensity: 2.2, roughness: 0.4 });
-  const backMat = new MeshStandardMaterial({ color: 0x878f98, metalness: 0.8, roughness: 0.45 });
+  // V5 §1 stray merge: the 9 boxes per goal collapse into 3 merged meshes
+  // (frame / trim / back — one per material). Same dimensions, same centers,
+  // same materials (vertexColors with all-1 colors is a no-op tint); the
+  // colorblind trim swap still works because it retargets the MATERIAL.
+  const frameMat = new MeshPhysicalMaterial({ color: 0xeef0f2, clearcoat: 0.8, clearcoatRoughness: 0.2, roughness: 0.45, metalness: 0.1, vertexColors: true });
+  const trimMat = new MeshStandardMaterial({ color: teamColorHex, emissive: teamColorHex, emissiveIntensity: 2.2, roughness: 0.4, vertexColors: true });
+  const backMat = new MeshStandardMaterial({ color: 0x878f98, metalness: 0.8, roughness: 0.45, vertexColors: true });
   trimRegistry[teamKey] = trimMat; // colorblind swap hook
 
   const g = new Group();
   // thick posts + crossbar (extend below the waterline)
-  const postGeo = new BoxGeometry(0.5, 8.7, 0.6);
-  for (const s of [1, -1]) {
-    const post = new Mesh(postGeo, frameMat);
-    post.position.set(s * (gw / 2 + 0.25), 2.95, zSign * (hl + 0.3));
-    g.add(post);
-  }
-  const bar = new Mesh(new BoxGeometry(gw + 1, 0.6, 0.6), frameMat);
-  bar.position.set(0, gh + 0.3, zSign * (hl + 0.3));
-  g.add(bar);
+  const frame = new GeoAcc();
+  for (const s of [1, -1]) frame.box(s * (gw / 2 + 0.25), 2.95, zSign * (hl + 0.3), 0.5, 8.7, 0.6, 1);
+  frame.box(0, gh + 0.3, zSign * (hl + 0.3), gw + 1, 0.6, 0.6, 1);
+  g.add(new Mesh(frame.build(), frameMat));
   // glowing team trim just inside the mouth
-  for (const s of [1, -1]) {
-    const trim = new Mesh(new BoxGeometry(0.12, gh, 0.12), trimMat);
-    trim.position.set(s * (gw / 2 + 0.02), gh / 2, zSign * (hl + 0.05));
-    g.add(trim);
-  }
-  const topTrim = new Mesh(new BoxGeometry(gw + 0.2, 0.12, 0.12), trimMat);
-  topTrim.position.set(0, gh - 0.06, zSign * (hl + 0.05));
-  g.add(topTrim);
+  const trim = new GeoAcc();
+  for (const s of [1, -1]) trim.box(s * (gw / 2 + 0.02), gh / 2, zSign * (hl + 0.05), 0.12, gh, 0.12, 1);
+  trim.box(0, gh - 0.06, zSign * (hl + 0.05), gw + 0.2, 0.12, 0.12, 1);
+  g.add(new Mesh(trim.build(), trimMat));
   // light rear frame holding the net
-  for (const s of [1, -1]) {
-    const bp = new Mesh(new BoxGeometry(0.25, 7.5, 0.25), backMat);
-    bp.position.set(s * (gw / 2 + 0.15), 2.9, zSign * (hl + gd - 0.15));
-    g.add(bp);
-  }
-  const bb = new Mesh(new BoxGeometry(gw + 0.6, 0.25, 0.25), backMat);
-  bb.position.set(0, gh + 0.15, zSign * (hl + gd - 0.15));
-  g.add(bb);
+  const back = new GeoAcc();
+  for (const s of [1, -1]) back.box(s * (gw / 2 + 0.15), 2.9, zSign * (hl + gd - 0.15), 0.25, 7.5, 0.25, 1);
+  back.box(0, gh + 0.15, zSign * (hl + gd - 0.15), gw + 0.6, 0.25, 0.25, 1);
+  g.add(new Mesh(back.build(), backMat));
 
   g.traverse((o) => {
     if (o.isMesh) {
@@ -1364,6 +1363,24 @@ export function createArena(quality = 'med') {
   const { bowl, jumbo } = buildBowl(quality, palette, sharedU, crowdU, registries);
   group.add(bowl);
 
+  // --- V5 crowd-only tier swap ----------------------------------------------
+  let crowdTier = CROWD.counts[quality] != null ? quality : 'med';
+  function setQuality(tier) {
+    const key = CROWD.counts[tier] != null ? tier : 'med';
+    if (key === crowdTier) return;
+    crowdTier = key;
+    const old = registries.crowd.mesh;
+    bowl.remove(old);
+    old.geometry.dispose();
+    old.material.dispose();
+    old.dispose(); // InstancedMesh: frees instanceMatrix/instanceColor GPU copies
+    const crowd = buildCrowd(key, palette, crowdU, registries); // re-registers registries.crowd
+    crowd.mesh.castShadow = false;
+    crowd.mesh.receiveShadow = false;
+    bowl.add(crowd.mesh);
+  }
+  group.userData.setQuality = setQuality;
+
   // --- team-color / colorblind hook ----------------------------------------
   function setTeamColors(blueHex, orangeHex) {
     palette.blue = blueHex;
@@ -1515,5 +1532,5 @@ export function createArena(quality = 'med') {
     if (m && (m.score != null || m.clock != null)) jumbo.set(m.score, m.clock);
   }
 
-  return { group, update, setTeamColors };
+  return { group, update, setTeamColors, setQuality };
 }

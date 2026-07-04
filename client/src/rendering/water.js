@@ -12,6 +12,16 @@
 // (analytic distance to the ARENA wall planes / goal cavities / posts), reduced
 // far-blend washout. A cheap rectangular-ring mesh extends the swell to the
 // horizon (kept from v1).
+//
+// V5 quality tiers (DESIGN-V5 §1): segments potato 96 / low 128 / med 256 /
+// high 352. At POTATO the materials compile with QUALITY_LOW, which skips the
+// scrolling detail-noise octaves, the micro-sparkle glints, and ALL per-
+// fragment wake-texture taps — the wake is sampled once per VERTEX instead
+// (displacement + a vWakeRG varying that still feeds churn color + foam
+// memory, so the trail survives at grid resolution). The returned handle
+// gains setQuality(tier) for the main.js auto-quality governor: it swaps the
+// plane/ring geometry density and toggles QUALITY_LOW without touching the
+// wake texture, so foam-memory state carries across tier steps.
 
 import {
   BufferAttribute,
@@ -71,6 +81,9 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vJacobian;
 varying float vWaveY;
+#if defined(QUALITY_LOW) && !defined(RING)
+varying vec2 vWakeRG; // potato: vertex-sampled wake (R height, G foam memory)
+#endif
 
 void main() {
   vec3 rest = (modelMatrix * vec4(position, 1.0)).xyz;
@@ -127,11 +140,22 @@ void main() {
   vec2 wuv = (p0 + uWakeHalf) / (2.0 * uWakeHalf);
   vec2 rim = abs(p0) - (uWakeHalf - vec2(2.5));
   float mask = (1.0 - smoothstep(0.0, 2.5, rim.x)) * (1.0 - smoothstep(0.0, 2.5, rim.y));
+#ifdef QUALITY_LOW
+  vWakeRG = vec2(0.0);
+#endif
   if (mask > 0.001) {
+#ifdef QUALITY_LOW
+    // Potato: the ONLY wake tap. Height displaces the vertex; both channels
+    // ride a varying so the fragment stage stays wake-tap-free (V5 §1).
+    vec2 wrg = texture2D(uWakeTex, wuv).rg * mask;
+    vWakeRG = wrg;
+    y += wrg.x;
+#else
     // Displacement only — ripple NORMALS are computed per-fragment at full
     // solver resolution (the vertex grid is far coarser than the wake grid,
     // and vertex-level shading made moving ripples read as flat paint).
     y += texture2D(uWakeTex, wuv).r * mask;
+#endif
   }
 #endif
 
@@ -170,6 +194,9 @@ varying vec3 vWorldPos;
 varying vec3 vNormal;
 varying float vJacobian;
 varying float vWaveY;
+#if defined(QUALITY_LOW) && !defined(RING)
+varying vec2 vWakeRG; // potato: vertex-sampled wake (R height, G foam memory)
+#endif
 
 ${SKY_SHADER_LIB}
 
@@ -204,8 +231,10 @@ void main() {
   vec3 L = normalize(uSunDir);
   float dist = length(vWorldPos - cameraPosition);
 
+#ifndef QUALITY_LOW
   // Detail normals: finite-difference gradient of the scrolling noise, faded
   // with distance to keep the horizon from shimmering (no mips on procedurals).
+  // Skipped at potato (QUALITY_LOW) — 6 noise evaluations per fragment.
   float e = 0.35;
   float n0 = rwDetail(vWorldPos.xz);
   vec2 dn = vec2(
@@ -213,12 +242,20 @@ void main() {
     rwDetail(vWorldPos.xz + vec2(0.0, e)) - n0
   ) * (0.055 / e) * (1.0 - smoothstep(120.0, 320.0, dist));
   N = normalize(vec3(N.x - dn.x, N.y, N.z - dn.y));
+#endif
 
   // Per-pixel wake sample: R = height, G = foam memory (fed by height + its
   // temporal change in update(), decays slower than the ripple).
   float wakeH = 0.0;
   float foamMem = 0.0;
 #ifndef RING
+#ifdef QUALITY_LOW
+  // Potato: zero fragment wake taps — reuse the vertex-stage sample. Churn
+  // color + foam memory survive (grid-resolution); per-pixel ripple normals
+  // are the sacrifice.
+  wakeH = vWakeRG.x;
+  foamMem = vWakeRG.y;
+#else
   vec2 wuv = (vWorldPos.xz + uWakeHalf) / (2.0 * uWakeHalf);
   vec2 rim = abs(vWorldPos.xz) - (uWakeHalf - vec2(2.5));
   float wmask = (1.0 - smoothstep(0.0, 2.5, rim.x)) * (1.0 - smoothstep(0.0, 2.5, rim.y));
@@ -236,6 +273,7 @@ void main() {
     float gzw = wmask * (rzp - rzm) / (2.0 * uWakeCell.y);
     N = normalize(vec3(N.x - gxw * 1.25, N.y, N.z - gzw * 1.25));
   }
+#endif
 #endif
 
   float NdV = clamp(dot(N, V), 0.0, 1.0);
@@ -309,12 +347,14 @@ void main() {
   vec3 H = normalize(L + V);
   float NdH = max(dot(N, H), 0.0);
   col += vec3(1.0, 0.80, 0.52) * (pow(NdH, 640.0) * 2.3 + pow(NdH, 96.0) * 0.09) * (1.0 - foam);
+#ifndef QUALITY_LOW
   // Micro-sparkle glints: twinkling cells where the halfway vector aligns,
-  // faded with distance so the horizon stays quiet.
+  // faded with distance so the horizon stays quiet. Skipped at potato.
   float glintN = rwNoise(vWorldPos.xz * 7.0 + vec2(uTime * 1.9, -uTime * 1.6));
   float glint = pow(NdH, 900.0) * smoothstep(0.78, 0.98, glintN) * 6.0;
   glint *= 1.0 - smoothstep(90.0, 260.0, dist);
   col += vec3(1.0, 0.86, 0.62) * glint * (1.0 - foam);
+#endif
 
   // Foam is bright, churned, slightly warm — unmissable white (V2 §4).
   vec3 foamCol = uFoamColor * (0.66 + 0.22 * max(dot(N, L), 0.0));
@@ -335,9 +375,15 @@ void main() {
 function waterSegments(quality) {
   if (typeof quality === 'number' && quality > 8) return Math.round(quality);
   const key = String(quality ?? 'medium').toLowerCase();
+  if (key === 'potato') return 96; // V5 governor floor tier
   if (key === 'low' || key === '0') return 128;
   if (key === 'high' || key === '2') return 352;
   return 256; // 'medium' / 'med' / '1' / unknown — dense enough that every solver ripple displaces real geometry
+}
+
+// Potato is the only tier that compiles the QUALITY_LOW shader variant.
+function isPotatoTier(quality) {
+  return String(quality ?? '').toLowerCase() === 'potato';
 }
 
 // Rectangular ring from the inner plane's edge out to the horizon. The innermost
@@ -428,6 +474,7 @@ export function createWater(waves, quality) {
   };
 
   const defines = { WAVE_COUNT: waveCount, WAVE_VEC4S: waveCount * 2 };
+  if (isPotatoTier(quality)) defines.QUALITY_LOW = '';
 
   const material = new ShaderMaterial({
     vertexShader: VERTEX_SHADER,
@@ -455,18 +502,54 @@ export function createWater(waves, quality) {
     uniforms: { ...shared }
   });
 
-  const geometry = new PlaneGeometry(innerHx * 2, innerHz * 2, seg, seg);
+  let geometry = new PlaneGeometry(innerHx * 2, innerHz * 2, seg, seg);
   geometry.rotateX(-Math.PI / 2);
   const mesh = new Mesh(geometry, material);
   mesh.name = 'water';
   mesh.frustumCulled = false; // displaced in the shader; bbox would be stale
 
-  const ringGeometry = buildRingGeometry(innerHx, innerHz, seg, seg, RING_OUTER_HALF, RING_BANDS);
+  let ringGeometry = buildRingGeometry(innerHx, innerHz, seg, seg, RING_OUTER_HALF, RING_BANDS);
   const ring = new Mesh(ringGeometry, ringMaterial);
   ring.name = 'waterHorizon';
   ring.frustumCulled = false;
   // Child of the main mesh: scene.add(water.mesh) alone brings the horizon too.
   mesh.add(ring);
+
+  // V5 governor knob: retarget segment density + the QUALITY_LOW define
+  // in place. The wake DataTexture (and its foam-memory state) is untouched,
+  // so churned trails survive a tier step mid-match. Costs one geometry
+  // rebuild + (only when crossing the potato boundary) one program compile —
+  // tier steps are seconds apart, never per-frame.
+  let currentSeg = seg;
+  let currentPotato = isPotatoTier(quality);
+  function setQuality(tier) {
+    const nextSeg = waterSegments(tier);
+    const nextPotato = isPotatoTier(tier);
+    if (nextSeg !== currentSeg) {
+      currentSeg = nextSeg;
+      const oldGeo = geometry;
+      const oldRing = ringGeometry;
+      geometry = new PlaneGeometry(innerHx * 2, innerHz * 2, nextSeg, nextSeg);
+      geometry.rotateX(-Math.PI / 2);
+      ringGeometry = buildRingGeometry(innerHx, innerHz, nextSeg, nextSeg, RING_OUTER_HALF, RING_BANDS);
+      mesh.geometry = geometry;
+      ring.geometry = ringGeometry;
+      oldGeo.dispose();
+      oldRing.dispose();
+    }
+    if (nextPotato !== currentPotato) {
+      currentPotato = nextPotato;
+      if (nextPotato) {
+        material.defines.QUALITY_LOW = '';
+        ringMaterial.defines.QUALITY_LOW = '';
+      } else {
+        delete material.defines.QUALITY_LOW;
+        delete ringMaterial.defines.QUALITY_LOW;
+      }
+      material.needsUpdate = true; // ENVMAP_* defines (bound below) are preserved
+      ringMaterial.needsUpdate = true;
+    }
+  }
 
   // scene.environment (PMREM from sky.js) isn't reachable from createWater's
   // signature, so bind it on first render; also mirror scene.fog every frame.
@@ -548,5 +631,5 @@ export function createWater(waves, quality) {
     wakeTex.dispose();
   }
 
-  return { mesh, extraMeshes: [ring], update, dispose };
+  return { mesh, extraMeshes: [ring], update, setQuality, dispose };
 }

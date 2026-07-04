@@ -10,12 +10,42 @@ export const MSG = Object.freeze({
   START: 'start',
   INPUT: 'input',
   PING: 'ping',
+  // client → server, menu scope (DESIGN-V5 §3): session must exist (post-hello),
+  // and all of them except auth are rejected while the session is seated in a room.
+  AUTH: 'auth',                   // {name, pass, register?} → authOk / authErr
+  QUEUE: 'queue',                 // {playlist} → queued / error
+  DEQUEUE: 'dequeue',             // {} — leave the matchmaking queue
+  FREEPLAY: 'freeplay',           // {} → instant private room (welcome follows)
+  PRIVATE_CREATE: 'privateCreate', // {} → roomCode + welcome
+  PRIVATE_JOIN: 'privateJoin',    // {code} → welcome / error
+  LEAVE_ROOM: 'leaveRoom',        // {} → session (back to menu; session persists)
   // server → client
   WELCOME: 'welcome',
   LOBBY: 'lobby',
   SNAP: 'snap',
   EVENT: 'event',
-  PONG: 'pong'
+  PONG: 'pong',
+  // server → client, menu scope (DESIGN-V5 §3)
+  SESSION: 'session',             // hello reply / menu ack: {name, guest, profile}
+  AUTH_OK: 'authOk',              // {token, profile}
+  AUTH_ERR: 'authErr',            // {reason}
+  QUEUED: 'queued',               // {playlist, pos}
+  MATCH_FOUND: 'matchFound',      // {roomId, playlist, countdown}
+  ROOM_CODE: 'roomCode',          // {code} — reply to privateCreate
+  PROFILE: 'profile',             // {playlist, profile, mmrDelta} after ranked matches
+  ERROR: 'error'                  // {for: <request t>, reason} — menu request denied
+});
+
+// Matchmaking playlists (DESIGN-V5 §3). The keys are the wire vocabulary of
+// queue.playlist and matchFound.playlist; teamSize is per side. Freeplay and
+// private rooms are not playlists — they have their own messages.
+export const PLAYLISTS = Object.freeze({
+  'casual-1': Object.freeze({ teamSize: 1, ranked: false }),
+  'casual-2': Object.freeze({ teamSize: 2, ranked: false }),
+  'casual-3': Object.freeze({ teamSize: 3, ranked: false }),
+  'ranked-1': Object.freeze({ teamSize: 1, ranked: true }),
+  'ranked-2': Object.freeze({ teamSize: 2, ranked: true }),
+  'ranked-3': Object.freeze({ teamSize: 3, ranked: true })
 });
 
 // Per-boat snapshot flags.

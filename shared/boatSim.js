@@ -24,6 +24,63 @@ const STALL_ANGVEL = MOVE.dodgeAngVel * 0.1;
 const EPS = 1e-9;
 const IDLE_INPUT = 0.05; // below this an axis counts as "no input" for air ang. damping
 
+// ---------------------------------------------------------------------------
+// RL DODGE CANON (V5 §2) — researched 2026-07-04. Sources:
+//  [1] samuelpmish/RLUtilities, src/simulation/car.cc (Car::air_dodge) — the
+//      community-standard reimplementation of the game's dodge step.
+//  [2] ZealanL/RocketSim, src/RLConst.h + src/Sim/Car/Car.cpp — constants and
+//      update order recovered from the actual game (FLIP_* family).
+//  [3] samuelpmish/RLUtilities, src/mechanics/dodge.cc — torque/damp timing.
+//  [4] RLBot wiki (github.com/RLBot/RLBot/wiki/Jumping-Physics) — jump/dodge
+//      framework; Dignitas "Half Flips: Where, When, and How" + speed-flip
+//      guides — technique-level cancel semantics.
+// The rules, verbatim from [1]/[2] (RL units: uu/s, CAR_MAX_SPEED = 2300):
+//  • Direction: dodge_dir = normalize(vec2(−pitch, yaw)); after normalization
+//    any component with |c| < 0.1 snaps to 0 [1]. RocketSim folds roll into the
+//    side component (yaw + roll) [2]; we keep roll as a pure air-roll axis
+//    because our stall canon (roll held against the dodge side) depends on it.
+//  • Impulse: dv = 500 · dodge_dir, applied in the ground plane ONLY (no world
+//    vz from the impulse itself). With s = |forward speed| / 2300:
+//      backward_dodge = |vf| < 100 ? dir_fwd < 0 : (dir_fwd ≥ 0) != (vf > 0)
+//      if backward_dodge: dv_fwd *= (16/15) · (1 + 1.5·s)   [1]  — i.e. dodges
+//        AGAINST the current motion get up to 2.5× (RocketSim
+//        FLIP_BACKWARD_IMPULSE_MAX_SPEED_SCALE = 2.5, ..._SCALE_X = 16/15 [2]);
+//      dv_side *= (1 + 0.9·s) ALWAYS (FLIP_SIDE_..._SCALE = 1.9 at max [2]);
+//      dodges WITH the motion get no speed bonus (FLIP_FORWARD_..._SCALE = 1).
+//    (DESIGN-V5's "(1 + 0.9·forwardFrac) on forward dodges" guess is thereby
+//    corrected: the 0.9 curve belongs to the SIDE component.)
+//  • Vertical velocity: NOT zeroed at dodge start. While the flip torque phase
+//    runs (0.65 s), vz *= (1 − 0.35)^(120·dt) per tick when
+//      elapsed ≥ 0.15 && (vz < 0 || elapsed < 0.21)                        [2]
+//    — upward vz is ~99.6% gone by 0.21 s; downward vz keeps being damped for
+//    the whole phase, so flipping visibly slows a fall.
+//  • Torque: flip torque = (dir_side·260 about fwd, dir_fwd·224 about right)
+//    for FLIP_TORQUE_TIME = 0.65 s [2][3] — pitch flips at 224, rolls at 260,
+//    so a 45° stick spins about an axis atan2(260, 224) ≈ 49.3° off body-right.
+//    Our adaptation keeps the instant-spin model (angVel set to dodgeAngVel on
+//    the weighted axis; dodgeDuration = 0.65 s already matches the RL phase).
+//  • Pitch lock: pitch input applies no torque during the flip ([1] rpy[1]=0;
+//    [2] FLIP_PITCHLOCK_TIME = 1 s) — it only acts as the flip cancel. Our lock
+//    lasts the dodge itself (0.65 s); RL's extra ~0.35 s tail is dropped so the
+//    replicated state shape stays unchanged.
+//  • Flip cancel: pitch opposing the flip's pitch torque scales AWAY only the
+//    pitch component (pitchScale = 1 − |pitch| [2]); side/roll spin continues.
+//    Back-dodge → cancel → air-roll 180° = half-flip; diagonal dodge + instant
+//    cancel + roll = speed flip [4].
+// OUR anchors stay the tuning knobs: MOVE.dodgeImpulse ↔ 500 uu/s,
+// MOVE.backDodgeMul ↔ 16/15, MOVE.dodgeAngVel/dodgeDuration ↔ torque phase,
+// MOVE.maxSpeed ↔ 2300. The constants below carry only the canon RATIOS.
+// ---------------------------------------------------------------------------
+const DODGE_DIR_SNAP = 0.1;                        // [1] post-normalize component snap
+const DODGE_TORQUE_PITCH = 224;                    // [2] FLIP_TORQUE_Y (ratio only)
+const DODGE_TORQUE_ROLL = 260;                     // [2] FLIP_TORQUE_X (ratio only)
+const DODGE_SIDE_SPEED_SCALE = 0.9;                // [1][2] side: ×(1 + 0.9·s)
+const DODGE_BACK_SPEED_SCALE = 1.5;                // [1][2] anti-velocity: ×(1 + 1.5·s)
+const DODGE_LOW_SPEED = MOVE.maxSpeed * (100 / 2300); // [1] |vf| < 100 uu/s intent rule
+const DODGE_Z_DAMP = 0.35;                         // [2] FLIP_Z_DAMP_120 (per 120 Hz tick)
+const DODGE_Z_DAMP_START = 0.15;                   // [2] FLIP_Z_DAMP_START (s into dodge)
+const DODGE_Z_DAMP_END = 0.21;                     // [2] FLIP_Z_DAMP_END (upward-kill end)
+
 // Car-like reverse steering (V2 §1): local forward velocity at/below
 // −REVERSE_STEER_SPEED fully flips the effective steer sign (back up like a car, not a
 // tank); the flip ramps in linearly across [−REVERSE_STEER_SPEED, 0] so the yaw rate
@@ -251,26 +308,51 @@ export function stepBoat(state, input, env, dt) {
         state.hasFlip = false;
         state.flipTimer = 0;
       } else {
-        // Dodge/flip. Local stick direction: dz=+1 is a front flip (pitch pushed
-        // forward = −1); dx from yaw|steer, NEGATED per the steering canon: side +1
-        // dodges toward the pilot's right = body −X, the same side steer/yaw +1 turns
-        // toward. Flip axis = up × dir = (dz, 0, −dx).
+        // Dodge/flip — RL canon, see the DODGE CANON block above. Local stick
+        // direction: dz=+1 is a front flip (pitch pushed forward = −1); dx from
+        // yaw|steer, NEGATED per the steering canon: side +1 dodges toward the
+        // pilot's right = body −X, the same side steer/yaw +1 turns toward.
         const inv = 1 / dirMag;
-        const dx = -side * inv;
-        const dz = -inPitch * inv;
-        dodge.axis.x = _right.x * dz - _fwd.x * dx;
-        dodge.axis.y = _right.y * dz - _fwd.y * dx;
-        dodge.axis.z = _right.z * dz - _fwd.z * dx;
-        // RL rule: a dodge ZEROES vertical velocity first...
-        body.vel.y = 0;
-        // ...then kicks along the flip direction projected to the horizontal plane.
-        const wx = _right.x * dx + _fwd.x * dz;
-        const wz = _right.z * dx + _fwd.z * dz;
+        let dx = -side * inv;
+        let dz = -inPitch * inv;
+        // Canon [1]: post-normalize components under 0.1 snap to zero — a near-
+        // cardinal stick gives an exactly cardinal dodge. (dirMag ≥ deadzone
+        // keeps the dominant component ≥ 0.7, so both can never snap.)
+        if (Math.abs(dx) < DODGE_DIR_SNAP) dx = 0;
+        if (Math.abs(dz) < DODGE_DIR_SNAP) dz = 0;
+        // Flip axis = up × dir, TORQUE-RATIO weighted: RL pitches at 224 and
+        // rolls at 260 [2], so a 45° stick flips about ≈49.3° off body-right —
+        // diagonal flips are first-class combined pitch+roll rotations.
+        let axP = dz * DODGE_TORQUE_PITCH;  // spin about body right (pitch part)
+        let axR = -dx * DODGE_TORQUE_ROLL;  // spin about body fwd  (roll part)
+        const axM = Math.hypot(axP, axR);
+        axP /= axM; axR /= axM;
+        dodge.axis.x = _right.x * axP + _fwd.x * axR;
+        dodge.axis.y = _right.y * axP + _fwd.y * axR;
+        dodge.axis.z = _right.z * axP + _fwd.z * axR;
+        // Canon impulse [1][2]: car-frame components, speed-scaled, then applied
+        // in the horizontal plane only. vel.y is NOT zeroed here — the canon vz
+        // damp window (below, after the cancel block) handles vertical kill.
+        const vFwd = body.vel.x * _fwd.x + body.vel.y * _fwd.y + body.vel.z * _fwd.z;
+        const sRatio = Math.min(1, Math.abs(vFwd) / MOVE.maxSpeed);
+        // "backward" = dodging AGAINST the current motion (stick-back when near
+        // rest): that is the dodge that earns the big anti-velocity multiplier.
+        const backDodge = Math.abs(vFwd) < DODGE_LOW_SPEED
+          ? dz < 0
+          : (dz >= 0) !== (vFwd > 0);
+        let iFwd = dz * MOVE.dodgeImpulse;
+        if (backDodge) iFwd *= MOVE.backDodgeMul * (1 + DODGE_BACK_SPEED_SCALE * sRatio);
+        const iSide = dx * MOVE.dodgeImpulse * (1 + DODGE_SIDE_SPEED_SCALE * sRatio);
+        // Project through the body axes to world, keep the horizontal part, and
+        // restore the canon magnitude (for an upright boat this is exactly the
+        // yaw-plane impulse RL applies; tilted hulls keep the projected heading).
+        const wx = _right.x * iSide + _fwd.x * iFwd;
+        const wz = _right.z * iSide + _fwd.z * iFwd;
         const wl = Math.hypot(wx, wz);
         if (wl > 1e-6) {
-          const imp = MOVE.dodgeImpulse * (dz < 0 ? MOVE.backDodgeMul : 1);
-          body.vel.x += (wx / wl) * imp;
-          body.vel.z += (wz / wl) * imp;
+          const mag = Math.hypot(iSide, iFwd);
+          body.vel.x += (wx / wl) * mag;
+          body.vel.z += (wz / wl) * mag;
         }
         body.angVel.x = dodge.axis.x * MOVE.dodgeAngVel;
         body.angVel.y = dodge.axis.y * MOVE.dodgeAngVel;
@@ -290,19 +372,35 @@ export function stepBoat(state, input, env, dt) {
     body.vel.x += n.x * a; body.vel.y += n.y * a; body.vel.z += n.z * a;
   }
 
-  // Flip cancel (rule 4): during a front/back dodge, opposite pitch kills the pitch
-  // component of the dodge spin (half-flips, recoveries).
+  // Flip cancel (rule 4 + RL canon [2]): during any non-stall dodge, opposite
+  // pitch scales away ONLY the pitch component of the flip spin (RocketSim:
+  // pitchScale = 1 − |pitch| when the input opposes the flip's pitch torque).
+  // No front/back-dominance gate — a DIAGONAL flip cancels its pitch part while
+  // the side/roll part spins on, which is exactly what makes speed flips work.
+  // Pure side dodges have no pitch spin, so this is naturally a no-op there.
   if (dodge.active && !dodge.isStall) {
-    const alignR = dodge.axis.x * _right.x + dodge.axis.y * _right.y + dodge.axis.z * _right.z;
-    if (Math.abs(alignR) > 0.5) { // only front/back-dominant dodges
-      const wr = body.angVel.x * _right.x + body.angVel.y * _right.y + body.angVel.z * _right.z;
-      const cancel = wr >= 0 ? inPitch : -inPitch; // > 0 ⇔ input opposes the spin
-      if (cancel > 0) {
-        const k = Math.min(1, cancel) * wr;
-        body.angVel.x -= _right.x * k;
-        body.angVel.y -= _right.y * k;
-        body.angVel.z -= _right.z * k;
-      }
+    const wr = body.angVel.x * _right.x + body.angVel.y * _right.y + body.angVel.z * _right.z;
+    const cancel = wr >= 0 ? inPitch : -inPitch; // > 0 ⇔ input opposes the spin
+    if (cancel > 0) {
+      const k = Math.min(1, cancel) * wr;
+      body.angVel.x -= _right.x * k;
+      body.angVel.y -= _right.y * k;
+      body.angVel.z -= _right.z * k;
+    }
+  }
+
+  // RL canon vz rule [2] (RocketSim Car.cpp): a dodge does NOT zero vertical
+  // velocity at start. While the flip torque phase runs, vz is exponentially
+  // damped — 0.35 per 120 Hz tick — for UPWARD vz only inside the
+  // [0.15, 0.21] s window (~99.6% of it gone by 0.21 s), and for DOWNWARD vz
+  // through the whole phase, so flipping visibly slows a fall. Stalls are
+  // exempt (stall canon: momentum fully preserved). If dodgeDuration is ever
+  // retuned below the window the damp simply truncates with the phase.
+  if (dodge.active && !dodge.isStall) {
+    const elapsed = MOVE.dodgeDuration - dodge.timer;
+    if (elapsed >= DODGE_Z_DAMP_START &&
+        (body.vel.y < 0 || elapsed < DODGE_Z_DAMP_END)) {
+      body.vel.y *= Math.pow(1 - DODGE_Z_DAMP, dt * 120);
     }
   }
 
@@ -370,7 +468,11 @@ export function stepBoat(state, input, env, dt) {
   } else {
     // Air control (rule 6): body-axis torques, suppressed along the dodge axis.
     // Yaw sign per the steering canon: +1 = clockwise from above (−rotation about up).
-    const tp = -inPitch * stats.airTorque.pitch;
+    // RL canon pitch lock [1][2]: while a (non-stall) flip runs, pitch input
+    // applies NO torque — it only works as the flip cancel above. Yaw and roll
+    // stay live (that is how the half-flip's air-roll 180° happens mid-dodge).
+    const pitchLocked = dodge.active && !dodge.isStall;
+    const tp = pitchLocked ? 0 : -inPitch * stats.airTorque.pitch;
     const ty = -inYaw * stats.airTorque.yaw;
     const tr = inRoll * stats.airTorque.roll;
     let ax = _right.x * tp + _up.x * ty + _fwd.x * tr;

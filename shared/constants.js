@@ -244,7 +244,7 @@ export const STADIUM = {
 };
 
 export const CROWD = {
-  counts: { low: 2500, med: 6000, high: 12000 },
+  counts: { potato: 1200, low: 2500, med: 6000, high: 12000 }, // V5: potato = governor floor tier
   eggHeight: 0.55,
   neutralFrac: 0.35,  // mixed-color side sections
   rainbowFrac: 0.02   // rare party eggs

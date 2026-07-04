@@ -10,6 +10,7 @@
 //   hud.showReplay(info) / hud.hideReplay()               // V2 §7 letterbox + REPLAY badge + scorer
 //   hud.showBanner(text, sub, team|null, holdMs?)         // generic sweep banner
 //   hud.showHint(text) / hud.hideHint()                   // spectate / waiting states
+//   hud.setPerf(text)                                     // V5 §1 subtle tier/FPS readout ('' hides)
 //   hud.setVisible(bool); hud.destroy();
 //
 // clock is seconds remaining (snap format); clock < 0 means overtime — the HUD
@@ -129,6 +130,13 @@ const CSS = `
 #rw-hud .rw-ping {
   position: absolute; right: 12px; bottom: 8px;
   font-size: 11px; letter-spacing: 1px; font-variant-numeric: tabular-nums; opacity: 0.9;
+}
+
+/* ---- perf/tier readout (V5 §1: current quality tier, subtle; FPS via toggle) ---- */
+#rw-hud .rw-perf {
+  position: absolute; right: 12px; bottom: 24px;
+  font-size: 10px; letter-spacing: 1.5px; font-variant-numeric: tabular-nums;
+  text-transform: uppercase; color: rgba(234, 246, 255, 0.42);
 }
 #rw-hud .rw-ping.good { color: #6dff9c; }
 #rw-hud .rw-ping.ok   { color: #ffd75e; }
@@ -342,6 +350,7 @@ export class HUD {
 
     // Ping, countdown, banner, hint, name-tag layer
     this._ping = mk(doc, 'div', 'rw-ping', this.el, '');
+    this._perf = mk(doc, 'div', 'rw-perf', this.el, ''); // V5 tier/FPS readout
     this._count = mk(doc, 'div', 'rw-count', this.el, '');
     this._banner = mk(doc, 'div', 'rw-banner', this.el);
     this._bannerText = mk(doc, 'div', 'rw-banner-text', this._banner, '');
@@ -374,7 +383,7 @@ export class HUD {
     this._c = {
       boost: -1, boostCls: 0, speed: -1, super: null, flip: null,
       blue: -1, orange: -1, clockTxt: '', clockOt: false, clockLow: false,
-      ping: -1, pingCls: '', count: -1, hintTxt: ''
+      ping: -1, pingCls: '', count: -1, hintTxt: '', perf: ''
     };
     this._lastPhase = null;
     this._otStart = -1;
@@ -579,6 +588,13 @@ export class HUD {
       b.classList.remove('show');
       this._bannerTimer = null;
     }, holdMs);
+  }
+
+  /** V5 §1: subtle bottom-right readout — active quality tier, plus FPS when the
+   *  settings toggle is on. main.js composes the text; '' hides it. Change-cached. */
+  setPerf(text) {
+    const t = text || '';
+    if (t !== this._c.perf) { this._c.perf = t; this._perf.textContent = t; }
   }
 
   showHint(text) {

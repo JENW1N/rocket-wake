@@ -1,11 +1,17 @@
-// Rocket Wake — pre-game lobby overlay (DESIGN.md §9 lobby.js).
+// Rocket Wake — PRIVATE-ROOM lobby overlay (DESIGN.md §9 lobby.js; V5 §3 role).
+//
+// V5: no longer the landing page — menu.js owns first contact. This overlay is
+// the room screen for PRIVATE matches (create/join by code) and freeplay config;
+// it shows the 4-letter room code so friends can join over the tailnet.
 //
 // Hand-rolled DOM, no framework, no top-level DOM access (import-safe in Node).
 // Renders from lobby state pushes ({ players, settings, phase } per protocol §7)
-// and emits user intent through three callbacks:
+// and emits user intent through callbacks:
 //   onJoinPrefs({ name, boat, team })  team: 'blue' | 'orange' | null (null = auto)
 //   onConfig(partial)                  host only; protocol `config` keys
 //   onStart()                          host only
+//   onLeave()                          optional (V5): "Menu" button → leaveRoom;
+//                                      the button only renders when provided
 //
 // NOTE the two wave knobs: the host panel's `waveIntensity` (0..2) is the MATCH
 // PHYSICS setting sent to the server; the visual `waveDetail` lives in settings.js.
@@ -76,14 +82,16 @@ function ballModeShort(mode) {
 }
 
 /**
- * createLobby({ root, onConfig, onStart, onJoinPrefs })
- *   → { el, setSelf(id), update(lobbyState), show(), hide(), destroy() }
+ * createLobby({ root, onConfig, onStart, onJoinPrefs, onLeave })
+ *   → { el, setSelf(id), update(lobbyState), setRoomCode(code),
+ *       show(), hide(), destroy() }
  *
  * setSelf: call with our player id from the `welcome` message. update: call with
- * every `lobby` push. The overlay auto-hides when phase leaves 'lobby' and
- * re-shows if it returns (rematch).
+ * every `lobby` push. setRoomCode: 4-letter private code (null/'' hides the
+ * chip; click copies it when the clipboard API exists). The overlay auto-hides
+ * when phase leaves 'lobby' and re-shows if it returns (rematch).
  */
-export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
+export function createLobby({ root, onConfig, onStart, onJoinPrefs, onLeave } = {}) {
   if (!root) throw new Error('createLobby: root element required');
   const doc = root.ownerDocument;
 
@@ -124,8 +132,37 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
   h1.append(el('span', 'rw-wordmark-a', 'Rocket'), el('span', 'rw-wordmark-b', ' Wake'));
   head.appendChild(h1);
   head.appendChild(el('p', 'rw-tagline', 'multiplayer boat soccer'));
+
+  // V5 room code chip — private-room invite code, click to copy.
+  const codeChip = el('button', 'rw-roomcode rw-hidden');
+  codeChip.type = 'button';
+  codeChip.title = 'click to copy';
+  codeChip.appendChild(el('span', 'rw-roomcode-label', 'room code'));
+  const codeText = el('span', 'rw-roomcode-code', '');
+  codeChip.appendChild(codeText);
+  codeChip.addEventListener('click', () => {
+    const nav = doc.defaultView?.navigator;
+    if (codeText.textContent && nav?.clipboard?.writeText) {
+      nav.clipboard.writeText(codeText.textContent).then(
+        () => {
+          codeChip.classList.add('rw-copied');
+          setTimeout(() => codeChip.classList.remove('rw-copied'), 900);
+        },
+        () => {} // clipboard denied — the code is right there to read anyway
+      );
+    }
+  });
+  head.appendChild(codeChip);
   head.appendChild(el('div', 'rw-wavedivider'));
   inner.appendChild(head);
+
+  // V5 back-to-menu button (leaveRoom) — only exists when the conductor wires it.
+  if (onLeave) {
+    const backBtn = el('button', 'rw-btn rw-btn-ghost rw-lobby-back', '‹ Menu');
+    backBtn.type = 'button';
+    backBtn.addEventListener('click', () => onLeave());
+    inner.insertBefore(backBtn, head);
+  }
 
   // MATCH STARTING transition flourish — hidden until the phase leaves 'lobby'
   const startFlash = el('div', 'rw-startflash rw-hidden');
@@ -542,6 +579,11 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
   return {
     el: overlay,
     update,
+    setRoomCode(code) {
+      const c = code ? String(code).toUpperCase() : '';
+      codeText.textContent = c;
+      codeChip.classList.toggle('rw-hidden', !c);
+    },
     setSelf(id) {
       selfId = id;
       const me = selfEntry();

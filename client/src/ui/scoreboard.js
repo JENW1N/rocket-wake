@@ -1,16 +1,22 @@
-// Rocket Wake — Tab-held scoreboard overlay.
+// Rocket Wake — Tab-held scoreboard overlay + V5 post-match screen.
 //
-//   const sb = new Scoreboard(rootEl /* defaults to #ui, else document.body */);
+//   const sb = new Scoreboard(rootEl /* defaults to #ui, else document.body */,
+//                             { onPlayAgain, onMenu } /* optional, V5 */);
 //   sb.update(stats)            // stats: { players: [...], score?: [blue, orange] } or a bare
 //                               // player array. Player row shape:
 //                               //   { name, team ('blue'|'orange'|0|1), goals, saves,
 //                               //     touches, ping, self?, bot? }
 //   sb.show(stats?) / sb.hide() / sb.setVisible(bool, stats?) / sb.visible
+//   sb.showFinal(stats?, { onPlayAgain, onMenu }?)  // V5 post-match: clickable
+//                               // PLAY AGAIN (re-queue same playlist) + MENU
+//   sb.setMmrDelta(delta)       // ranked "MMR +12" line (null/undefined hides)
+//   sb.clearFinal()             // back to the plain Tab-held overlay
 //   sb.destroy();
 //
-// main.js drives it from input.scoreboardHeld: setVisible(held, latestStats).
-// Rows are pooled and change-cached — holding Tab does zero DOM writes on
-// steady frames. No document/window access at module scope.
+// main.js drives the held mode from input.scoreboardHeld: setVisible(held, stats).
+// The conductor calls showFinal on matchEnd and setMmrDelta when the ranked
+// profile push lands. Rows are pooled and change-cached — holding Tab does zero
+// DOM writes on steady frames. No document/window access at module scope.
 
 import { TEAM_COLORS } from '../../../shared/constants.js';
 
@@ -89,6 +95,38 @@ const CSS = `
   text-align: center; font-size: 9px; letter-spacing: 2px;
   color: rgba(234, 246, 255, 0.3); padding-top: 2px;
 }
+/* --- V5 post-match mode --------------------------------------------- */
+#rw-scoreboard.final { pointer-events: auto; }
+#rw-scoreboard.final .rw-sb-foot { display: none; }
+#rw-scoreboard .rw-sb-mmr {
+  display: none; text-align: center; padding: 2px 0 6px;
+  font-size: 13px; font-weight: 800; letter-spacing: 3px;
+  font-variant-numeric: tabular-nums;
+}
+#rw-scoreboard .rw-sb-mmr.show { display: block; }
+#rw-scoreboard .rw-sb-mmr.pos { color: #6dff9c; text-shadow: 0 0 12px rgba(109, 255, 156, 0.45); }
+#rw-scoreboard .rw-sb-mmr.neg { color: #ff5d5d; text-shadow: 0 0 12px rgba(255, 93, 93, 0.4); }
+#rw-scoreboard .rw-sb-actions {
+  display: none; justify-content: center; gap: 12px; padding: 8px 0 4px;
+}
+#rw-scoreboard.final .rw-sb-actions { display: flex; }
+#rw-scoreboard .rw-sb-btn {
+  appearance: none; cursor: pointer; border-radius: 14px;
+  padding: 12px 26px; border: 2px solid rgba(150, 210, 255, 0.28);
+  font: 800 italic 15px/1.1 ${FONT}; letter-spacing: 2.5px; text-transform: uppercase;
+  color: #eaf6ff; background: rgba(150, 210, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 4px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1),
+    filter 0.15s ease, border-color 0.15s ease;
+}
+#rw-scoreboard .rw-sb-btn:hover { transform: translateY(-2px) scale(1.04); filter: brightness(1.12); }
+#rw-scoreboard .rw-sb-btn:active { transform: scale(0.96); }
+#rw-scoreboard .rw-sb-btn.again {
+  border-color: transparent; color: #04241c;
+  background: linear-gradient(180deg, #8df3dc, #59e0c2 48%, #23947c 55%, #2fae95);
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+#rw-scoreboard .rw-sb-btn.again:hover { border-color: transparent; }
 `;
 
 function injectStyle(doc) {
@@ -123,7 +161,7 @@ const COLS = ['PLAYER', 'GOALS', 'SAVES', 'TOUCHES', 'PING'];
 const EMPTY = [];
 
 export class Scoreboard {
-  constructor(root) {
+  constructor(root, opts = {}) {
     const doc = root ? root.ownerDocument
       : (typeof document !== 'undefined' ? document : null);
     if (!doc) throw new Error('Scoreboard requires a DOM document');
@@ -131,10 +169,13 @@ export class Scoreboard {
     injectStyle(doc);
     this._doc = doc;
     this._visible = false;
+    this._final = false;
+    this._onPlayAgain = opts.onPlayAgain || null;
+    this._onMenu = opts.onMenu || null;
 
     this.el = mk(doc, 'div', '', root);
     this.el.id = 'rw-scoreboard';
-    mk(doc, 'div', 'rw-sb-title', this.el, 'SCOREBOARD');
+    this._title = mk(doc, 'div', 'rw-sb-title', this.el, 'SCOREBOARD');
 
     this._secs = {};
     this._rows = { blue: [], orange: [] };
@@ -149,10 +190,22 @@ export class Scoreboard {
       const rowsBox = mk(doc, 'div', 'rw-sb-rows', sec);
       this._secs[team] = { scoreEl, rowsBox, lastScore: -1 };
     }
+
+    // V5 post-match extras — inert until showFinal()/setMmrDelta().
+    this._mmrEl = mk(doc, 'div', 'rw-sb-mmr', this.el, '');
+    const actions = mk(doc, 'div', 'rw-sb-actions', this.el);
+    this._againBtn = mk(doc, 'button', 'rw-sb-btn again', actions, 'PLAY AGAIN');
+    this._againBtn.type = 'button';
+    this._againBtn.addEventListener('click', () => { if (this._onPlayAgain) this._onPlayAgain(); });
+    this._menuBtn = mk(doc, 'button', 'rw-sb-btn', actions, 'MENU');
+    this._menuBtn.type = 'button';
+    this._menuBtn.addEventListener('click', () => { if (this._onMenu) this._onMenu(); });
+
     mk(doc, 'div', 'rw-sb-foot', this.el, 'HOLD TAB');
   }
 
   get visible() { return this._visible; }
+  get final() { return this._final; }
 
   show(stats) {
     if (stats) this.update(stats);
@@ -171,6 +224,46 @@ export class Scoreboard {
 
   setVisible(v, stats) {
     if (v) this.show(stats); else this.hide();
+  }
+
+  // --- V5 post-match mode --------------------------------------------------
+  // PLAY AGAIN re-queues the same playlist, MENU returns to the landing —
+  // both are conductor callbacks (this file never touches the net layer).
+  showFinal(stats, opts) {
+    if (opts) {
+      if (opts.onPlayAgain !== undefined) this._onPlayAgain = opts.onPlayAgain;
+      if (opts.onMenu !== undefined) this._onMenu = opts.onMenu;
+    }
+    if (!this._final) {
+      this._final = true;
+      this.el.classList.add('final');
+      this._title.textContent = 'FINAL';
+    }
+    this.show(stats);
+  }
+
+  /** Ranked MMR ± delta line (fed by the post-match profile push). null hides. */
+  setMmrDelta(delta) {
+    const n = Number(delta);
+    if (delta === null || delta === undefined || !Number.isFinite(n)) {
+      this._mmrEl.classList.remove('show', 'pos', 'neg');
+      this._mmrEl.textContent = '';
+      return;
+    }
+    const v = Math.round(n);
+    this._mmrEl.textContent = `RANKED MMR ${v >= 0 ? '+' : '−'}${Math.abs(v)}`;
+    this._mmrEl.classList.add('show');
+    this._mmrEl.classList.toggle('pos', v >= 0);
+    this._mmrEl.classList.toggle('neg', v < 0);
+  }
+
+  /** Leave post-match mode (also clears the MMR line); back to Tab-held duty. */
+  clearFinal() {
+    if (!this._final) return;
+    this._final = false;
+    this.el.classList.remove('final');
+    this._title.textContent = 'SCOREBOARD';
+    this.setMmrDelta(null);
   }
 
   // Accepts { players, score? } or a bare player array.

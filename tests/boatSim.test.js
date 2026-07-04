@@ -45,11 +45,11 @@ function run(st, env, n, inputFn = () => IN()) {
 }
 
 // Boat spawned at its exact buoyancy equilibrium (hull-point depth == design draft)
-// on calm water, then settled until it is quietly surface-borne. Optional z spawn
-// offset gives steering tests run-up room before the far wall.
-function settledOnWater(env, type = 'jetski', z = 0) {
+// on calm water, then settled until it is quietly surface-borne. Optional z/x spawn
+// offsets give technique tests run-up room clear of the walls and goal mouth.
+function settledOnWater(env, type = 'jetski', z = 0, x = 0) {
   const s = BOATS[type];
-  const st = createBoatState(type, { x: 0, y: -s.buoyPoints[0][1] - s.draft, z }, 0, 0);
+  const st = createBoatState(type, { x, y: -s.buoyPoints[0][1] - s.draft, z }, 0, 0);
   run(st, env, 240);
   expect(st.onSurface).toBe(true);
   expect(st.surface).toBe('water');
@@ -212,12 +212,20 @@ describe('double jump', () => {
 });
 
 describe('dodges', () => {
-  it('directional dodge ZEROES vertical velocity, then applies the horizontal impulse', () => {
+  // INTENTIONAL canon change (V5 §2): the old assertion "dodge zeroes vz" is NOT
+  // the RL rule. Researched rule (RocketSim Car.cpp FLIP_Z_DAMP_*, RLUtilities
+  // dodge.cc z_damping): vz is untouched at dodge start; during the flip it is
+  // damped ×(1−0.35) per 120 Hz tick — upward vz only inside the [0.15, 0.21] s
+  // window, downward vz through the whole 0.65 s phase (flips slow a fall).
+  it('directional dodge keeps vz at start; the canon damp window then kills it', () => {
     const env = makeEnv(0);
     const st = airborneState({ withFlip: true });
     st.body.vel.y = 7; st.body.vel.z = 12;
     step(st, env, IN({ jump: true, jumpPressed: true, pitch: -1 })); // front dodge
-    expect(st.body.vel.y).toBeCloseTo(-GRAVITY * DT, 9);  // zeroed at dodge start, then gravity
+    // No instant zero (FLIP_Z_DAMP_START = 0.15 s): vy just loses one gravity tick.
+    expect(st.body.vel.y).toBeCloseTo(7 - GRAVITY * DT, 9);
+    // Forward dodge WITH the motion gets no speed bonus (RocketSim
+    // FLIP_FORWARD_IMPULSE_MAX_SPEED_SCALE = 1): impulse is the flat base.
     expect(st.body.vel.z).toBeCloseTo(12 + MOVE.dodgeImpulse, 9);
     expect(st.body.vel.x).toBeCloseTo(0, 9);
     expect(st.dodge.active).toBe(true);
@@ -225,6 +233,22 @@ describe('dodges', () => {
     expect(st.hasFlip).toBe(false);
     // Front somersault: spin about body right at the dodge rate.
     expect(st.body.angVel.x).toBeCloseTo(MOVE.dodgeAngVel, 6);
+
+    // Ballistic until the damp window opens at 0.15 s (ticks 1..8 after the dodge).
+    run(st, env, 8);
+    expect(st.body.vel.y).toBeCloseTo(7 - 9 * GRAVITY * DT, 6);
+    // Window [0.15, 0.21) s: ×0.4225 per 60 Hz tick — upward vz ~99.6% gone.
+    run(st, env, 5);
+    expect(Math.abs(st.body.vel.y)).toBeLessThan(0.5);
+    // Downward vz keeps being damped for the rest of the phase: the fall stays
+    // arrested while the flip spins (canon "flips slow your fall").
+    run(st, env, 20);
+    expect(st.dodge.active).toBe(true);
+    expect(Math.abs(st.body.vel.y)).toBeLessThan(0.5);
+    // Phase over (0.65 s = dodgeDuration): gravity owns the boat again.
+    run(st, env, 15);
+    expect(st.dodge.active).toBe(false);
+    expect(st.body.vel.y).toBeLessThan(-1);
   });
 
   it('side dodge kicks toward the dodge side — the side steer/yaw +1 turns toward (−X)', () => {
@@ -239,7 +263,9 @@ describe('dodges', () => {
     step(right, makeEnv(0), IN({ jump: true, jumpPressed: true, steer: 1 }));
     expect(right.body.vel.x).toBeCloseTo(-MOVE.dodgeImpulse, 9);  // pilot's right = body −X
     expect(Math.abs(right.body.vel.z)).toBeLessThan(1e-9);
-    expect(right.body.vel.y).toBeCloseTo(-GRAVITY * DT, 9);       // vertical zeroed here too
+    // Canon: the impulse is horizontal-only and vz is untouched at dodge start —
+    // vy was 0, so only the gravity tick shows.
+    expect(right.body.vel.y).toBeCloseTo(-GRAVITY * DT, 9);
     // Barrel roll toward the dodge side: axis = +forward for a right dodge (+Y tips to −X).
     expect(right.body.angVel.z).toBeCloseTo(MOVE.dodgeAngVel, 6);
 
@@ -319,6 +345,290 @@ describe('flip cancel', () => {
     step(st2, env2, IN({ jump: true, jumpPressed: true, pitch: -1 }));
     step(st2, env2, IN());
     expect(st2.body.angVel.x).toBeCloseTo(MOVE.dodgeAngVel, 6);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// DESIGN-V5 §2 — RL dodge canon, technique by technique. Researched rules from
+// samuelpmish/RLUtilities (src/simulation/car.cc) and ZealanL/RocketSim
+// (src/RLConst.h, src/Sim/Car/Car.cpp); see the DODGE CANON block in boatSim.js.
+// ---------------------------------------------------------------------------
+
+// World body-up / body-right from the state quaternion (rotation-matrix columns).
+function upOf(st) {
+  const q = st.body.quat;
+  return {
+    x: 2 * (q.x * q.y - q.w * q.z),
+    y: 1 - 2 * (q.x * q.x + q.z * q.z),
+    z: 2 * (q.y * q.z + q.w * q.x)
+  };
+}
+function rightOf(st) {
+  const q = st.body.quat;
+  return {
+    x: 1 - 2 * (q.y * q.y + q.z * q.z),
+    y: 2 * (q.x * q.y + q.w * q.z),
+    z: 2 * (q.x * q.z - q.w * q.y)
+  };
+}
+const dot3 = (a, b) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+// Canon flip-axis tilt: RL pitches at 224 and rolls at 260 (FLIP_TORQUE_Y/X),
+// so an exactly-45° stick flips about atan2(260, 224) ≈ 49.27° off body-right.
+const DIAG_AXIS_RAD = Math.atan2(260, 224);
+
+// Air-roll-to-upright controller (deterministic bang-bang with stopping-distance
+// braking) — the scripted stand-in for a player holding air-roll to recover.
+// Returns the roll input for this tick.
+function rollUpright(st) {
+  const f = fwdOf(st);
+  const u = upOf(st);
+  const w = st.body.angVel;
+  const uy = u.y;
+  const spinF = dot3(w, f); // roll rate about body forward
+  if (uy > 0.996 && Math.abs(spinF) < 0.4) return 0; // settled
+  const angleToGo = Math.acos(Math.max(-1, Math.min(1, uy)));
+  const stopDist = (spinF * spinF) / (2 * 12); // brake margin under jetski roll torque 15
+  if (stopDist >= angleToGo) return spinF > 0 ? -1 : 1; // brake before overshooting
+  // d(u·Y)/dθ for roll +1 is (f×u)·Y: roll toward upright; kick through the
+  // gradient-dead inverted point in a fixed (deterministic) direction.
+  const grad = f.z * u.x - f.x * u.z; // (f×u)·Y
+  if (Math.abs(grad) < 0.02) return 1;
+  return grad > 0 ? 1 : -1;
+}
+
+describe('diagonal dodge (RL canon)', () => {
+  it('45° stick: diagonal impulse at 45°, flip axis torque-tilted ≈49.3° (within 45°±5°)', () => {
+    const env = makeEnv(0);
+    const st = airborneState({ withFlip: true });
+    // Stick 45° front-right: pitch forward + yaw right, equal magnitude.
+    step(st, env, IN({ jump: true, jumpPressed: true, pitch: -1, yaw: 1 }));
+    expect(st.dodge.active).toBe(true);
+    // Impulse: normalized stick → equal forward/side components, full magnitude,
+    // horizontal-only (side +1 kicks −X per the steering canon).
+    const c = MOVE.dodgeImpulse * Math.SQRT1_2;
+    expect(st.body.vel.z).toBeCloseTo(c, 6);
+    expect(st.body.vel.x).toBeCloseTo(-c, 6);
+    expect(Math.hypot(st.body.vel.x, st.body.vel.z)).toBeCloseTo(MOVE.dodgeImpulse, 6);
+    expect(st.body.vel.y).toBeCloseTo(-GRAVITY * DT, 9); // no vertical impulse
+    // Flip axis combines pitch (body right, +X here) and roll (body fwd, +Z)
+    // weighted 224:260 — atan2(260,224) = 49.27°, inside the spec's 45°±5°.
+    const a = st.dodge.axis;
+    const axisDeg = Math.atan2(a.z, a.x) * 180 / Math.PI;
+    expect(axisDeg).toBeGreaterThan(40);
+    expect(axisDeg).toBeLessThan(50);
+    expect(axisDeg).toBeCloseTo(DIAG_AXIS_RAD * 180 / Math.PI, 3);
+    // ...and the spin is genuinely combined pitch+roll at the dodge rate.
+    expect(st.body.angVel.x).toBeGreaterThan(0);
+    expect(st.body.angVel.z).toBeGreaterThan(0);
+    expect(Math.hypot(st.body.angVel.x, st.body.angVel.z)).toBeCloseTo(MOVE.dodgeAngVel, 6);
+  });
+
+  it('near-cardinal stick snaps: side components < 0.1 after normalize are dropped', () => {
+    // RLUtilities car.cc: if (fabs(dodge_dir[i]) < 0.1) dodge_dir[i] = 0 — and
+    // the direction is NOT renormalized, so the impulse shortens slightly.
+    const env = makeEnv(0);
+    const st = airborneState({ withFlip: true });
+    step(st, env, IN({ jump: true, jumpPressed: true, pitch: -1, yaw: 0.1 }));
+    const dz = 1 / Math.hypot(1, 0.1); // surviving forward component ≈ 0.995
+    expect(st.body.vel.x).toBeCloseTo(0, 12);                      // side snapped off
+    expect(st.body.vel.z).toBeCloseTo(MOVE.dodgeImpulse * dz, 6);  // un-renormalized
+    expect(st.body.angVel.x).toBeCloseTo(MOVE.dodgeAngVel, 6);     // pure front flip
+    expect(Math.abs(st.body.angVel.z)).toBeLessThan(1e-9);
+  });
+});
+
+describe('dodge impulse speed curve (RL canon)', () => {
+  // RLUtilities car.cc / RocketSim Car.cpp, s = |forward speed| / max:
+  //   with-motion forward:  ×1                      (FORWARD_..._SCALE = 1.0)
+  //   side (always):        ×(1 + 0.9·s)            (SIDE_..._SCALE    = 1.9)
+  //   against motion:       ×backDodgeMul·(1+1.5·s) (BACKWARD_..._SCALE = 2.5,
+  //                          our backDodgeMul stands in for RL's 16/15)
+  const SPEED = 20;
+  const S = SPEED / MOVE.maxSpeed;
+  const rig = (vz) => {
+    const st = airborneState({ withFlip: true });
+    st.body.vel.z = vz;
+    return st;
+  };
+
+  it('forward dodge WITH the motion gains nothing with speed (scale 1.0)', () => {
+    const still = rig(0);
+    step(still, makeEnv(0), IN({ jump: true, jumpPressed: true, pitch: -1 }));
+    const moving = rig(SPEED);
+    step(moving, makeEnv(0), IN({ jump: true, jumpPressed: true, pitch: -1 }));
+    expect(still.body.vel.z).toBeCloseTo(MOVE.dodgeImpulse, 9);
+    expect(moving.body.vel.z - SPEED).toBeCloseTo(MOVE.dodgeImpulse, 9); // same gain
+  });
+
+  it('side dodge at speed gains the ×(1 + 0.9·s) side curve', () => {
+    const st = rig(SPEED);
+    step(st, makeEnv(0), IN({ jump: true, jumpPressed: true, steer: 1 }));
+    expect(st.body.vel.x).toBeCloseTo(-MOVE.dodgeImpulse * (1 + 0.9 * S), 6);
+    expect(st.body.vel.z).toBeCloseTo(SPEED, 6); // forward untouched by a pure side dodge
+  });
+
+  it('back dodge against the motion gains ×backDodgeMul·(1 + 1.5·s) — the half-flip brake', () => {
+    const st = rig(SPEED);
+    step(st, makeEnv(0), IN({ jump: true, jumpPressed: true, pitch: 1 }));
+    const kick = MOVE.dodgeImpulse * MOVE.backDodgeMul * (1 + 1.5 * S);
+    expect(st.body.vel.z).toBeCloseTo(SPEED - kick, 6);
+  });
+
+  it('forward dodge while REVERSING gets the same anti-velocity bonus (canon: the rule is against-motion, not stick-back)', () => {
+    const st = rig(-SPEED);
+    step(st, makeEnv(0), IN({ jump: true, jumpPressed: true, pitch: -1 }));
+    const kick = MOVE.dodgeImpulse * MOVE.backDodgeMul * (1 + 1.5 * S);
+    expect(st.body.vel.z).toBeCloseTo(-SPEED + kick, 6);
+  });
+});
+
+describe('flip cancel — pitch only (RL canon)', () => {
+  it('cancelling a diagonal flip kills the pitch spin, the roll/side spin continues', () => {
+    const env = makeEnv(0);
+    const st = airborneState({ withFlip: true });
+    // Diagonal via steer (steer carries no air torque, so the spin is purely
+    // the flip's own — same dodge side semantics as yaw per the steering canon).
+    step(st, env, IN({ jump: true, jumpPressed: true, pitch: -1, steer: 1 }));
+    const rollSpin0 = st.body.angVel.z; // roll part (about body fwd = +Z here)
+    expect(st.body.angVel.x).toBeGreaterThan(1);
+    expect(rollSpin0).toBeGreaterThan(1);
+    step(st, env, IN({ pitch: 1 })); // hold opposite pitch — canon cancel
+    // Pitch component dead, roll component alive — asserted about the BODY axes
+    // (the frame the canon rule speaks in; the hull rotated a tick meanwhile).
+    const w = st.body.angVel;
+    expect(Math.abs(dot3(w, rightOf(st)))).toBeLessThan(1e-9);          // pitch rate gone
+    expect(dot3(w, fwdOf(st))).toBeCloseTo(rollSpin0, 6);               // roll spins on
+    expect(st.dodge.active).toBe(true); // the dodge itself continues
+  });
+});
+
+describe('half-flip (RL canon technique)', () => {
+  it('back-dodge → cancel near 180° → air-roll 180° ends forward-facing (≤25°) and upright', () => {
+    const env = makeEnv(0);
+    const st = airborneState({ withFlip: true });
+    // Phase machine mirroring the player inputs (Dignitas half-flip guide):
+    // back dodge, let it pitch ~180°, cancel hard, then air-roll to upright.
+    let cancelTicks = 0;
+    for (let i = 0; i < 180; i++) {
+      let input;
+      if (i === 0) {
+        input = IN({ jump: true, jumpPressed: true, pitch: 1 }); // back dodge
+      } else if (cancelTicks === 0 && fwdOf(st).z > -0.995) {
+        input = IN(); // riding the backflip to within ~6° of a full 180°
+      } else if (cancelTicks < 3) {
+        cancelTicks += 1;
+        input = IN({ pitch: -1 }); // flip cancel: opposite pitch
+      } else {
+        input = IN({ roll: rollUpright(st) }); // air-roll 180° to upright
+      }
+      step(st, env, input);
+      st.body.pos.y = 15; st.body.vel.y = 0; // pinned aloft (see coastAloft)
+    }
+    const f = fwdOf(st);
+    const u = upOf(st);
+    const cos25 = Math.cos(25 * Math.PI / 180);
+    // Forward-facing for a half-flip = facing the back-dodge travel direction
+    // (−Z from a +Z start): the boat turned 180° using half a flip.
+    expect(f.z).toBeLessThan(-cos25);
+    expect(u.y).toBeGreaterThan(cos25);
+    // And it braked/reversed hard along −Z (the back dodge impulse did land).
+    expect(st.body.vel.z).toBeLessThan(-MOVE.dodgeImpulse * 0.8);
+  });
+});
+
+describe('speed flip (RL canon technique)', () => {
+  const clamp1 = (v) => Math.max(-1, Math.min(1, v));
+
+  // Post-dodge recovery a player performs on the sticks: brake the residual roll
+  // spin, then level roll AND pitch back to planing trim for a clean touchdown.
+  // (Pitch input is canon-locked while the flip runs, so the pitch term only
+  // bites once the dodge's torque phase ends — exactly like RL.)
+  function trim(st) {
+    const f = fwdOf(st);
+    const u = upOf(st);
+    const w = st.body.angVel;
+    const spinF = dot3(w, fwdOf(st));
+    const noseDownRate = dot3(w, rightOf(st));
+    const rollErr = f.z * u.x - f.x * u.z; // (f×u)·Y: + ⇔ roll +1 rights the boat
+    return {
+      roll: clamp1(4 * rollErr - 0.6 * spinF),
+      pitch: clamp1(6 * (0.05 - f.y) + 2.5 * noseDownRate)
+    };
+  }
+
+  // Diagonal front dodge + instant cancel + roll/pitch recovery, boosting through —
+  // must out-run the boost-only control over the same 2 s window, staying low.
+  // Course: x=−15 lane (clear of the goal mouth), z from −58 (fits the arena).
+  function windowRun(doFlip) {
+    const env = makeEnv(0);
+    const st = settledOnWater(env, 'jetski', -58, -15);
+    // Identical run-up past the throttle cap — the speed-flip regime (an RL
+    // speed flip is a from-speed/kickoff technique, not a standstill one).
+    run(st, env, 55, () => IN({ throttle: 1, boost: true }));
+    const z0 = st.body.pos.z;
+    const y0 = st.body.pos.y;
+    let maxY = -Infinity;
+    for (let i = 0; i < 120; i++) {
+      const base = { throttle: 1, boost: true };
+      let input;
+      if (!doFlip) {
+        input = IN(base);
+      } else if (i === 0) {
+        input = IN({ ...base, jump: true, jumpPressed: true });
+      } else if (i === 3) {
+        // The speed-flip stick: mostly forward, just enough side (0.3) that the
+        // cancelled flip leaves a roll to unwind instead of a nose-plant.
+        input = IN({ ...base, jump: true, jumpPressed: true, pitch: -1, yaw: 0.3 });
+      } else if (i > 3 && i <= 8) {
+        // Instant flip cancel + immediate roll brake.
+        const t = trim(st);
+        input = IN({ ...base, pitch: 1, roll: t.roll });
+      } else if (i > 8) {
+        input = IN({ ...base, pitch: trim(st).pitch, roll: trim(st).roll });
+      } else {
+        input = IN(base);
+      }
+      step(st, env, input);
+      if (st.body.pos.y > maxY) maxY = st.body.pos.y;
+    }
+    return { gain: st.body.pos.z - z0, rise: maxY - y0, drop: y0 - st.body.pos.y };
+  }
+
+  it('beats the boost-only run over 2 s with height loss < 1 m', () => {
+    const flip = windowRun(true);
+    const drive = windowRun(false);
+    expect(flip.gain).toBeGreaterThan(drive.gain);   // net faster than boost-only (~+9 m)
+    expect(flip.drop).toBeLessThan(1);               // height loss < 1 m (back on the water)
+    expect(flip.rise).toBeLessThan(3);               // stays low — a flip, not an aerial
+  });
+});
+
+describe('tornado spin (RL canon)', () => {
+  it('2 s of air-roll + pitch reaches ≥0.9·maxAngVel on a combined roll+pitch axis and holds it', () => {
+    const env = makeEnv(0);
+    const st = airborneState({});
+    const probe = [];
+    for (let i = 0; i < 120; i++) {
+      step(st, env, IN({ roll: 1, pitch: -1 })); // corkscrew: air-roll + pitch held
+      st.body.pos.y = 15; st.body.vel.y = 0;     // pinned aloft
+      if (i === 59 || i === 119) {
+        const f = fwdOf(st);
+        const u = upOf(st);
+        const r = { x: u.y * f.z - u.z * f.y, y: u.z * f.x - u.x * f.z, z: u.x * f.y - u.y * f.x }; // up×fwd = right
+        const w = st.body.angVel;
+        probe.push({
+          mag: Math.hypot(w.x, w.y, w.z),
+          pitchPart: Math.abs(dot3(w, r)),
+          rollPart: Math.abs(dot3(w, f))
+        });
+      }
+    }
+    for (const p of probe) {
+      expect(p.mag).toBeGreaterThanOrEqual(0.9 * MOVE.maxAngVel); // at and holding the cap
+      expect(p.pitchPart).toBeGreaterThan(0.25 * p.mag);          // genuinely combined axis:
+      expect(p.rollPart).toBeGreaterThan(0.25 * p.mag);           // roll AND pitch stacked
+    }
   });
 });
 

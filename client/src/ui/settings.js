@@ -3,24 +3,35 @@
 // `settings` is a reactive store persisted to localStorage "rw.settings".
 // The store is import-safe in plain Node (all localStorage/document access is
 // guarded or deferred); DOM work happens only inside createPauseMenu()/applyTheme().
+//
+// V5 quality surface (DESIGN-V5 §1) — the exact keys the main.js governor reads:
+//   'quality'    ∈ 'auto' | 'low' | 'med' | 'high' (QUALITY_OPTIONS). DEFAULT
+//                'auto': the rolling-frame-time governor picks the tier freely
+//                (including the internal 'potato' floor, which is never a
+//                settings value). An explicit low/med/high PINS the ceiling —
+//                the governor may step DOWN from it under load but never above.
+//   'fpsReadout' boolean — HUD frame-rate + active-tier readout toggle.
+// Both persist in localStorage "rw.settings" and fire subscribe(key, value).
 
 import { TEAM_COLORS, AUDIO } from '../../../shared/constants.js';
 
 const STORAGE_KEY = 'rw.settings';
 
-export const QUALITY_LEVELS = Object.freeze(['low', 'med', 'high']);
+export const QUALITY_LEVELS = Object.freeze(['low', 'med', 'high']); // renderer tiers (pinnable)
+export const QUALITY_OPTIONS = Object.freeze(['auto', ...QUALITY_LEVELS]); // settings values
 export const FOV_MIN = 60;
 export const FOV_MAX = 110;
 export const WAVE_DETAIL_MAX = 2;
 
 export const SETTINGS_DEFAULTS = Object.freeze({
-  quality: 'med',       // 'low' | 'med' | 'high' (main.js maps to renderer preset)
+  quality: 'auto',      // 'auto' | 'low' | 'med' | 'high' (V5: auto-governor is the default)
   fov: 75,              // degrees, FOV_MIN..FOV_MAX
   cameraShake: true,
   waveDetail: 1,        // VISUAL wave detail scale 0..2 — never physics (that's the lobby host setting)
   colorblind: false,    // blue/orange → cyan/magenta (TEAM_COLORS.colorblind)
   name: '',
   pingGraph: false,
+  fpsReadout: false,    // V5: HUD FPS + quality-tier readout
   // V2 — audio.js reads these (AUDIO constants are the factory defaults)
   'audio.master': AUDIO.master,
   'audio.sfx': AUDIO.sfx,
@@ -37,7 +48,7 @@ function clampNum(v, lo, hi, fallback) {
 function sanitize(key, value) {
   switch (key) {
     case 'quality':
-      return QUALITY_LEVELS.includes(value) ? value : SETTINGS_DEFAULTS.quality;
+      return QUALITY_OPTIONS.includes(value) ? value : SETTINGS_DEFAULTS.quality;
     case 'fov':
       return Math.round(clampNum(value, FOV_MIN, FOV_MAX, SETTINGS_DEFAULTS.fov));
     case 'waveDetail':
@@ -45,6 +56,7 @@ function sanitize(key, value) {
     case 'cameraShake':
     case 'colorblind':
     case 'pingGraph':
+    case 'fpsReadout':
     case 'replay.enabled':
       return !!value;
     case 'audio.master':
@@ -142,7 +154,7 @@ export function applyTheme(doc) {
 // Pause menu
 // ---------------------------------------------------------------------------
 
-const QUALITY_LABELS = { low: 'Low', med: 'Medium', high: 'High' };
+const QUALITY_LABELS = { auto: 'Auto (recommended)', low: 'Low', med: 'Medium', high: 'High' };
 
 const ACTION_LABELS = {
   throttle: 'Throttle / pitch down',
@@ -240,13 +252,13 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   settingsSection.appendChild(el('h3', 'rw-section-title', 'Settings'));
 
   const qualitySelect = el('select', 'rw-select');
-  for (const q of QUALITY_LEVELS) {
+  for (const q of QUALITY_OPTIONS) {
     const opt = el('option', null, QUALITY_LABELS[q]);
     opt.value = q;
     qualitySelect.appendChild(opt);
   }
   qualitySelect.addEventListener('change', () => settings.set('quality', qualitySelect.value));
-  settingsSection.appendChild(row('Quality preset', qualitySelect));
+  settingsSection.appendChild(row('Quality preset', qualitySelect, 'auto adapts to your frame rate'));
 
   const fovWrap = el('div', 'rw-sliderwrap');
   const fovSlider = el('input', 'rw-range');
@@ -271,6 +283,8 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   settingsSection.appendChild(row('Colorblind palette', colorblindToggle, 'cyan / magenta teams'));
   const pingToggle = makeToggle('pingGraph');
   settingsSection.appendChild(row('Ping graph', pingToggle));
+  const fpsToggle = makeToggle('fpsReadout');
+  settingsSection.appendChild(row('FPS readout', fpsToggle, 'frame rate + active quality tier'));
   const replayToggle = makeToggle('replay.enabled');
   settingsSection.appendChild(row('Goal replays', replayToggle, 'cinematic replay after every goal'));
 
@@ -415,6 +429,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     shakeToggle.checked = settings.get('cameraShake');
     colorblindToggle.checked = settings.get('colorblind');
     pingToggle.checked = settings.get('pingGraph');
+    fpsToggle.checked = settings.get('fpsReadout');
     replayToggle.checked = settings.get('replay.enabled');
     const wd = settings.get('waveDetail');
     if (doc.activeElement !== waveSlider) waveSlider.value = String(wd);

@@ -15,6 +15,20 @@
 //
 // Team identity on real models stays classy: a thin glowing rub-rail strip
 // hugging each hull side + the team pennant. The model textures dominate.
+//
+// V5 (DESIGN-V5 §1):
+//  • model.glb assets are meshopt-compressed (EXT_meshopt_compression +
+//    KHR_mesh_quantization) — the decoder ships inside three
+//    (three/addons/libs/meshopt_decoder.module.js), no external fetch.
+//    Quantized attributes are converted to plain Float32 BEFORE any baking
+//    math (toFloatAttributes): three's BufferAttribute.setXYZ renormalizes
+//    writes into integer attributes, so applyMatrix4/scale on them would
+//    CLAMP world-space meters into the int range and destroy the hull.
+//  • setBoatQuality(tier) — governor knob. 'low'/'potato' bind ONLY the
+//    512-px diffuse (<type>/diffuse-512.jpg): no normal/roughness/metalness
+//    maps, one small texture upload. 'med'/'high' bind the full PBR set.
+//    Texture sets are cached per profile; the shared per-type material is
+//    retargeted in place, so already-spawned boats follow the tier switch.
 
 import {
   ACESFilmicToneMapping, BoxGeometry, BufferAttribute, BufferGeometry,
@@ -561,6 +575,34 @@ export function createBoatMesh(type, teamColorHex) {
 const modelCache = new Map();   // type -> Promise<{geometry, material, railGeoms, sternRailY}>
 const warnedModels = new Set();
 
+// --- V5 texture tiers -------------------------------------------------------
+// 'full' = diffuse.jpg + normal/roughness/metallic; 'lite' = diffuse-512.jpg
+// only. Sets are cached per (type, profile) so tier toggles never re-download.
+const textureSetCache = new Map(); // `${type}:${profile}` -> Promise<textures>
+let liteTextures = false;          // current profile flag
+let texEpoch = 0;                  // stale-swap guard for rapid tier flips
+
+/**
+ * Governor knob ('potato'|'low'|'med'|'high'). LOW/potato rebind every cached
+ * boat material to the 512 diffuse alone; MED/high restore the full PBR set.
+ * Safe pre-load and in Node (no-ops); async rebinds are epoch-guarded.
+ */
+export function setBoatQuality(tier) {
+  const t = String(tier).toLowerCase();
+  const lite = t === 'low' || t === 'potato';
+  if (lite === liteTextures) return;
+  liteTextures = lite;
+  const epoch = ++texEpoch;
+  if (!isBrowser()) return;
+  for (const [type, promise] of modelCache) {
+    promise
+      .then((asset) => loadTextureSet(type).then((textures) => {
+        if (epoch === texEpoch) applyTextureSet(asset, textures);
+      }))
+      .catch(() => {}); // model never loaded — nothing to retexture
+  }
+}
+
 function warnModelOnce(type, err) {
   if (warnedModels.has(type)) return;
   warnedModels.add(type);
@@ -585,31 +627,63 @@ async function loadModel(type) {
     loadModelGeometry(type, def),
     loadTextureSet(type)
   ]);
-  // Wrap mode follows the UV source: authored TEXCOORD_0 is a [0,1] atlas
-  // (clamp — repeating would bleed opposite island edges into each other at
-  // the borders), while the box-projected fallback tiles in hull-metres.
-  const wrap = geometry.userData.uvBoxProjected ? RepeatWrapping : ClampToEdgeWrapping;
-  for (const t of [textures.map, textures.normalMap, textures.roughnessMap, textures.metalnessMap]) {
-    if (t) { t.wrapS = wrap; t.wrapT = wrap; }
-  }
-  const material = buildModelMaterial(textures);
+  const material = new MeshStandardMaterial({
+    color: 0xffffff,
+    envMapIntensity: 1.2 // scene.environment set by main.js
+  });
   const { railGeoms, sternRailY } = extractRails(geometry, def.hitbox[0] / 2);
-  return { geometry, material, railGeoms, sternRailY };
+  const asset = { geometry, material, railGeoms, sternRailY };
+  applyTextureSet(asset, textures);
+  return asset;
+}
+
+// Bind a texture set onto the asset's shared material (initial load AND V5
+// tier swaps). Wrap mode follows the UV source: authored TEXCOORD_0 is a
+// [0,1] atlas (clamp — repeating would bleed opposite island edges into each
+// other at the borders), while the box-projected fallback tiles in
+// hull-metres. With maps present the scalars are multipliers (glTF
+// convention) — keep them 1; without maps fall back to sane gel-coat values.
+function applyTextureSet(asset, t) {
+  const wrap = asset.geometry.userData.uvBoxProjected ? RepeatWrapping : ClampToEdgeWrapping;
+  for (const tex of [t.map, t.normalMap, t.roughnessMap, t.metalnessMap]) {
+    if (tex) { tex.wrapS = wrap; tex.wrapT = wrap; }
+  }
+  const m = asset.material;
+  m.map = t.map || null;
+  m.normalMap = t.normalMap || null;
+  m.roughnessMap = t.roughnessMap || null;
+  m.metalnessMap = t.metalnessMap || null;
+  m.roughness = t.roughnessMap ? 1 : 0.48;
+  m.metalness = t.metalnessMap ? 1 : 0.06;
+  m.needsUpdate = true; // map slots changed null↔set ⇒ program recompile
 }
 
 // Load the GLB, bake node transforms, orient bow to +Z, scale so model length
 // == hitbox length EXACTLY, seat the keel on the hitbox floor. All baked into
 // the geometry once, so instances are plain clones with identity transforms.
 async function loadModelGeometry(type, def) {
-  // lazy: GLTFLoader (three/addons) only ever touches the bundle in-browser
-  const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-  const gltf = await new GLTFLoader().loadAsync(`${MODEL_URL_BASE}${type}/model.glb`);
+  // lazy: GLTFLoader + the meshopt decoder (both three/addons) only ever
+  // touch the bundle in-browser. V5 GLBs require EXT_meshopt_compression.
+  const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
+    import('three/addons/loaders/GLTFLoader.js'),
+    import('three/addons/libs/meshopt_decoder.module.js')
+  ]);
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  const gltf = await loader.loadAsync(`${MODEL_URL_BASE}${type}/model.glb`);
   gltf.scene.updateMatrixWorld(true);
   let source = null;
   gltf.scene.traverse((o) => { if (!source && o.isMesh) source = o; });
   if (!source) throw new Error(`model.glb for "${type}" contains no mesh`);
 
   const geo = source.geometry;
+  // V5: KHR_mesh_quantization attributes arrive as normalized/integer
+  // BufferAttributes. Convert to Float32 FIRST — setXYZ on an integer
+  // attribute renormalizes (and clamps) writes, so the applyMatrix4/scale/
+  // translate baking below would wreck the hull. get*() denormalizes, so
+  // this read-out is exact; the node's dequant transform is part of
+  // matrixWorld and is baked in the next line. No-op for float GLBs.
+  toFloatAttributes(geo);
   geo.applyMatrix4(source.matrixWorld); // bake the node hierarchy transform
 
   const tune = MODEL_TUNE[type] || { yawOffset: 0, yOffset: 0, extraScale: 1 };
@@ -649,6 +723,24 @@ async function loadModelGeometry(type, def) {
   return geo;
 }
 
+// V5: lossless float promotion of quantized/normalized attributes (see call
+// site in loadModelGeometry). One pass per attribute, load-time only.
+function toFloatAttributes(geo) {
+  for (const name of ['position', 'normal', 'uv']) {
+    const a = geo.attributes[name];
+    if (!a) continue;
+    if (a.array instanceof Float32Array && !a.normalized) continue;
+    const size = a.itemSize;
+    const out = new Float32Array(a.count * size);
+    for (let i = 0; i < a.count; i++) {
+      out[i * size] = a.getX(i);
+      if (size > 1) out[i * size + 1] = a.getY(i);
+      if (size > 2) out[i * size + 2] = a.getZ(i);
+    }
+    geo.setAttribute(name, new BufferAttribute(out, size));
+  }
+}
+
 // Per-vertex tri-planar projection: each vertex picks the plane of its
 // dominant normal axis. Seams land where surfaces turn — invisible under
 // detail-scale boat textures, and it gives normal/roughness maps real UVs.
@@ -671,13 +763,34 @@ function generateBoxUVs(geo, uvScale) {
   geo.setAttribute('uv', new BufferAttribute(uv, 2));
 }
 
-async function loadTextureSet(type) {
+// Resolve the texture set for the CURRENT profile (V5): cached per
+// (type, profile) so governor tier flips never re-download anything.
+function loadTextureSet(type) {
+  const profile = liteTextures ? 'lite' : 'full';
+  const key = `${type}:${profile}`;
+  let p = textureSetCache.get(key);
+  if (!p) {
+    p = fetchTextureSet(type, profile);
+    p.catch(() => {}); // consumers attach their own catch; keep the slot quiet
+    textureSetCache.set(key, p);
+  }
+  return p;
+}
+
+async function fetchTextureSet(type, profile) {
   const loader = new TextureLoader();
   // individual texture 404s degrade gracefully instead of killing the model
   const grab = (name) => loader.loadAsync(`${MODEL_URL_BASE}${type}/${name}`).catch(() => null);
-  const [map, normalMap, roughnessMap, metalnessMap] = await Promise.all([
-    grab('diffuse.jpg'), grab('normal.png'), grab('roughness.png'), grab('metallic.png')
-  ]);
+  let map, normalMap = null, roughnessMap = null, metalnessMap = null;
+  if (profile === 'lite') {
+    // LOW/potato: 512-px diffuse only (fall back to the full diffuse if the
+    // small one is missing) — no normal/roughness/metalness maps at all.
+    map = (await grab('diffuse-512.jpg')) || (await grab('diffuse.jpg'));
+  } else {
+    [map, normalMap, roughnessMap, metalnessMap] = await Promise.all([
+      grab('diffuse.jpg'), grab('normal.png'), grab('roughness.png'), grab('metallic.png')
+    ]);
+  }
   if (map) map.colorSpace = SRGBColorSpace;
   for (const t of [map, normalMap, roughnessMap, metalnessMap]) {
     // glTF UV convention: v=0 is the TOP of the image and images upload
@@ -689,21 +802,6 @@ async function loadTextureSet(type) {
     if (t) t.flipY = false;
   }
   return { map, normalMap, roughnessMap, metalnessMap };
-}
-
-function buildModelMaterial(t) {
-  return new MeshStandardMaterial({
-    color: 0xffffff,
-    map: t.map || null,
-    normalMap: t.normalMap || null,
-    roughnessMap: t.roughnessMap || null,
-    metalnessMap: t.metalnessMap || null,
-    // with maps present the scalars are multipliers (glTF convention) —
-    // keep them 1; without maps fall back to sane gel-coat values
-    roughness: t.roughnessMap ? 1 : 0.48,
-    metalness: t.metalnessMap ? 1 : 0.06,
-    envMapIntensity: 1.2 // scene.environment set by main.js
-  });
 }
 
 // Trace the sheer line (deck edge at the hull's widest x) along z on the baked
