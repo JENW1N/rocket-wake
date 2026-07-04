@@ -1298,6 +1298,83 @@
   gap: 12px;
 }
 
+/* --- Cover-art mode tiles (John's key art + badge overlays) ----------- */
+
+.rw-modetile {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 1.85 / 1;
+  padding: 0;
+  border-radius: 18px;
+  border: 2px solid color-mix(in srgb, var(--rw-cyan, #00d4ff) 30%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform .16s cubic-bezier(.34, 1.56, .64, 1), border-color .16s ease, box-shadow .16s ease;
+}
+
+.rw-modetile-art {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  transition: transform .25s ease;
+}
+
+.rw-modetile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, transparent 55%, rgba(3, 20, 34, .55) 100%);
+  pointer-events: none;
+}
+
+.rw-modetile-badge {
+  position: relative;
+  z-index: 1;
+  width: 58%;
+  max-width: 220px;
+  filter: drop-shadow(0 5px 10px rgba(0, 0, 0, .55));
+  pointer-events: none;
+  user-select: none;
+}
+
+.rw-modetile .rw-playbtn-mode {
+  position: absolute;
+  z-index: 1;
+  right: 10px;
+  bottom: 8px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(3, 20, 34, .72);
+  border: 1px solid color-mix(in srgb, var(--rw-cyan, #00d4ff) 45%, transparent);
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+
+.rw-modetile:hover {
+  transform: scale(1.045) rotate(-.4deg);
+  border-color: var(--rw-cyan, #00d4ff);
+  box-shadow: 0 8px 30px rgba(0, 212, 255, .25);
+}
+
+.rw-modetile:hover .rw-modetile-art {
+  transform: scale(1.06);
+}
+
+.rw-modetile:active {
+  transform: scale(.965);
+}
+
+.rw-modetile.rw-playbtn-ranked {
+  border-color: color-mix(in srgb, var(--rw-gold) 60%, transparent);
+}
+
+.rw-modetile.rw-playbtn-ranked:hover {
+  box-shadow: 0 8px 30px color-mix(in srgb, var(--rw-gold) 30%, transparent);
+}
+
 /* ranked flavor — gold trim on the queue buttons */
 .rw-playbtn-ranked {
   border-color: color-mix(in srgb, var(--rw-gold) 55%, transparent);

@@ -136,10 +136,18 @@ export function createMenu({
   const qRow = el('div', 'rw-menu-qrow');
   playGrid.appendChild(qRow);
   const qBtns = [];
+  // John's key art + mode badges (drop-in replaceable: client/assets/covers/*).
+  const COVERS = { 1: 'duel.jpg', 2: 'doubles.jpg', 3: 'standard.jpg' };
   for (const size of TEAM_SIZES) {
-    const b = el('button', 'rw-playbtn rw-playbtn-q');
+    const b = el('button', 'rw-playbtn rw-playbtn-q rw-modetile');
     b.type = 'button';
-    b.append(el('span', 'rw-playbtn-big', `${size}v${size}`),
+    const art = el('div', 'rw-modetile-art');
+    art.style.backgroundImage = `url(/covers/${COVERS[size]})`;
+    const badge = el('img', 'rw-modetile-badge');
+    badge.src = `/covers/badges/${size}v${size}.png`;
+    badge.alt = `${size}v${size}`;
+    badge.draggable = false;
+    b.append(art, badge,
       el('span', 'rw-playbtn-sub rw-playbtn-mode', 'casual'));
     b.addEventListener('click', () => onQueue?.(playlistId(size, ranked), ranked));
     qRow.appendChild(b);
