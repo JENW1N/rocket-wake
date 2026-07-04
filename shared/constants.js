@@ -261,16 +261,29 @@ export const AUDIO = {
 // ({ p, t, f, r, pen, eng }), validated server-side by clamping. Hull paints
 // multiply the model texture (white = factory livery). Trim shows in the garage;
 // matches keep team-colored trim for readability.
+// V6 §2 (RL paint rework, John): per-TEAM loadouts with team-locked primary
+// grids — the blue-team boat literally cannot be painted orange. Wire format:
+// { blue: {pri, acc, fin}, orange: {pri, acc, fin}, r, pen, eng } — all indices
+// into these catalogs, validated server-side by clamping.
 export const STYLE = Object.freeze({
-  paints: Object.freeze([0xffffff, 0xdfe6ea, 0x9fb2bd, 0x53616c, 0x22303a,
-    0xff8a3d, 0xffc14d, 0x59d6a8, 0x35c4e8, 0x2277ff, 0x8a6cff, 0xff5d8a]),
-  trims: Object.freeze([0x00d4ff, 0xff8a3d, 0xffffff, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x22303a]),
+  teamPaints: Object.freeze({
+    blue: Object.freeze([0x2277ff, 0x35c4e8, 0x00d4ff, 0x1b4fd8, 0x123a8c, 0x59d6a8,
+      0x2aa8a0, 0x7fe7ff, 0x8a6cff, 0x4d5fd0, 0x0e2a5c, 0xdfe9f5]),
+    orange: Object.freeze([0xff7722, 0xff8a3d, 0xffb066, 0xe05a12, 0xb84a10, 0xffc14d,
+      0xffe14d, 0xff5d3d, 0xd83a2a, 0xa03415, 0x7a2c0c, 0xf7e3cf])
+  }),
+  accents: Object.freeze([0xffffff, 0x22303a, 0xdfe6ea, 0xffe14d, 0x59d6a8, 0x35c4e8,
+    0xff5d8a, 0x8a6cff, 0x00d4ff, 0xff8a3d, 0x123a8c, 0x4a1b0c]),
   finishes: Object.freeze(['gloss', 'matte', 'flake']),
   trails: Object.freeze([0xffffff, 0x00d4ff, 0xff8a3d, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x2277ff]),
   pennants: Object.freeze(['stripes', 'shark', 'wave', 'skull', 'bolt', 'anchor']),
   engines: Object.freeze(['sport', 'deep', 'classic'])
 });
-export const DEFAULT_STYLE = Object.freeze({ p: 0, t: 0, f: 0, r: 0, pen: 0, eng: 0 });
+export const DEFAULT_STYLE = Object.freeze({
+  blue: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
+  orange: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
+  r: 0, pen: 0, eng: 0
+});
 
 export const TEAMS = Object.freeze({ blue: 0, orange: 1 });
 export const TEAM_COLORS = Object.freeze({

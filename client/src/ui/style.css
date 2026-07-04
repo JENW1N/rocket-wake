@@ -2319,3 +2319,7 @@
   letter-spacing: .5px;
   pointer-events: auto;
 }
+
+/* RL paint: team toggle pills */
+.rw-team-blue.rw-on { background: rgba(34, 119, 255, .3); border-color: #2277ff; box-shadow: 0 0 12px rgba(34, 119, 255, .35); }
+.rw-team-orange.rw-on { background: rgba(255, 119, 34, .3); border-color: #ff7722; box-shadow: 0 0 12px rgba(255, 119, 34, .35); }

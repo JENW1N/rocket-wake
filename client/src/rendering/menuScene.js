@@ -89,21 +89,23 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
   }
 
   let heroStyle = null;
+  let heroTeam = 'blue';   // garage preview team (RL: VIEW ORANGE CAR)
+  function restyleHero() {
+    if (slots[0] && heroStyle) applyBoatStyle(slots[0].group, heroStyle, { team: heroTeam, inMatch: false });
+  }
   function setBoat(type, style = heroStyle) {
     if (!BOATS[type]) return;
     heroStyle = style ?? heroStyle;
-    if (slots[0] && slots[0].type === type && !slots[0].drop.falling) {
-      if (heroStyle) applyBoatStyle(slots[0].group, heroStyle, { inMatch: false });
-      return;
-    }
+    if (slots[0] && slots[0].type === type && !slots[0].drop.falling) { restyleHero(); return; }
     spawnAt(0, type);   // re-drop even for same type mid-fall — feels intentional
-    if (heroStyle) applyBoatStyle(slots[0].group, heroStyle, { inMatch: false });
+    restyleHero();
   }
 
   // Live garage preview: restyle in place, no re-drop.
-  function setStyle(style) {
+  function setStyle(style, team = heroTeam) {
     heroStyle = style;
-    if (slots[0]) applyBoatStyle(slots[0].group, style, { inMatch: false });
+    heroTeam = team === 'orange' ? 'orange' : 'blue';
+    restyleHero();
   }
 
   // members: party WITHOUT the hero (main.js filters self), max 2 rendered.
@@ -126,7 +128,7 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
   const camCur = { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 };
   const CAM_VIEWS = {
     home:   { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 },
-    garage: { r: 6.2,  h: 1.5, tx: 0.4, ty: 0.55, tz: 0 }
+    garage: { r: 4.4,  h: 1.15, tx: 0.15, ty: 0.5, tz: 0 }   // right up next to the hull (John)
   };
   function setView(v) { view = CAM_VIEWS[v] ? v : 'home'; }
   function placeCamera(dt) {

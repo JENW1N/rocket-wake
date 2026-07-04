@@ -548,6 +548,7 @@ export function createBoatMesh(type, teamColorHex) {
   g.userData.stern = new Vector3(0, waterlineY, -dims.hL);
   g.userData.bow = new Vector3(0, waterlineY, dims.hL);
   g.userData.teamColor = teamColorHex; // effects.js tint source (colorblind palette rides along)
+  g.userData.boatType = type;          // V6 paint: grayscale-repaint texture lookup
 
   g.traverse((o) => {
     if (o.isMesh) {
@@ -918,6 +919,22 @@ function swapInModel(group, teamColorHex, dims, asset) {
 // finish drives roughness/metalness, pennant swaps to a procedural design flag,
 // trail color rides userData for effects. inMatch keeps the rub-rail TRIM on the
 // TEAM color (readability); the garage previews the personal trim.
+// True repaints (John): factory paint (index 0) keeps the original livery map;
+// any other primary swaps to a GRAYSCALE diffuse so the paint color reads TRUE
+// (multiply over gray = solid color with all the texture detail preserved).
+const _grayMapCache = new Map(); // type -> Texture
+function grayMapFor(type) {
+  if (typeof document === 'undefined') return null;
+  let t = _grayMapCache.get(type);
+  if (!t) {
+    t = new TextureLoader().load(`/models/${type}/diffuse-gray.jpg`);
+    t.colorSpace = SRGBColorSpace;
+    t.flipY = false;
+    _grayMapCache.set(type, t);
+  }
+  return t;
+}
+
 const _pennantTexCache = new Map(); // `${design}:${color}` -> CanvasTexture
 
 function pennantTexture(designIdx, colorHex) {
@@ -968,38 +985,46 @@ function pennantTexture(designIdx, colorHex) {
 }
 
 export function applyBoatStyle(group, style, opts = {}) {
-  if (!group || !style) return;
+  if (!group || !style || !style.blue) return;   // expects the sanitized V6 team shape
+  const team = opts.team === 'orange' ? 'orange' : 'blue';
+  const part = style[team];
   group.userData.style = style;
   group.userData.styleOpts = opts;
-  const h = group.userData.styleHandles;
-  const paint = STYLE.paints[style.p] ?? 0xffffff;
+  const paint = STYLE.teamPaints[team][part.pri] ?? STYLE.teamPaints[team][0];
+  const accent = STYLE.accents[part.acc] ?? 0xffffff;
   const trail = STYLE.trails[style.r] ?? 0xffffff;
-  group.userData.trailColor = trail;   // effects tint source (phase 4 consumes)
+  group.userData.trailColor = trail;   // effects tint source
   group.userData.engineVoice = STYLE.engines[style.eng] ?? 'sport';
+  const h = group.userData.styleHandles;
   if (!h) return;   // placeholder still up — swapInModel re-applies from userData
 
-  // Hull: clone the shared material once, then tint + finish.
   if (!group.userData.ownHullMat) {
     h.hull.material = h.hull.material.clone();
     group.userData.ownHullMat = true;
   }
   const hm = h.hull.material;
-  hm.color.setHex(paint);
-  const finish = STYLE.finishes[style.f] ?? 'gloss';
+  if (!group.userData.factoryMap) group.userData.factoryMap = hm.map;
+  if (part.pri === 0) {
+    hm.map = group.userData.factoryMap;   // factory: original livery, untinted
+    hm.color.setHex(0xffffff);
+  } else {
+    const gm = grayMapFor(group.userData.boatType);
+    if (gm) hm.map = gm;
+    hm.color.setHex(paint);
+  }
+  const finish = STYLE.finishes[part.fin] ?? 'gloss';
   if (finish === 'matte') { hm.roughness = 0.88; hm.metalness = 0.04; }
   else if (finish === 'flake') { hm.roughness = 0.34; hm.metalness = 0.65; }
   else { hm.roughness = 0.42; hm.metalness = 0.18; }
   hm.needsUpdate = true;
 
-  // Trim: personal in the garage, team-owned in matches (readability).
-  if (!opts.inMatch) {
-    const trim = new Color(STYLE.trims[style.t] ?? 0x00d4ff);
-    h.trimMat.color.copy(trim).multiplyScalar(0.35);
-    h.trimMat.emissive.copy(trim);
-  }
+  // Accent: rub-rail trim + pennant. Team identity is guaranteed by the
+  // team-locked PRIMARY grid (RL rule), so the accent is personal everywhere.
+  const trim = new Color(accent);
+  h.trimMat.color.copy(trim).multiplyScalar(0.35);
+  h.trimMat.emissive.copy(trim);
 
-  // Pennant design flag (falls back to plain team flag when headless).
-  const tex = pennantTexture(style.pen, STYLE.trims[style.t] ?? 0x00d4ff);
+  const tex = pennantTexture(style.pen, accent);
   if (tex) {
     h.flagMat.map = tex;
     h.flagMat.color.setHex(0xffffff);

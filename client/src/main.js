@@ -585,6 +585,7 @@ function boot() {
   const menu = createMenu({
     garageState: { boat: playerBoat, style: playerStyle },
     onGarageView: (open) => ensureMenuScene().setView(open ? 'garage' : 'home'),
+    onGarageTeam: (team) => ensureMenuScene().setStyle(playerStyle, team),
     onOptions: () => pauseMenu.toggle(),
     onGarage: (patch) => {
       // V6 §2: garage changes — live splash-preview + persist + ride the wire.
@@ -742,7 +743,7 @@ function boot() {
     if (rosterStyle) {
       const sj = JSON.stringify(rosterStyle);
       if (rig.styleJson !== sj) {
-        applyBoatStyle(rig.group, rosterStyle, { inMatch: true });
+        applyBoatStyle(rig.group, rosterStyle, { team, inMatch: true });
         rig.styleJson = sj;
       }
     }

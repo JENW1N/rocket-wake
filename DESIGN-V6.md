@@ -65,3 +65,19 @@ size. No home-screen quick-queue (pure flow). BACK returns to garage.
 5. Gates: vitest suite + party/friends unit tests + matchmaking smoke incl. party queue;
    screenshot pass; deploy.
 Keep every existing gate green (101 tests, determinism, bots score). Commit per phase.
+
+## 6. Paint rework (John, RL-canon) — SHIPPED
+
+Per-team loadouts: style = { blue: {pri, acc, fin}, orange: {pri, acc, fin}, r, pen, eng }.
+PRIMARY grids are TEAM-LOCKED catalogs (STYLE.teamPaints.blue / .orange — a blue-team boat
+cannot wear orange, RL rule); ACCENT is a free palette (trim + pennant). Factory paint
+(pri 0) keeps the original livery texture; any other primary swaps the hull to a grayscale
+diffuse (client/assets/models/<type>/diffuse-gray.jpg) so paint reads TRUE solid color with
+texture detail preserved. Garage previews per team (VIEW ORANGE), camera dollies to 4.4 m.
+
+## 7. Roadmap (John, locked for later — do NOT build yet)
+
+- ITEM SHOP (deferred by John explicitly).
+- Profiles with stats pages.
+- AUTH MIGRATION: logins become Google-account registration ONLY (replaces the current
+  name/password accounts.js flow when built; keep guest flow).

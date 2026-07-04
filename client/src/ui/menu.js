@@ -71,6 +71,7 @@ export function createMenu({
   onCancelQueue,
   onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
   onGarageView,      // V6 §1: (open: bool) — garage screen toggled (camera dolly)
+  onGarageTeam,      // (team) — garage preview flipped blue/orange
   onOptions,         // opens the settings overlay
   garageState = null // { boat, style } initial selection
 } = {}) {
@@ -271,7 +272,11 @@ export function createMenu({
 
   // ---- private match ---------------------------------------------------------------
   // ---- garage (V6 §2: style pack — boat, paint, trim, trail, finish, pennant, engine)
-  const g = { boat: garageState?.boat ?? 'jetski', style: { p: 0, t: 0, f: 0, r: 0, pen: 0, eng: 0, ...(garageState?.style ?? {}) } };
+  const g = {
+    boat: garageState?.boat ?? 'jetski',
+    style: garageState?.style ?? { blue: { pri: 0, acc: 0, fin: 0 }, orange: { pri: 0, acc: 0, fin: 0 }, r: 0, pen: 0, eng: 0 },
+    team: 'blue'   // previewed team (RL: VIEW ORANGE CAR)
+  };
   const garage = el('div', 'rw-menu-garage');
   const gHead = el('button', 'rw-garage-toggle');
   gHead.type = 'button';
@@ -281,21 +286,66 @@ export function createMenu({
   garage.append(gHead, gBody);
 
   const emitGarage = (patch) => onGarage?.(patch);
+  const emitStyle = () => emitGarage({ style: JSON.parse(JSON.stringify(g.style)) });
 
   const boatRow = el('div', 'rw-garage-row');
   const boatBtns = new Map();
   for (const [type, st] of Object.entries(BOATS)) {
     const b = el('button', 'rw-garage-pill', st.label);
     b.type = 'button';
-    b.addEventListener('click', () => {
-      g.boat = type;
-      syncGarage();
-      emitGarage({ boat: type });
-    });
+    b.addEventListener('click', () => { g.boat = type; syncGarage(); emitGarage({ boat: type }); });
     boatRow.appendChild(b);
     boatBtns.set(type, b);
   }
   gBody.appendChild(boatRow);
+
+  // RL paint block: team toggle, then team-locked PRIMARY grid + free ACCENT grid
+  // + finish — each team keeps its own loadout (blue can never wear orange).
+  const teamRow = el('div', 'rw-garage-row');
+  const teamBlueBtn = el('button', 'rw-garage-pill rw-team-blue', 'BLUE TEAM');
+  teamBlueBtn.type = 'button';
+  const teamOrangeBtn = el('button', 'rw-garage-pill rw-team-orange', 'VIEW ORANGE');
+  teamOrangeBtn.type = 'button';
+  teamRow.append(teamBlueBtn, teamOrangeBtn);
+  gBody.appendChild(teamRow);
+  teamBlueBtn.addEventListener('click', () => { g.team = 'blue'; rebuildPaintRows(); onGarageTeam?.('blue'); });
+  teamOrangeBtn.addEventListener('click', () => { g.team = 'orange'; rebuildPaintRows(); onGarageTeam?.('orange'); });
+
+  const priRow = el('div', 'rw-garage-row');
+  const accRow = el('div', 'rw-garage-row');
+  const finRow = el('div', 'rw-garage-row');
+  gBody.append(priRow, accRow, finRow);
+  let priBtns = [], accBtns = [], finBtns = [];
+
+  function buildSwatches(row, label, colors, get, set) {
+    row.textContent = '';
+    row.appendChild(el('span', 'rw-garage-label', label));
+    return colors.map((hex, i) => {
+      const sw = el('button', 'rw-swatch');
+      sw.type = 'button';
+      sw.style.background = '#' + hex.toString(16).padStart(6, '0');
+      sw.addEventListener('click', () => { set(i); syncGarage(); emitStyle(); });
+      sw.classList.toggle('rw-on', get() === i);
+      row.appendChild(sw);
+      return sw;
+    });
+  }
+
+  function rebuildPaintRows() {
+    const part = g.style[g.team];
+    priBtns = buildSwatches(priRow, 'primary', STYLE.teamPaints[g.team], () => part.pri, (i) => { part.pri = i; });
+    accBtns = buildSwatches(accRow, 'accent', STYLE.accents, () => part.acc, (i) => { part.acc = i; });
+    finRow.textContent = '';
+    finRow.appendChild(el('span', 'rw-garage-label', 'finish'));
+    finBtns = STYLE.finishes.map((n, i) => {
+      const b = el('button', 'rw-garage-pill rw-garage-pill-sm', n);
+      b.type = 'button';
+      b.addEventListener('click', () => { part.fin = i; syncGarage(); emitStyle(); });
+      finRow.appendChild(b);
+      return b;
+    });
+    syncGarage();
+  }
 
   const swatchRow = (label, colors, key) => {
     const row = el('div', 'rw-garage-row');
@@ -305,11 +355,7 @@ export function createMenu({
       const sw = el('button', 'rw-swatch');
       sw.type = 'button';
       sw.style.background = '#' + hex.toString(16).padStart(6, '0');
-      sw.addEventListener('click', () => {
-        g.style[key] = i;
-        syncGarage();
-        emitGarage({ style: { ...g.style } });
-      });
+      sw.addEventListener('click', () => { g.style[key] = i; syncGarage(); emitStyle(); });
       row.appendChild(sw);
       btns.push(sw);
     });
@@ -322,11 +368,7 @@ export function createMenu({
     const btns = names.map((n, i) => {
       const b = el('button', 'rw-garage-pill rw-garage-pill-sm', n);
       b.type = 'button';
-      b.addEventListener('click', () => {
-        g.style[key] = i;
-        syncGarage();
-        emitGarage({ style: { ...g.style } });
-      });
+      b.addEventListener('click', () => { g.style[key] = i; syncGarage(); emitStyle(); });
       row.appendChild(b);
       return b;
     });
@@ -334,20 +376,22 @@ export function createMenu({
     return btns;
   };
 
-  const paintBtns = swatchRow('paint', STYLE.paints, 'p');
-  const trimBtns = swatchRow('trim', STYLE.trims, 't');
   const trailBtns = swatchRow('trail', STYLE.trails, 'r');
-  const finishBtns = pillRow('finish', STYLE.finishes, 'f');
   const penBtns = pillRow('pennant', STYLE.pennants, 'pen');
   const engBtns = pillRow('engine', STYLE.engines, 'eng');
 
   function syncGarage() {
     boatBtns.forEach((b, type) => b.classList.toggle('rw-on', type === g.boat));
-    const mark = (btns, idx) => btns.forEach((b, i) => b.classList.toggle('rw-on', i === idx));
-    mark(paintBtns, g.style.p); mark(trimBtns, g.style.t); mark(trailBtns, g.style.r);
-    mark(finishBtns, g.style.f); mark(penBtns, g.style.pen); mark(engBtns, g.style.eng);
+    teamBlueBtn.classList.toggle('rw-on', g.team === 'blue');
+    teamOrangeBtn.classList.toggle('rw-on', g.team === 'orange');
+    const part = g.style[g.team];
+    priBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.pri));
+    accBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.acc));
+    finBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.fin));
+    const mark = (btns, idx2) => btns.forEach((b, i) => b.classList.toggle('rw-on', i === idx2));
+    mark(trailBtns, g.style.r); mark(penBtns, g.style.pen); mark(engBtns, g.style.eng);
   }
-  syncGarage();
+  rebuildPaintRows();
   gBody.classList.remove('rw-hidden');
   gHead.classList.add('rw-hidden');
   garageScreen.appendChild(garage);

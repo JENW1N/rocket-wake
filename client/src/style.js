@@ -1,19 +1,31 @@
-// Rocket Wake — client style-pack store (DESIGN-V6 §2). Guest loadouts persist in
-// localStorage; signed-in loadouts ALSO live on the account (server echoes them
-// back in the profile, which wins over local on sign-in). Wire format is compact
-// catalog indices { p, t, f, r, pen, eng } — see shared STYLE.
+// Rocket Wake — client style-pack store (DESIGN-V6 §2, RL paint rework). Guest
+// loadouts persist in localStorage; signed-in loadouts live on the account and
+// win over local on sign-in. Wire shape: per-team {pri, acc, fin} + shared
+// {r, pen, eng}, all catalog indices (shared STYLE).
 
 import { STYLE, DEFAULT_STYLE } from '../../shared/constants.js';
 
 const KEY = 'rw.style';
 
+const idx = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : 0);
+
+function teamPart(raw, team) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    pri: idx(src.pri, STYLE.teamPaints[team].length),
+    acc: idx(src.acc, STYLE.accents.length),
+    fin: idx(src.fin, STYLE.finishes.length)
+  };
+}
+
 export function sanitizeStyle(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
-  const idx = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : 0);
+  // Legacy single-loadout shape ({p,t,f,...}) migrates into both teams.
+  const legacy = Number.isInteger(src.p) && !src.blue;
+  const asTeam = legacy ? { pri: 0, acc: idx(src.t, STYLE.accents.length), fin: idx(src.f, STYLE.finishes.length) } : null;
   return {
-    p: idx(src.p, STYLE.paints.length),
-    t: idx(src.t, STYLE.trims.length),
-    f: idx(src.f, STYLE.finishes.length),
+    blue: legacy ? { ...asTeam } : teamPart(src.blue, 'blue'),
+    orange: legacy ? { ...asTeam } : teamPart(src.orange, 'orange'),
     r: idx(src.r, STYLE.trails.length),
     pen: idx(src.pen, STYLE.pennants.length),
     eng: idx(src.eng, STYLE.engines.length)
@@ -26,7 +38,7 @@ export function loadStyle() {
       return sanitizeStyle(JSON.parse(localStorage.getItem(KEY) ?? 'null'));
     }
   } catch { /* fall through */ }
-  return { ...DEFAULT_STYLE };
+  return sanitizeStyle(DEFAULT_STYLE);
 }
 
 export function saveStyle(style) {

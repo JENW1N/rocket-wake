@@ -66,10 +66,17 @@ function cleanName(raw, fallback) {
 function sanitizeStyle(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const idx = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : 0);
+  const teamPart = (part, team) => {
+    const t = part && typeof part === 'object' ? part : {};
+    return {
+      pri: idx(t.pri, STYLE.teamPaints[team].length),
+      acc: idx(t.acc, STYLE.accents.length),
+      fin: idx(t.fin, STYLE.finishes.length)
+    };
+  };
   return {
-    p: idx(src.p, STYLE.paints.length),
-    t: idx(src.t, STYLE.trims.length),
-    f: idx(src.f, STYLE.finishes.length),
+    blue: teamPart(src.blue, 'blue'),
+    orange: teamPart(src.orange, 'orange'),
     r: idx(src.r, STYLE.trails.length),
     pen: idx(src.pen, STYLE.pennants.length),
     eng: idx(src.eng, STYLE.engines.length)
