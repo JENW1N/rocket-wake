@@ -215,11 +215,14 @@ function buildGlareTexture() {
   return tex;
 }
 
-export function createSky(renderer, scene, quality) {
+export function createSky(renderer, scene, quality, opts = {}) {
+  // V6 §1: the menu's golden-sunset scene reuses this sky with a lower sun.
+  const elev = typeof opts.sunElevationDeg === 'number' ? (opts.sunElevationDeg * Math.PI) / 180 : SUN_ELEVATION;
+  const azim = typeof opts.sunAzimuthRad === 'number' ? opts.sunAzimuthRad : SUN_AZIMUTH;
   const sunDir = new Vector3(
-    Math.cos(SUN_ELEVATION) * Math.cos(SUN_AZIMUTH),
-    Math.sin(SUN_ELEVATION),
-    Math.cos(SUN_ELEVATION) * Math.sin(SUN_AZIMUTH)
+    Math.cos(elev) * Math.cos(azim),
+    Math.sin(elev),
+    Math.cos(elev) * Math.sin(azim)
   ).normalize();
 
   const uniforms = {

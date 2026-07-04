@@ -1378,7 +1378,7 @@ export class RoomManager {
       id: party.id,
       code: party.code,
       leader: party.leader.name,
-      members: party.members.map((m) => ({ name: m.name, authed: !!m.account }))
+      members: party.members.map((m) => ({ name: m.name, authed: !!m.account, boat: m.boat }))
     };
     for (const m of party.members) this._sendTo(m.ws, state);
   }

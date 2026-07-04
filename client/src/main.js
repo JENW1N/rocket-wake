@@ -31,6 +31,7 @@ import { InputManager } from './input.js';
 import { settings, createPauseMenu, QUALITY_OPTIONS } from './ui/settings.js';
 import { createLobby } from './ui/lobby.js';
 import { createMenu } from './ui/menu.js';
+import { createMenuScene } from './rendering/menuScene.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
@@ -530,6 +531,7 @@ function boot() {
     onJoinPrefs: (prefs) => {
       if (prefs.name) playerName = prefs.name;
       if (prefs.boat && BOATS[prefs.boat]) playerBoat = prefs.boat;
+      if (prefs.boat && BOATS[prefs.boat] && menuScene) menuScene.setBoat(prefs.boat);
       if (net.connected) {
         // Boat/team ride the config message; a name change only lands on the next
         // hello (protocol has no rename), which reconnect covers if we ever drop.
@@ -542,6 +544,22 @@ function boot() {
       }
     }
   });
+
+  // --- V6 §1: the menu IS a scene — hero boat on endless sunset water ------------
+  let menuScene = null;
+  function ensureMenuScene() {
+    if (menuScene) return menuScene;
+    menuScene = createMenuScene({ renderer, quality: tier });
+    menuScene.onResize(appEl.clientWidth || window.innerWidth, appEl.clientHeight || window.innerHeight);
+    menuScene.setBoat(playerBoat);
+    return menuScene;
+  }
+  function menuPartyUpdate(m) {
+    if (!menuScene) return;
+    if (m.gone) { menuScene.setParty([]); return; }
+    const others = (m.members || []).filter((x) => x.name !== (session.name || playerName));
+    menuScene.setParty(others);
+  }
 
   const pauseMenu = createPauseMenu({
     root: uiRoot,
@@ -999,6 +1017,12 @@ function boot() {
   });
 
   // --- V5 pre-room flow (menu ⇄ queue ⇄ account) -------------------------------------
+  net.on('msg', (m) => {
+    // V6 party pushes (first-class helpers arrive with the party UI phase).
+    if (m && m.t === 'partyState') menuPartyUpdate(m);
+    else if (m && m.t === 'partyInvite') setHint(`${m.from} invited you to a party — code ${m.code}`);
+  });
+
   net.on('session', (m) => {
     everConnected = true;
     enterMenuScope(m);
@@ -1519,6 +1543,7 @@ function boot() {
       composer.setSize(w, h);
     }
     effects.setPixelScale(h, camera.fov);
+    if (menuScene) menuScene.onResize(w, h);
   }
   window.addEventListener('resize', onResize);
   // ResizeObserver catches container-only resizes (dev tools, split views) that
@@ -1704,7 +1729,12 @@ function boot() {
       camera.position
     );
 
-    if (composer) composer.render();
+    if (!welcomed) {
+      // Menu scope renders the garage scene (V6 §1); the arena scene idles.
+      const ms = ensureMenuScene();
+      ms.update(dt);
+      renderer.render(ms.scene, ms.camera);
+    } else if (composer) composer.render();
     else renderer.render(scene, camera);
   }
 

@@ -178,6 +178,7 @@ uniform float uFogNear;
 uniform float uFogFar;
 uniform float uAmpSum;
 uniform float uTime;
+uniform float uWallFoam;
 #ifndef RING
 uniform sampler2D uWakeTex;
 uniform vec2 uWakeHalf;
@@ -315,7 +316,7 @@ void main() {
   wchurn += 0.6 * rwNoise(vWorldPos.xz * 5.7 + vec2(-uTime * 1.3, uTime * 1.1));
   float band = 1.0 - smoothstep(0.1, 1.1 + wchurn * 0.6, wallD);
   float surge = 0.45 + 0.55 * clamp((vWaveY + wakeH) * 3.0 + 0.4, 0.0, 1.0);
-  foam += band * surge * smoothstep(0.3, 1.0, wchurn * 0.7 + band * 0.5);
+  foam += uWallFoam * band * surge * smoothstep(0.3, 1.0, wchurn * 0.7 + band * 0.5);
 #endif
   float breakup = rwNoise(vWorldPos.xz * 2.3 + vec2(uTime * 0.8, -uTime * 0.6));
   breakup += 0.5 * rwNoise(vWorldPos.xz * 5.1 - vec2(uTime * 0.5, uTime * 0.9));
@@ -435,7 +436,8 @@ function buildRingGeometry(innerHx, innerHz, segX, segZ, outerHalf, bands) {
   return geometry;
 }
 
-export function createWater(waves, quality) {
+export function createWater(waves, quality, opts = {}) {
+  // V6 §1: the menu ocean has no arena — opts.wallFoam=false kills the wall band.
   const waveArray = waves.uniformsArray();
   const waveCount = waveArray.length / 8;
   const ampSum = waves.components.reduce((s, c) => s + c.amp, 0);
@@ -470,7 +472,8 @@ export function createWater(waves, quality) {
     uFogColor: { value: new Color().setRGB(0.82, 0.62, 0.43) },
     uFogNear: { value: 320 },
     uFogFar: { value: 960 },
-    uAmpSum: { value: ampSum }
+    uAmpSum: { value: ampSum },
+    uWallFoam: { value: opts.wallFoam === false ? 0 : 1 }
   };
 
   const defines = { WAVE_COUNT: waveCount, WAVE_VEC4S: waveCount * 2 };
