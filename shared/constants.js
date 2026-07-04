@@ -55,7 +55,7 @@ export const WAKE = {
   // Everything-touches-the-water injection scales
   injectJumpRing: 0.25,
   injectLandPerSpeed: 0.035,  // × downward impact m/s
-  injectBallPerSpeed: 0.03,   // × ball impact m/s
+  injectBallPerSpeed: 0.06,   // × ball impact m/s (John: ball ripples must READ)
   injectGoal: 1.2,            // goal-mouth shockwave ring
   // V3: boats DISPLACE water — moving hull pressure dipole + heavier stern churn
   bowPush: 0.45,              // bow mound injection ∝ speed (water visibly parts)

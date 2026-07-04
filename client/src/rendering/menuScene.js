@@ -165,6 +165,9 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
       const restY = surface + stats.hitbox[2] * 0.18;
 
       if (s.drop.falling) {
+        // Hold at altitude until the real hull is swapped in — nobody ever sees
+        // the placeholder skeleton drop (John).
+        if (!s.group.userData.realModel) { s.drop.vy = 0; continue; }
         s.drop.vy -= DROP_G * dt;
         s.group.position.y += s.drop.vy * dt;
         if (s.group.position.y <= restY) {

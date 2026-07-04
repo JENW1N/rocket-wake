@@ -550,6 +550,9 @@ function boot() {
 
   // --- V6 §1: the menu IS a scene — hero boat on endless sunset water ------------
   let menuScene = null;
+  let menuPrOverride = false;
+  let ballPrevVy = 0;
+  const _ballSplashV = new Vector3();
   function ensureMenuScene() {
     if (menuScene) return menuScene;
     menuScene = createMenuScene({ renderer, quality: tier });
@@ -1795,13 +1798,35 @@ function boot() {
       camera.position
     );
 
+    // Ball ↔ water splash visuals (John): a landing throws spray; skips skitter.
+    if (welcomed && res.ball) {
+      const bp = res.ball.pos, bv = res.ball.vel;
+      const surfB = waves.height(bp.x, bp.z, frameT) + frameWake.sample(bp.x, bp.z);
+      const nearSurf = bp.y - BALL.radius < surfB + 0.5;
+      if (nearSurf && ballPrevVy < -3 && bv.y > ballPrevVy + 2) {
+        const impact = -ballPrevVy;
+        effects.splashAt?.(_ballSplashV.set(bp.x, surfB, bp.z), Math.min(1.8, impact * 0.12));
+      }
+      ballPrevVy = bv.y;
+    }
+
     if (!welcomed) {
       // Menu scope renders the garage scene (V6 §1); the arena scene idles.
+      // The menu is cheap — render it at full device resolution so hulls are
+      // crisp (the in-game tier cap made lobby boats read blurry — John).
+      const menuPr = Math.min(window.devicePixelRatio || 1, 2);
+      if (renderer.getPixelRatio() !== menuPr) { menuPrOverride = true; renderer.setPixelRatio(menuPr); }
       const ms = ensureMenuScene();
       ms.update(dt);
       renderer.render(ms.scene, ms.camera);
-    } else if (composer) composer.render();
-    else renderer.render(scene, camera);
+    } else if (composer) {
+      if (menuPrOverride) { menuPrOverride = false; applyQuality(false); } // back to tier ratio
+      composer.render();
+    }
+    else {
+      if (menuPrOverride) { menuPrOverride = false; applyQuality(false); }
+      renderer.render(scene, camera);
+    }
   }
 
   function animate(nowMs) {

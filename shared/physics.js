@@ -364,11 +364,26 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
       ballBody.pos.x += _osN.x * sB; ballBody.pos.y += _osN.y * sB; ballBody.pos.z += _osN.z * sB;
     }
 
+    // Dribble fix (John): the powered-touch extras (elasticity boost, velocity
+    // carry, loft) are for HITS, not touches. Gate them on the normal approach
+    // speed — under ~2.5 m/s a contact is a cushion (near-inelastic, no carry,
+    // no loft: the ball rides the deck like RL dribbling), ramping to the full
+    // powered touch by ~9 m/s. Pure deterministic math.
+    const _apx = sv.x - bv.x, _apy = sv.y - bv.y, _apz = sv.z - bv.z;
+    const approach = -(_apx * _osN.x + _apy * _osN.y + _apz * _osN.z);
+    let powerT = (approach - 2.5) / (9 - 2.5);
+    if (powerT < 0) powerT = 0; else if (powerT > 1) powerT = 1;
+    powerT = powerT * powerT * (3 - 2 * powerT);   // smoothstep
+    const eEff = e * (0.3 + 0.7 * powerT);
+    const elastEff = 1 + (elast - 1) * powerT;
+    const carryEff = carry * powerT;
+    const loftEff = loft * powerT;
+
     const j = _contactImpulse(
       boatBody, ballBody,
       _osN.x, _osN.y, _osN.z,
       _osCp.x, _osCp.y, _osCp.z,
-      e, elast
+      eEff, elastEff
     );
     if (j > 0) {
       // V3 spin pickup (John round 2: "no spin off side hits"): Coulomb friction at
@@ -414,13 +429,13 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
       // RL-style powered touch: the ball inherits a slice of the boat's velocity.
       // Gated on an actual impulse (approaching contact) so steady dribble contact
       // doesn't compound the carry every tick.
-      ballBody.vel.x += boatBody.vel.x * carry;
-      ballBody.vel.y += boatBody.vel.y * carry;
-      ballBody.vel.z += boatBody.vel.z * carry;
+      ballBody.vel.x += boatBody.vel.x * carryEff;
+      ballBody.vel.y += boatBody.vel.y * carryEff;
+      ballBody.vel.z += boatBody.vel.z * carryEff;
       // V2 loft (DESIGN-V2 §3): upward bias ∝ impulse magnitude, so boat touches
       // launch the ball skyward like RL. Straight velocity add (no torque), same
       // gating as the carry — the j > 0 gate keeps dribbles from levitating it.
-      ballBody.vel.y += loft * j * ballBody.invMass;
+      ballBody.vel.y += loftEff * j * ballBody.invMass;
     }
 
     if (back > 0) {

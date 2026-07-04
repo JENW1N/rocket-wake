@@ -633,3 +633,30 @@ describe('ballSim V4: determinism per mode', () => {
     expect(trajectory('soccer')).not.toEqual(trajectory('beach'));
   });
 });
+
+// --- Dribble fix (John): soft touches cushion, they do not launch -------------
+import { collideOBBSphere as _dribbleCollide, makeBody as _dribbleBody } from '../shared/physics.js';
+import { BALL as _DB } from '../shared/constants.js';
+
+describe('dribble touches', () => {
+  it('a slow push (4 m/s) leaves the ball near boat speed — no launch', () => {
+    const boat = _dribbleBody(150, { x: 40, y: 45, z: 20 });
+    boat.pos.y = 1; boat.vel.z = 4;
+    const ball = _dribbleBody(_DB.mass, { x: 1, y: 1, z: 1 });
+    ball.pos.y = 1.4; ball.pos.z = 1.7 + _DB.radius; ball.vel.z = 3.4; // riding just ahead
+    _dribbleCollide(boat, { x: 0.75, y: 0.55, z: 1.8 }, ball, _DB.radius, { dt: 1 / 60 });
+    const sp = Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z);
+    expect(sp).toBeLessThan(7);            // cushioned, dribbleable
+    expect(ball.vel.y).toBeLessThan(1.5);  // no phantom loft on a soft touch
+  });
+
+  it('a fast hit (20 m/s closing) still gets the full powered launch', () => {
+    const boat = _dribbleBody(150, { x: 40, y: 45, z: 20 });
+    boat.pos.y = 1; boat.vel.z = 20;
+    const ball = _dribbleBody(_DB.mass, { x: 1, y: 1, z: 1 });
+    ball.pos.y = 1.4; ball.pos.z = 1.7 + _DB.radius; ball.vel.z = 0;
+    _dribbleCollide(boat, { x: 0.75, y: 0.55, z: 1.8 }, ball, _DB.radius, { dt: 1 / 60 });
+    const sp = Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z);
+    expect(sp).toBeGreaterThan(24);        // carry + elasticity + loft all engaged
+  });
+});

@@ -542,6 +542,10 @@ export function createBoatMesh(type, teamColorHex) {
   const g = new Group();
   g.name = `boat-${type}`;
   BUILDERS[type](g, makeMats(teamColorHex), dims);
+  // John: the procedural placeholder must NEVER flash before the real model —
+  // it exists only as an anchor skeleton; keep it invisible, the GLB swap
+  // reveals the actual hull the moment it's cached (instant after first load).
+  for (const kid of g.children) kid.visible = false;
 
   const waterlineY = -dims.hH + def.draft; // local y of the design waterline
   g.userData.nameAnchor = new Vector3(0, dims.hH + 0.85, 0);
