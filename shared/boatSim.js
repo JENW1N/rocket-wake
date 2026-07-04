@@ -33,8 +33,9 @@ const REVERSE_STEER_SPEED = 0.5; // m/s
 // Rotation conventions (right-handed; body forward = +Z, up = +Y; note +X is the PORT
 // side — facing +Z with +Y up, the pilot's right hand points toward −X):
 // ω along body +X pitches the nose DOWN, so pitch input +1 (nose-up, S key) maps to a
-// torque of −pitch·airTorque about +X; roll input +1 (roll-right, E key) is likewise
-// −roll about +fwd.
+// torque of −pitch·airTorque about +X; roll input +1 (roll-right, E key) is +roll about
+// +fwd: positive rotation about +Z tips the masthead toward −X = starboard = SCREEN
+// RIGHT from the chase cam (verified empirically — the −roll form rolled left).
 // STEERING CANON (V2 §1): steer/yaw +1 (D key / stick right) turns the nose toward
 // SCREEN RIGHT for the chase camera = CLOCKWISE seen from above = NEGATIVE rotation
 // about +up (+Z sweeps toward −X; cross(fwdBefore, fwdAfter).y < 0). This applies to
@@ -371,7 +372,7 @@ export function stepBoat(state, input, env, dt) {
     // Yaw sign per the steering canon: +1 = clockwise from above (−rotation about up).
     const tp = -inPitch * stats.airTorque.pitch;
     const ty = -inYaw * stats.airTorque.yaw;
-    const tr = -inRoll * stats.airTorque.roll;
+    const tr = inRoll * stats.airTorque.roll;
     let ax = _right.x * tp + _up.x * ty + _fwd.x * tr;
     let ay = _right.y * tp + _up.y * ty + _fwd.y * tr;
     let az = _right.z * tp + _up.z * ty + _fwd.z * tr;

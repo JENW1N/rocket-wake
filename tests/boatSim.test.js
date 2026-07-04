@@ -407,6 +407,15 @@ describe('steering canon (V2 §1)', () => {
     expect(crossY(f0, f1)).toBeLessThan(0);          // and the heading actually moved that way
   });
 
+  it('air roll +1 (E, roll-right) tips the masthead toward −X: screen right from chase cam', () => {
+    const env = makeEnv(0);
+    const st = airborneState({});
+    run(st, env, 30, () => IN({ roll: 1 }));
+    const q = st.body.quat;
+    const upX = 2 * (q.x * q.y - q.w * q.z);           // world-x component of body up
+    expect(upX).toBeLessThan(-0.05);                    // tipped to starboard (−X) = rolls right
+  });
+
   it('side dodge kicks toward the side steer +1 turns toward (canon-consistent)', () => {
     // Facing +Z, steer +1 turns the nose toward −X; a steer +1 dodge must kick −X too.
     const st = airborneState({ withFlip: true });

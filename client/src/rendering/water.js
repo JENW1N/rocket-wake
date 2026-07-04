@@ -183,11 +183,11 @@ float rwDetail(vec2 p) {
 float rwWallDist(vec2 p) {
   vec2 q = abs(p) - vec2(RW_HALF_W - RW_CORNER_R, RW_HALF_L - RW_CORNER_R);
   float sdArena = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - RW_CORNER_R;
-  vec2 c = vec2(p.x, abs(p.z) - (RW_HALF_L + (RW_GOAL_DEPTH - 1.5) * 0.5));
+  vec2 c = vec2(p.x, abs(p.y) - (RW_HALF_L + (RW_GOAL_DEPTH - 1.5) * 0.5));
   vec2 qc = abs(c) - vec2(RW_GOAL_HW, (RW_GOAL_DEPTH + 1.5) * 0.5);
   float sdCav = length(max(qc, 0.0)) + min(max(qc.x, qc.y), 0.0);
   float sd = min(sdArena, sdCav);
-  float dPost = length(vec2(abs(p.x) - RW_GOAL_HW, abs(p.z) - RW_HALF_L)) - 0.35;
+  float dPost = length(vec2(abs(p.x) - RW_GOAL_HW, abs(p.y) - RW_HALF_L)) - 0.35;
   return min(abs(sd), abs(dPost));
 }
 #endif
