@@ -128,14 +128,10 @@ void main() {
   vec2 rim = abs(p0) - (uWakeHalf - vec2(2.5));
   float mask = (1.0 - smoothstep(0.0, 2.5, rim.x)) * (1.0 - smoothstep(0.0, 2.5, rim.y));
   if (mask > 0.001) {
-    float wakeH = texture2D(uWakeTex, wuv).r * mask;
-    float hxp = texture2D(uWakeTex, wuv + vec2(uWakeTexel.x, 0.0)).r;
-    float hxm = texture2D(uWakeTex, wuv - vec2(uWakeTexel.x, 0.0)).r;
-    float hzp = texture2D(uWakeTex, wuv + vec2(0.0, uWakeTexel.y)).r;
-    float hzm = texture2D(uWakeTex, wuv - vec2(0.0, uWakeTexel.y)).r;
-    y += wakeH;
-    gx += mask * (hxp - hxm) / (2.0 * uWakeCell.x);
-    gz += mask * (hzp - hzm) / (2.0 * uWakeCell.y);
+    // Displacement only — ripple NORMALS are computed per-fragment at full
+    // solver resolution (the vertex grid is far coarser than the wake grid,
+    // and vertex-level shading made moving ripples read as flat paint).
+    y += texture2D(uWakeTex, wuv).r * mask;
   }
 #endif
 
@@ -161,6 +157,8 @@ uniform float uTime;
 #ifndef RING
 uniform sampler2D uWakeTex;
 uniform vec2 uWakeHalf;
+uniform vec2 uWakeTexel;
+uniform vec2 uWakeCell;
 #endif
 
 #ifdef ENVMAP_TYPE_CUBE_UV
@@ -216,8 +214,6 @@ void main() {
   ) * (0.055 / e) * (1.0 - smoothstep(120.0, 320.0, dist));
   N = normalize(vec3(N.x - dn.x, N.y, N.z - dn.y));
 
-  float NdV = clamp(dot(N, V), 0.0, 1.0);
-
   // Per-pixel wake sample: R = height, G = foam memory (fed by height + its
   // temporal change in update(), decays slower than the ripple).
   float wakeH = 0.0;
@@ -230,8 +226,19 @@ void main() {
     vec2 wk = texture2D(uWakeTex, wuv).rg * wmask;
     wakeH = wk.r;
     foamMem = wk.g;
+    // Ripple normals at SOLVER resolution — every expanding ring, wake V, and
+    // interference pattern tilts the surface per-pixel and catches the sun.
+    float rxp = texture2D(uWakeTex, wuv + vec2(uWakeTexel.x, 0.0)).r;
+    float rxm = texture2D(uWakeTex, wuv - vec2(uWakeTexel.x, 0.0)).r;
+    float rzp = texture2D(uWakeTex, wuv + vec2(0.0, uWakeTexel.y)).r;
+    float rzm = texture2D(uWakeTex, wuv - vec2(0.0, uWakeTexel.y)).r;
+    float gxw = wmask * (rxp - rxm) / (2.0 * uWakeCell.x);
+    float gzw = wmask * (rzp - rzm) / (2.0 * uWakeCell.y);
+    N = normalize(vec3(N.x - gxw * 1.25, N.y, N.z - gzw * 1.25));
   }
 #endif
+
+  float NdV = clamp(dot(N, V), 0.0, 1.0);
 
   // V2 calm-water retune: deeper teal base; crests read brighter, grazing
   // views read deep and glassy. Ramp is normalized to the (now low) swell sum.
@@ -328,9 +335,9 @@ void main() {
 function waterSegments(quality) {
   if (typeof quality === 'number' && quality > 8) return Math.round(quality);
   const key = String(quality ?? 'medium').toLowerCase();
-  if (key === 'low' || key === '0') return 96;
-  if (key === 'high' || key === '2') return 224;
-  return 160; // 'medium' / 'med' / '1' / unknown
+  if (key === 'low' || key === '0') return 128;
+  if (key === 'high' || key === '2') return 352;
+  return 256; // 'medium' / 'med' / '1' / unknown — dense enough that every solver ripple displaces real geometry
 }
 
 // Rectangular ring from the inner plane's edge out to the horizon. The innermost
