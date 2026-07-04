@@ -96,7 +96,7 @@ export const BOATS = Object.freeze({
     buoyPoints: [[-0.62, -0.38, 1.5], [0.62, -0.38, 1.5], [-0.62, -0.38, -1.5], [0.62, -0.38, -1.5], [0, -0.38, 1.76], [0, -0.38, -1.76]]
   }),
   pontoon: boat({
-    label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.25], draft: 0.42,
+    label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.25], draft: 0.34,
     maxSpeed: 26, throttleAccel: 11, reverseSpeed: 10,
     turnRate: 1.7, turnRateHighSpeed: 1.05, grip: 7.5,
     boostAccel: 18, jumpImpulse: 7.8, airTorque: { pitch: 10, yaw: 7.5, roll: 10.5 },

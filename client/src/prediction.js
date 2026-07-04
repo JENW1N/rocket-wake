@@ -9,19 +9,32 @@
 // result is folded into a smoothing offset that decays ~90% per 100 ms (instant snap
 // when > 3 m), so corrections are invisible instead of teleports.
 //
-// Remotes + ball: snapshots buffered by tick and sampled interpDelayMs in the past
-// (lerp pos / slerp quat, hermite for the ball since velocities ride the wire),
-// extrapolating up to 100 ms when the buffer runs dry.
+// Remote boats: snapshots buffered by tick and sampled interpDelayMs in the past
+// (lerp pos / slerp quat), extrapolating up to 100 ms when the buffer runs dry.
+//
+// Ball (V4 — John: "the ball physics are still kinda wack … i keep noclipping
+// through it"): PREDICTED, Rocket League style, not interpolated. The own boat
+// renders at server-now while the old ball rendered interpDelayMs in the PAST, so
+// at 20+ m/s closing speed the hull visually drove through a ball that had already
+// moved on. Now the freshest snapshot's ball is stepped forward to server-now with
+// the SAME shared stepBall the server runs (local waves + wake — that determinism
+// is why ballSim lives in shared/), colliding each predicted tick against the own
+// predicted hull only (remote boats render in the past; the server owns those
+// touches), with snapshot corrections folded into the same decaying-offset
+// smoothing the own boat uses. Frozen phases pin to the server ball verbatim, and
+// a stale snapshot buffer (> ~200 ms) falls back to the old interpolated path.
 //
 // Client-only module, but nothing here reads wall clocks: time comes in as arguments,
 // so replays stay bit-identical with the server sim.
 
 import { Vector3, Quaternion } from 'three';
-import { NET, TICK_RATE, DT, MATCH, BALL, WAVES } from '../../shared/constants.js';
+import { NET, TICK_RATE, DT, MATCH, BALL, BOATS, WAVES } from '../../shared/constants.js';
 import { createWaveField } from '../../shared/waves.js';
 import { WakeField } from '../../shared/wake.js';
 import { decodeBoat, decodeBall, BOAT_FLAGS, r3 } from '../../shared/protocol.js';
 import { createBoatState, stepBoat } from '../../shared/boatSim.js';
+import { createBallState, stepBall } from '../../shared/ballSim.js';
+import { collideOBBSphere } from '../../shared/physics.js';
 
 const INPUT_CAP = 128; // ≥ 2 s of unacked input at 60 Hz; beyond that replay is hopeless anyway
 const MAX_BOATS = MATCH.maxPerTeam * 2;
@@ -34,6 +47,9 @@ const SNAP_ERROR_SQ = 3 * 3; // hard-snap threshold (meters²)
 const EPOCH_RESET_TICKS = 2 * TICK_RATE;
 const OFFSET_RETAIN = 0.1; // fraction of the smoothing offset surviving…
 const OFFSET_WINDOW_S = 0.1; // …after this many seconds
+// V4 predicted ball: forward-prediction cap in ticks (~200 ms). A base snapshot
+// older than this (network hiccup) falls back to the interpolated ball.
+const MAX_BALL_PRED_TICKS = Math.round(0.2 * TICK_RATE);
 const EMPTY_ARR = [];
 
 const _v1 = new Vector3();
@@ -42,7 +58,40 @@ const _q2 = new Quaternion();
 const _prevPos = new Vector3();
 const _prevQuat = new Quaternion();
 const _errPos = new Vector3();
+const _prevBall = new Vector3();
 const _IDENTITY = new Quaternion();
+
+// Shared frozen collide opts (defaults = server tuning) — the hot loop never
+// allocates one per call, same convention as server/game/simulation.js.
+const _RESOLVE = Object.freeze({ resolve: true });
+
+// Predicted-ball physics adapters (V4). collideOBBSphere wants full bodies:
+// _predBallBody ALIASES the predictor's persistent ball state each call, so the
+// impulses physics applies (vel kick, spin pickup) write straight through — the
+// exact trick server/game/simulation.js uses, with the same hollow-sphere inertia
+// I = (2/3)·m·r². _hitBoat is a throwaway per-tick clone of the own hull:
+// collideOBBSphere resolves BOTH bodies, and the hull's share must never disturb
+// the replay-owned own-boat state (server snapshots already carry the boat's
+// share of every real touch) — while the impulse math still sees the true
+// mass/inertia ratio, so the ball's response matches the server's bit for bit
+// when the inputs agree.
+const BALL_INERTIA = (2 / 3) * BALL.mass * BALL.radius * BALL.radius;
+const _predBallBody = {
+  pos: null, vel: null, angVel: null,
+  quat: { x: 0, y: 0, z: 0, w: 1 },
+  mass: BALL.mass, invMass: 1 / BALL.mass,
+  inertia: { x: BALL_INERTIA, y: BALL_INERTIA, z: BALL_INERTIA },
+  invInertia: { x: 1 / BALL_INERTIA, y: 1 / BALL_INERTIA, z: 1 / BALL_INERTIA }
+};
+const _hitBoat = {
+  pos: { x: 0, y: 0, z: 0 },
+  vel: { x: 0, y: 0, z: 0 },
+  quat: { x: 0, y: 0, z: 0, w: 1 },
+  angVel: { x: 0, y: 0, z: 0 },
+  mass: 0, invMass: 0,
+  inertia: { x: 0, y: 0, z: 0 },
+  invInertia: { x: 0, y: 0, z: 0 }
+};
 
 // Deep field-copy that preserves object identity in dst (nested objects are written
 // into, never replaced) — allocation only the first time a slot is populated, so
@@ -120,6 +169,13 @@ function setBody(body, d) {
   body.quat.x = qx * inv; body.quat.y = qy * inv; body.quat.z = qz * inv; body.quat.w = qw * inv;
 }
 
+// Server-authoritative overwrite of a { pos, vel, spin } ball state (V4).
+function setBall(dst, src) {
+  dst.pos.x = src.pos.x; dst.pos.y = src.pos.y; dst.pos.z = src.pos.z;
+  dst.vel.x = src.vel.x; dst.vel.y = src.vel.y; dst.vel.z = src.vel.z;
+  dst.spin.x = src.spin.x; dst.spin.y = src.spin.y; dst.spin.z = src.spin.z;
+}
+
 // Fold the wire flag bits back into the sim state after a server overwrite so
 // hasFlip/surface drift can't accumulate (e.g. server ate a jump the client granted).
 // dodge axis/timer aren't on the wire, so an active local dodge is kept unless the
@@ -174,6 +230,23 @@ export class Predictor {
     this._waveIntensity = 1;
     this.waves = createWaveField(this._waveSeed, this._waveIntensity);
     this._env = { waves: this.waves, wake: this.wake, t: 0, arena: true };
+
+    // predicted ball (V4): persistent sim state stepped to server-now by _ballStep.
+    this._ballSim = createBallState();
+    this._ballSimTick = -1;  // tick _ballSim corresponds to (-1 = unseeded)
+    this._ballBaseTick = -1; // snapshot tick the current prediction chain grew from
+    this._ballOff = new Vector3(); // reconciliation smoothing offset (render-only)
+    this._ownHalf = { x: 0, y: 0, z: 0 }; // own hull half extents (filled by setOwnBoat)
+    // Sample-only wake facade for reconcile re-steps: those ticks already ran once
+    // with the real env, and stepBall's splash injection would double-ring the
+    // local wake if re-run with it (stepBall stays silent-but-correct when
+    // env.wake lacks inject — the guard exists for exactly this).
+    this._ballEnvQuiet = {
+      waves: this.waves,
+      wake: { sample: (x, z) => this.wake.sample(x, z) },
+      t: 0,
+      arena: true
+    };
 
     // own boat
     this._own = null;
@@ -248,6 +321,12 @@ export class Predictor {
   setOwnBoat(id, type, team) {
     this._ownId = id;
     this._own = { id, type, team, state: createBoatState(type, { x: 0, y: 0, z: 0 }, 0, team) };
+    // Hitbox is FULL extents [length(z), width(x), height(y)] — same mapping as
+    // server/game/boat.js halfExtents.
+    const hb = (BOATS[type] || BOATS.jetski).hitbox;
+    this._ownHalf.x = hb[1] / 2;
+    this._ownHalf.y = hb[2] / 2;
+    this._ownHalf.z = hb[0] / 2;
     this._ownRender.id = id;
     this._ownRender.type = type;
     this._ownRender.team = team;
@@ -308,10 +387,11 @@ export class Predictor {
       this.wake.depositBoatWake(remotes[i].wakeState, dt);
     }
     this.wake.step(dt);
-    // Reconciliation smoothing offset: ~90% gone per 100 ms.
+    // Reconciliation smoothing offsets (own boat + predicted ball): ~90% gone per 100 ms.
     const f = Math.pow(OFFSET_RETAIN, dt / OFFSET_WINDOW_S);
     this._offPos.multiplyScalar(f);
     this._offQuat.slerp(_IDENTITY, 1 - f);
+    this._ballOff.multiplyScalar(f);
   }
 
   onSnapshot(snap) {
@@ -328,6 +408,9 @@ export class Predictor {
       this._offPos.set(0, 0, 0);
       this._offQuat.identity();
       this._clearInputs();
+      this._ballSimTick = -1;
+      this._ballBaseTick = -1;
+      this._ballOff.set(0, 0, 0);
     }
     this._lastSnapTick = tick;
     const st = snap.state;
@@ -357,7 +440,15 @@ export class Predictor {
     const frozen = slot.phase === 'countdown' || slot.phase === 'goal' || slot.phase === 'over';
     this._frozen = frozen;
 
-    // --- own boat reconciliation ---
+    // Own boat FIRST, ball second: the ball's re-predicted ticks collide against
+    // the own hull, so it must see the freshly corrected boat state.
+    this._reconcileOwn(slot, frozen, snap);
+    this._reconcileBall(slot, frozen);
+  }
+
+  // Own-boat rewind/replay/error-fold (extracted verbatim from onSnapshot so the
+  // ball reconcile can run after it regardless of the early-outs below).
+  _reconcileOwn(slot, frozen, snap) {
     const own = this._own;
     if (!own) return;
     const d = findBoat(slot, this._ownId);
@@ -431,6 +522,79 @@ export class Predictor {
       this._offQuat.identity();
     }
     this._hasPredicted = true;
+  }
+
+  // Predicted-ball reconciliation — the own-boat pattern applied to the ball:
+  // reseed from the snapshot's authoritative ball, re-step to the tick the
+  // prediction had reached (quiet wake env: those ticks already splashed once),
+  // then fold displayed − re-predicted into the decaying render offset so
+  // corrections glide instead of popping. Frozen phases pin verbatim: kickoff and
+  // goal resets teleport the ball and the server isn't stepping it.
+  _reconcileBall(slot, frozen) {
+    if (!slot.hasBall) return; // no ball on this snap: keep the current base
+    const sim = this._ballSim;
+    const off = this._ballOff;
+    if (frozen) {
+      setBall(sim, slot.ball);
+      this._ballSimTick = slot.tick;
+      this._ballBaseTick = slot.tick;
+      off.set(0, 0, 0);
+      return;
+    }
+    const prevTick = this._ballSimTick;
+    const hadBall = prevTick >= 0;
+    if (hadBall) {
+      // What we were displaying (tick-aligned; renderStates' sub-tick linear
+      // extrapolation cancels out of the before/after difference).
+      _prevBall.set(sim.pos.x + off.x, sim.pos.y + off.y, sim.pos.z + off.z);
+    }
+    setBall(sim, slot.ball);
+    this._ballSimTick = slot.tick;
+    this._ballBaseTick = slot.tick;
+    if (hadBall && prevTick >= slot.tick && prevTick - slot.tick <= MAX_BALL_PRED_TICKS) {
+      while (this._ballSimTick < prevTick) this._ballStep(this._ballEnvQuiet);
+      _errPos.set(
+        _prevBall.x - sim.pos.x,
+        _prevBall.y - sim.pos.y,
+        _prevBall.z - sim.pos.z
+      );
+      if (_errPos.lengthSq() > SNAP_ERROR_SQ) off.set(0, 0, 0);
+      else off.copy(_errPos);
+    } else {
+      // Fresh base, epoch reset, or a stale gap: nothing comparable to smooth from.
+      off.set(0, 0, 0);
+    }
+  }
+
+  // One predicted 60 Hz ball tick at sim tick _ballSimTick, mirroring the server's
+  // per-tick order (simulation.js): boat↔ball narrow phase first, then stepBall
+  // (arena collision + never-submerge clamp live inside it). Only the OWN hull
+  // collides, and against its CURRENT predicted body — that is exactly what is on
+  // screen, so the rendered hull and rendered ball touch the same frame they touch
+  // physically (the whole point of the V4 fix). Remote boats render interpDelayMs
+  // in the past; deflecting the server-now ball off past hulls would fight the
+  // server's authority on those touches, so they are deliberately skipped.
+  _ballStep(env) {
+    env.t = this._ballSimTick * DT; // sim time of THIS tick — never wall clock
+    const own = this._own;
+    if (own && this._hasPredicted) {
+      const src = own.state.body;
+      const hb = _hitBoat;
+      hb.pos.x = src.pos.x; hb.pos.y = src.pos.y; hb.pos.z = src.pos.z;
+      hb.vel.x = src.vel.x; hb.vel.y = src.vel.y; hb.vel.z = src.vel.z;
+      hb.angVel.x = src.angVel.x; hb.angVel.y = src.angVel.y; hb.angVel.z = src.angVel.z;
+      hb.quat.x = src.quat.x; hb.quat.y = src.quat.y; hb.quat.z = src.quat.z; hb.quat.w = src.quat.w;
+      hb.mass = src.mass; hb.invMass = src.invMass;
+      hb.inertia.x = src.inertia.x; hb.inertia.y = src.inertia.y; hb.inertia.z = src.inertia.z;
+      hb.invInertia.x = src.invInertia.x; hb.invInertia.y = src.invInertia.y; hb.invInertia.z = src.invInertia.z;
+      const sim = this._ballSim;
+      _predBallBody.pos = sim.pos;
+      _predBallBody.vel = sim.vel;
+      _predBallBody.angVel = sim.spin;
+      collideOBBSphere(hb, this._ownHalf, _predBallBody, BALL.radius, _RESOLVE);
+    }
+    stepBall(this._ballSim, env, DT);
+    this._ballSimTick++;
   }
 
   // Interpolated/predicted render states at the given (estimated) server time.
@@ -534,30 +698,67 @@ export class Predictor {
         remotes.push(r);
       }
 
-      // Ball: hermite between bracketing snaps (pos + vel on the wire ⇒ real tangents).
+      // Ball (V4): predicted to server-now — _reconcileBall seeded the persistent
+      // sim from the freshest snapshot; step it the rest of the way here, then
+      // render sim + decaying correction offset. Sub-tick remainder rides a linear
+      // extrapolation so the ball doesn't strobe on the 60 Hz tick grid under a
+      // ≠60 Hz rAF. Frozen phases pin to the newest server ball verbatim (the
+      // boats are pinned too — resets teleport everything at once); a base older
+      // than MAX_BALL_PRED_TICKS falls back to the interpolated path below.
       const br = this._ballRender;
-      const ba = a.hasBall ? a.ball : null;
-      const bb = b && b.hasBall ? b.ball : null;
-      if (ba && bb) {
-        const span = b.time - a.time;
-        const s2 = s * s, s3 = s2 * s;
-        const h00 = 2 * s3 - 3 * s2 + 1;
-        const h10 = s3 - 2 * s2 + s;
-        const h01 = -2 * s3 + 3 * s2;
-        const h11 = s3 - s2;
-        br.pos.set(
-          h00 * ba.pos.x + h10 * span * ba.vel.x + h01 * bb.pos.x + h11 * span * bb.vel.x,
-          h00 * ba.pos.y + h10 * span * ba.vel.y + h01 * bb.pos.y + h11 * span * bb.vel.y,
-          h00 * ba.pos.z + h10 * span * ba.vel.z + h01 * bb.pos.z + h11 * span * bb.vel.z
-        );
-        lerp3(br.vel, ba.vel, bb.vel, s);
-        lerp3(br.spin, ba.spin, bb.spin, s);
-      } else if (ba || bb) {
-        const src = ba || bb;
-        const ex = src === ba && !b ? g : 0;
-        br.pos.set(src.pos.x + src.vel.x * ex, src.pos.y + src.vel.y * ex, src.pos.z + src.vel.z * ex);
-        br.vel.set(src.vel.x, src.vel.y, src.vel.z);
-        br.spin.set(src.spin.x, src.spin.y, src.spin.z);
+      let ballSet = false;
+      if (this._frozen) {
+        if (newest.hasBall) {
+          const nb = newest.ball;
+          br.pos.set(nb.pos.x, nb.pos.y, nb.pos.z);
+          br.vel.set(nb.vel.x, nb.vel.y, nb.vel.z);
+          br.spin.set(nb.spin.x, nb.spin.y, nb.spin.z);
+          ballSet = true;
+        }
+      } else if (this._ballBaseTick >= 0) {
+        const target = Math.floor(nowServerTime * TICK_RATE);
+        if (target - this._ballBaseTick <= MAX_BALL_PRED_TICKS) {
+          while (this._ballSimTick < target) this._ballStep(this._env);
+          const sim = this._ballSim;
+          const off = this._ballOff;
+          let frac = nowServerTime - this._ballSimTick * DT;
+          if (frac < 0) frac = 0; else if (frac > DT) frac = DT;
+          br.pos.set(
+            sim.pos.x + sim.vel.x * frac + off.x,
+            sim.pos.y + sim.vel.y * frac + off.y,
+            sim.pos.z + sim.vel.z * frac + off.z
+          );
+          br.vel.set(sim.vel.x, sim.vel.y, sim.vel.z);
+          br.spin.set(sim.spin.x, sim.spin.y, sim.spin.z);
+          ballSet = true;
+        }
+      }
+      if (!ballSet) {
+        // Fallback: hermite between bracketing snaps (pos + vel on the wire ⇒
+        // real tangents), extrapolating ≤ MAX_EXTRAP_S when the buffer runs dry.
+        const ba = a.hasBall ? a.ball : null;
+        const bb = b && b.hasBall ? b.ball : null;
+        if (ba && bb) {
+          const span = b.time - a.time;
+          const s2 = s * s, s3 = s2 * s;
+          const h00 = 2 * s3 - 3 * s2 + 1;
+          const h10 = s3 - 2 * s2 + s;
+          const h01 = -2 * s3 + 3 * s2;
+          const h11 = s3 - s2;
+          br.pos.set(
+            h00 * ba.pos.x + h10 * span * ba.vel.x + h01 * bb.pos.x + h11 * span * bb.vel.x,
+            h00 * ba.pos.y + h10 * span * ba.vel.y + h01 * bb.pos.y + h11 * span * bb.vel.y,
+            h00 * ba.pos.z + h10 * span * ba.vel.z + h01 * bb.pos.z + h11 * span * bb.vel.z
+          );
+          lerp3(br.vel, ba.vel, bb.vel, s);
+          lerp3(br.spin, ba.spin, bb.spin, s);
+        } else if (ba || bb) {
+          const src = ba || bb;
+          const ex = src === ba && !b ? g : 0;
+          br.pos.set(src.pos.x + src.vel.x * ex, src.pos.y + src.vel.y * ex, src.pos.z + src.vel.z * ex);
+          br.vel.set(src.vel.x, src.vel.y, src.vel.z);
+          br.spin.set(src.spin.x, src.spin.y, src.spin.z);
+        }
       }
 
       res.padMask = newest.padMask;
@@ -585,6 +786,7 @@ export class Predictor {
     this._waveIntensity = intensity;
     this.waves = createWaveField(seed, intensity);
     this._env.waves = this.waves;
+    this._ballEnvQuiet.waves = this.waves;
   }
 
   _applyPlayers(players) {

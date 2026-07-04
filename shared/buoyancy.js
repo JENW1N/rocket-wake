@@ -155,7 +155,13 @@ export function applyBuoyancy(body, boatStats, waves, wake, t, dt) {
       const cap = BUOY.planingMaxLift * mass * GRAVITY;
       if (lift > cap) lift = cap;
       _imp.set(0, lift * engagement * dt, 0);
-      applyImpulse(body, _imp, _com); // world up, through COM — no trim torque
+      // Real planing hulls generate lift FORWARD of the CG, so speed trims the
+      // bow UP instead of letting it dig into its own bow wave (wide flat hulls
+      // like the pontoon caught their nose without this). Self-limiting: as the
+      // bow rises, engagement drops and the moment fades.
+      const trimArm = boatStats.hitbox[0] * 0.12;
+      _pt.set(_com.x + _fwd.x * trimArm, _com.y + _fwd.y * trimArm, _com.z + _fwd.z * trimArm);
+      applyImpulse(body, _imp, _pt);
     }
 
     // Quadratic water drag: F = −dragQuad · engagement · |v| · v, through COM.

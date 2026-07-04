@@ -268,7 +268,7 @@ void main() {
   // 1) Gerstner crest pinch (q styles foam here even though it no longer moves
   //    vertices).
   float crest = smoothstep(0.88, 0.60, vJacobian);
-  float foam = crest * 0.38;
+  float foam = crest * 0.3;
 #ifndef RING
   // 2) Wall-contact band: churned foam where the surface meets walls/goalposts,
   //    surging with the local water height, edge broken up by animated noise.
@@ -296,7 +296,7 @@ void main() {
   vec2 mf = s1 > s2 ? vec2(9.5, 2.8) : vec2(2.8, 9.5);
   float micro = rwNoise(vWorldPos.xz * mf + vec2(uTime * 0.6, uTime * 0.18));
   float churnNow = smoothstep(0.05, 0.30, abs(wakeH));
-  float trail = foamMem * (0.48 + 0.42 * streak) + churnNow * 0.3;
+  float trail = foamMem * (0.38 + 0.36 * streak) + churnNow * 0.24;
   trail *= 0.72 + 0.5 * micro;                 // streaky filaments + pinholes
   trail = clamp(trail, 0.0, 1.0);
   trail *= smoothstep(0.12, 0.5, trail);       // kill the dim haze, keep only the core body
