@@ -129,15 +129,39 @@ export function createMenu({
   const playGrid = el('div', 'rw-menu-playgrid');
   card.appendChild(playGrid);
 
-  const freeBtn = el('button', 'rw-playbtn rw-playbtn-free');
-  freeBtn.type = 'button';
-  freeBtn.append(el('span', 'rw-playbtn-big', 'Free play'),
-    el('span', 'rw-playbtn-sub', 'instant water · add bots in the room'));
-  freeBtn.addEventListener('click', () => onFreeplay?.());
-  playGrid.appendChild(freeBtn);
+  // V6 §4 — pure RL flow: the home card carries ONE hero PLAY button; every
+  // queue/freeplay/private choice lives on the full-screen MODE WALL behind it.
+  const playHero = el('button', 'rw-playhero');
+  playHero.type = 'button';
+  playHero.append(el('span', 'rw-playhero-big', '▶ PLAY'),
+    el('span', 'rw-playhero-sub', 'hit the water'));
+  playGrid.appendChild(playHero);
 
-  const qRow = el('div', 'rw-menu-qrow');
-  playGrid.appendChild(qRow);
+  const wall = el('div', 'rw-modewall rw-hidden');
+  overlay.appendChild(wall);
+  const wallHead = el('div', 'rw-modewall-head');
+  const backBtn = el('button', 'rw-social-btn rw-modewall-back', '‹ BACK');
+  backBtn.type = 'button';
+  wallHead.append(backBtn, el('span', 'rw-modewall-title', 'CHOOSE YOUR WATER'));
+  wall.appendChild(wallHead);
+  playHero.addEventListener('click', () => wall.classList.remove('rw-hidden'));
+  backBtn.addEventListener('click', () => wall.classList.add('rw-hidden'));
+
+  const freeBtn = el('button', 'rw-playbtn rw-modetile rw-modetile-wide');
+  freeBtn.type = 'button';
+  {
+    const art = el('div', 'rw-modetile-art');
+    art.style.backgroundImage = 'url(/covers/freeplay.jpg)';
+    const badge = el('img', 'rw-modetile-badge');
+    badge.src = '/covers/badges/freeplay.png';
+    badge.alt = 'Freeplay';
+    badge.draggable = false;
+    freeBtn.append(art, badge, el('span', 'rw-playbtn-sub rw-playbtn-mode', 'instant · solo or bots'));
+  }
+  freeBtn.addEventListener('click', () => onFreeplay?.());
+
+  const qRow = el('div', 'rw-menu-qrow rw-modewall-qrow');
+  wall.appendChild(qRow);
   const qBtns = [];
   // John's key art + mode badges (drop-in replaceable: client/assets/covers/*).
   const COVERS = { 1: 'duel.jpg', 2: 'doubles.jpg', 3: 'standard.jpg' };
@@ -170,7 +194,7 @@ export function createMenu({
   signinChip.type = 'button';
   signinChip.addEventListener('click', () => openAuth());
   rankRow.appendChild(signinChip);
-  playGrid.appendChild(rankRow);
+  wallHead.appendChild(rankRow);
 
   segCasual.addEventListener('click', () => setRanked(false));
   segRanked.addEventListener('click', () => {
@@ -267,6 +291,21 @@ export function createMenu({
   syncGarage();
   card.appendChild(garage);
 
+  const row2 = el('div', 'rw-modewall-row2');
+  wall.appendChild(row2);
+  row2.appendChild(freeBtn);
+  const privTile = el('div', 'rw-modetile rw-modetile-wide rw-modetile-static');
+  {
+    const art = el('div', 'rw-modetile-art');
+    art.style.backgroundImage = 'url(/covers/private.jpg)';
+    const badge = el('img', 'rw-modetile-badge');
+    badge.src = '/covers/badges/private.png';
+    badge.alt = 'Private match';
+    badge.draggable = false;
+    privTile.append(art, badge);
+  }
+  row2.appendChild(privTile);
+
   const priv = el('div', 'rw-menu-priv');
   priv.appendChild(el('h3', 'rw-section-title', 'Private match'));
   const privRow = el('div', 'rw-menu-privrow');
@@ -302,7 +341,7 @@ export function createMenu({
   joinWrap.append(codeInput, joinBtn);
   privRow.appendChild(joinWrap);
   priv.appendChild(privRow);
-  card.appendChild(priv);
+  wall.appendChild(priv);
 
   // ---- session footer (guest / signed-in chip) ---------------------------------------
   const sessionRow = el('div', 'rw-menu-session');

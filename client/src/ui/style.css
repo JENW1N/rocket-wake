@@ -2045,3 +2045,191 @@
 
 .rw-swatch:hover { transform: scale(1.18) rotate(-3deg); }
 .rw-swatch.rw-on { border-color: #fff; box-shadow: 0 0 0 2px rgba(0, 212, 255, .55); transform: scale(1.12); }
+
+/* --- V6 §3: friends drawer + party bar ----------------------------------- */
+
+.rw-social-chip {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 30;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  background: rgba(3, 20, 34, .6);
+  border: 2px solid rgba(127, 231, 255, .35);
+  font-size: 19px;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform .14s cubic-bezier(.34, 1.56, .64, 1), border-color .14s;
+}
+.rw-social-chip:hover { transform: scale(1.08) rotate(-3deg); border-color: var(--rw-cyan, #00d4ff); }
+.rw-social-chip:active { transform: scale(.92); }
+
+.rw-social-drawer {
+  position: absolute;
+  top: 66px;
+  right: 14px;
+  z-index: 30;
+  width: 264px;
+  max-height: 70vh;
+  overflow-y: auto;
+  background: rgba(3, 20, 34, .82);
+  backdrop-filter: blur(14px);
+  border: 1.5px solid rgba(127, 231, 255, .3);
+  border-radius: 16px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+.rw-social-drawer.rw-hidden { display: none; }
+
+.rw-social-title { font-size: 11px; font-weight: 800; letter-spacing: 2px; color: #7fd8f5; }
+.rw-social-note { font-size: 11px; color: rgba(159, 216, 238, .7); }
+.rw-social-note.rw-hidden, .rw-social-addrow.rw-hidden { display: none; }
+
+.rw-social-addrow { display: flex; gap: 6px; }
+.rw-social-addinput { flex: 1; min-width: 0; font-size: 12px; padding: 7px 10px; }
+
+.rw-social-btn {
+  background: rgba(0, 212, 255, .12);
+  border: 1.5px solid rgba(127, 231, 255, .35);
+  border-radius: 9px;
+  color: #cfeefb;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 10px;
+  cursor: pointer;
+  transition: transform .12s cubic-bezier(.34, 1.56, .64, 1), border-color .12s;
+}
+.rw-social-btn:hover { transform: scale(1.06); border-color: var(--rw-cyan, #00d4ff); }
+.rw-social-btn:active { transform: scale(.94); }
+.rw-social-accept { background: rgba(89, 214, 168, .18); border-color: rgba(89, 214, 168, .5); color: #b9f2dc; }
+.rw-social-rm { background: rgba(255, 93, 138, .12); border-color: rgba(255, 93, 138, .4); color: #ffc9d8; }
+.rw-social-partybtn { width: 100%; padding: 8px; }
+
+.rw-social-list { display: flex; flex-direction: column; gap: 5px; }
+.rw-social-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, .05);
+  border-radius: 10px;
+  padding: 6px 9px;
+}
+.rw-social-name { flex: 1; font-size: 12px; font-weight: 700; color: #eafcff; overflow: hidden; text-overflow: ellipsis; }
+.rw-social-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
+.rw-social-party { border-top: 1px solid rgba(127, 231, 255, .15); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+
+.rw-party-bar {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 14px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(3, 20, 34, .78);
+  backdrop-filter: blur(12px);
+  border: 1.5px solid rgba(127, 231, 255, .3);
+  border-radius: 999px;
+  padding: 8px 14px;
+  pointer-events: auto;
+}
+.rw-party-bar.rw-hidden { display: none; }
+.rw-party-label { font-size: 10px; font-weight: 800; letter-spacing: 2px; color: #7fd8f5; }
+.rw-party-chip {
+  background: rgba(0, 212, 255, .14);
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #eafcff;
+}
+.rw-party-invitehint {
+  background: none;
+  border: 1.5px dashed rgba(127, 231, 255, .4);
+  border-radius: 999px;
+  color: rgba(159, 216, 238, .8);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.rw-party-toast {
+  position: absolute;
+  top: 66px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(3, 20, 34, .9);
+  border: 1.5px solid rgba(255, 225, 77, .5);
+  border-radius: 14px;
+  padding: 10px 16px;
+  font-size: 13px;
+  font-weight: 700;
+  color: #fff3c4;
+  pointer-events: auto;
+}
+.rw-party-toast.rw-hidden { display: none; }
+
+/* --- V6 §4: hero PLAY + mode wall ----------------------------------------- */
+
+.rw-playhero {
+  width: 100%;
+  background: linear-gradient(135deg, #ff9f52, #ff7722);
+  border: none;
+  border-radius: 18px;
+  padding: 18px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  box-shadow: 0 10px 32px rgba(255, 119, 34, .4), inset 0 2px 0 rgba(255, 255, 255, .4);
+  transition: transform .15s cubic-bezier(.34, 1.56, .64, 1), box-shadow .15s;
+}
+.rw-playhero:hover { transform: scale(1.03) rotate(-.5deg); box-shadow: 0 14px 40px rgba(255, 119, 34, .55), inset 0 2px 0 rgba(255, 255, 255, .4); }
+.rw-playhero:active { transform: scale(.97); }
+.rw-playhero-big { font-size: 24px; font-weight: 900; font-style: italic; letter-spacing: 3px; color: #3d1b02; }
+.rw-playhero-sub { font-size: 10px; font-weight: 800; letter-spacing: 2px; color: rgba(61, 27, 2, .7); text-transform: uppercase; }
+
+.rw-modewall {
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  background: rgba(3, 18, 30, .78);
+  backdrop-filter: blur(10px);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  padding: 4vh 6vw;
+  pointer-events: auto;
+}
+.rw-modewall.rw-hidden { display: none; }
+
+.rw-modewall-head { display: flex; align-items: center; gap: 14px; }
+.rw-modewall-title { flex: 1; font-size: 17px; font-weight: 900; font-style: italic; letter-spacing: 2px; color: #eafcff; }
+.rw-modewall-back { font-size: 13px; padding: 8px 14px; }
+
+.rw-modewall-qrow { gap: 16px; }
+.rw-modewall-qrow .rw-modetile { border-radius: 22px; border-width: 2.5px; }
+.rw-modewall-qrow .rw-modetile-badge { width: 52%; }
+
+.rw-modewall-row2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.rw-modetile-wide { aspect-ratio: 3.4 / 1; border-radius: 18px; }
+.rw-modetile-wide .rw-modetile-badge { width: 34%; max-width: 300px; }
+.rw-modetile-static { cursor: default; }
+.rw-modewall .rw-menu-priv { margin-top: 2px; }

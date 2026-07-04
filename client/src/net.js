@@ -140,6 +140,15 @@ export class NetClient {
   /** V6 §2: loadout carried on every hello (reconnects keep the paint job). */
   setStyle(style) { this._style = style; }
 
+  // --- V6 §3 friends + parties (menu scope) ---------------------------------
+  sendFriendRequest(name) { this._send({ t: 'friendRequest', name }); }
+  sendFriendAccept(name) { this._send({ t: 'friendAccept', name }); }
+  sendFriendRemove(name) { this._send({ t: 'friendRemove', name }); }
+  sendPartyCreate() { this._send({ t: 'partyCreate' }); }
+  sendPartyJoin(code) { this._send({ t: 'partyJoin', code }); }
+  sendPartyLeave() { this._send({ t: 'partyLeave' }); }
+  sendPartyInvite(name) { this._send({ t: 'partyInvite', name }); }
+
   sendAuth({ name, pass, register } = {}) {
     const m = { t: V5.AUTH, name, pass };
     if (register) m.register = true;

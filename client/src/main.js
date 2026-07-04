@@ -23,7 +23,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { ARENA, BALL, BOATS, BUOY, DT, TEAMS, TEAM_COLORS, TICK_RATE } from '../../shared/constants.js';
+import { STYLE, ARENA, BALL, BOATS, BUOY, DT, TEAMS, TEAM_COLORS, TICK_RATE } from '../../shared/constants.js';
 import { BOAT_FLAGS, MSG, PLAYLISTS } from '../../shared/protocol.js';
 import { NetClient } from './net.js';
 import { Predictor } from './prediction.js';
@@ -33,6 +33,7 @@ import { createLobby } from './ui/lobby.js';
 import { createMenu } from './ui/menu.js';
 import { createMenuScene } from './rendering/menuScene.js';
 import { loadStyle, saveStyle, sanitizeStyle } from './style.js';
+import { createSocial } from './ui/social.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
@@ -592,6 +593,7 @@ function boot() {
       }
       if (patch.style) {
         playerStyle = saveStyle(sanitizeStyle(patch.style));
+        audio.setEngineVoice?.(STYLE.engines[playerStyle.eng]);
         net.setStyle(playerStyle);
         ensureMenuScene().setStyle(playerStyle);
         if (net.connected) net.sendConfig({ style: playerStyle });
@@ -628,6 +630,18 @@ function boot() {
 
   // (Re)connect carrying the current name; tracks what the hello said so
   // withSession knows when a rename requires a fresh hello.
+  // V6 §3: friends drawer + party bar (menu scope; hidden while in a room)
+  const social = createSocial({
+    root: uiRoot,
+    onFriendRequest: (n) => net.sendFriendRequest(n),
+    onFriendAccept: (n) => net.sendFriendAccept(n),
+    onFriendRemove: (n) => net.sendFriendRemove(n),
+    onPartyCreate: () => net.sendPartyCreate(),
+    onPartyJoin: (c) => net.sendPartyJoin(c),
+    onPartyLeave: () => net.sendPartyLeave(),
+    onPartyInvite: (n) => net.sendPartyInvite(n)
+  });
+
   function connectNet() {
     lastSentName = playerName;
     net.connect({ name: playerName, boat: playerBoat });
@@ -956,6 +970,7 @@ function boot() {
   // --- net wiring -----------------------------------------------------------------------
   net.on('welcome', (w) => {
     welcomed = true;
+    social.hide();
     sessionUp = true;
     everConnected = true;
     // V5: which room this is. Queue rooms (casual/ranked playlists) skip the
@@ -1044,9 +1059,10 @@ function boot() {
   // --- V5 pre-room flow (menu ⇄ queue ⇄ account) -------------------------------------
   net.on('profile', (m) => adoptProfileStyle(m.profile));
   net.on('msg', (m) => {
-    // V6 party pushes (first-class helpers arrive with the party UI phase).
-    if (m && m.t === 'partyState') menuPartyUpdate(m);
-    else if (m && m.t === 'partyInvite') setHint(`${m.from} invited you to a party — code ${m.code}`);
+    if (!m) return;
+    if (m.t === 'partyState') { menuPartyUpdate(m); social.updateParty(m); }
+    else if (m.t === 'partyInvite') social.setInvite(m);
+    else if (m.t === 'friends') social.updateFriends(m);
   });
 
   function adoptProfileStyle(profile) {
@@ -1058,6 +1074,7 @@ function boot() {
 
   net.on('session', (m) => {
     adoptProfileStyle(m.profile);
+    social.setSession({ authed: !m.guest, name: m.name });
     everConnected = true;
     enterMenuScope(m);
   });
@@ -1151,6 +1168,7 @@ function boot() {
   // (hello reply / leaveRoom) and the local no-socket fallback both land here.
   function enterMenuScope(m) {
     welcomed = false;
+    social.show();
     sessionUp = sessionUp || !!m;
     lobbyPhase = '';
     leftMatch = false;
@@ -1796,6 +1814,7 @@ function boot() {
 
   // --- go ------------------------------------------------------------------------------------
   net.setStyle(playerStyle);   // V6 §2: loadout rides hello
+  audio.setEngineVoice?.(STYLE.engines[playerStyle.eng]);
   const storedAuth = readStoredAuth();
   if (storedAuth) net.setAuthToken(storedAuth); // rides hello as `auth` (V5 accounts)
   connectNet();

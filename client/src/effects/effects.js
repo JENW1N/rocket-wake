@@ -189,6 +189,11 @@ export function createEffects(scene, quality, opts) {
   }
 
   function teamColorOf(bs, group) {
+    // V6 §2: a garage trail color, when set on the visual group, wins over team
+    // tint for boost/spray trails (readability keeps team hulls, trails are flair).
+    if (group && group.userData && typeof group.userData.trailColor === 'number') {
+      return group.userData.trailColor;
+    }
     const ud = group ? group.userData : null;
     if (ud) {
       if (typeof ud.teamColor === 'number') return ud.teamColor;

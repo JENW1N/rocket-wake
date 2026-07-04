@@ -160,6 +160,7 @@ export function createAudio(settingsStore) {
     engOscB.type = 'sawtooth';
     engOscB.frequency.value = ENGINE_BASE_HZ;
     engOscB.detune.value = ENGINE_DETUNE_CENTS;
+    applyEngineVoice();   // voicing picked before resume() lands on fresh oscillators
     engOscA.connect(engLevel);
     engOscB.connect(engLevel);
     engOscA.start();
@@ -695,5 +696,31 @@ export function createAudio(settingsStore) {
     }
   }
 
-  return { resume, update, onEvent, uiTick, gullCry, dispose };
+  // V6 §2: three engine voicings — waveform + register + filter character.
+  let engineVoice = 'sport';
+  function applyEngineVoice() {
+    if (!engOscA) return;
+    if (engineVoice === 'deep') {
+      engOscA.type = 'sawtooth'; engOscB.type = 'square';
+      engOscA.frequency.value = ENGINE_BASE_HZ * 0.62;
+      engOscB.frequency.value = ENGINE_BASE_HZ * 0.62;
+      engOscB.detune.value = ENGINE_DETUNE_CENTS * 0.6;
+      if (engFilter) engFilter.Q.value = 0.6;
+    } else if (engineVoice === 'classic') {
+      engOscA.type = 'triangle'; engOscB.type = 'sawtooth';
+      engOscA.frequency.value = ENGINE_BASE_HZ * 0.85;
+      engOscB.frequency.value = ENGINE_BASE_HZ * 0.85;
+      engOscB.detune.value = ENGINE_DETUNE_CENTS * 1.8;
+      if (engFilter) engFilter.Q.value = 1.4;
+    } else {
+      engOscA.type = 'sawtooth'; engOscB.type = 'sawtooth';
+      engOscA.frequency.value = ENGINE_BASE_HZ;
+      engOscB.frequency.value = ENGINE_BASE_HZ;
+      engOscB.detune.value = ENGINE_DETUNE_CENTS;
+      if (engFilter) engFilter.Q.value = 0.8;
+    }
+  }
+  function setEngineVoice(v) { engineVoice = v || 'sport'; applyEngineVoice(); }
+
+  return { resume, update, onEvent, uiTick, gullCry, dispose, setEngineVoice };
 }
