@@ -11,6 +11,7 @@ import { MSG, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { Simulation } from '../game/simulation.js';
 
 const MAX_MSG_BYTES = 4096;         // inputs are ~80 bytes; anything huge is garbage
+const LOBBY_RETURN_MS = 10000;      // end-screen dwell before the room returns to lobby
 const MAX_NAME_LEN = 20;
 const BOT_SUFFIX = ' 🤖';
 const BOT_NAMES = ['Bot Skipper', 'Bot Buoy', 'Bot Gull', 'Bot Anchor', 'Bot Drift', 'Bot Wake'];
@@ -88,6 +89,7 @@ export class Room {
     this.joinCounter = 0;
     this.botNameCounter = 0;
     this._simDirty = false;       // matchLength/botSkill changed since sim construction
+    this._lobbyReturnTimer = null; // pending post-match return to the lobby
 
     this.sim = this._buildSim();
   }
@@ -109,6 +111,10 @@ export class Room {
       for (const e of evts.splice(0)) {
         if (!e || typeof e !== 'object') continue;
         this.broadcast(typeof e.t === 'string' ? e : { t: MSG.EVENT, ...e });
+        // Match over: after the end screen has had its moment, return the room to
+        // the lobby (fresh sim in warmup) so the host can start a rematch — the
+        // lobby overlay is the only START sender, and it only shows in 'lobby'.
+        if (e.kind === 'matchEnd') this._scheduleLobbyReturn();
       }
     }
   }
@@ -165,7 +171,20 @@ export class Room {
   _onHello(ws, msg) {
     const token = typeof msg.token === 'string' ? msg.token : null;
     const pending = token ? this.byToken.get(token) : null;
-    if (pending && !pending.connected) {
+    if (pending) {
+      if (pending.connected) {
+        // Takeover: the client reconnected before the server noticed the old
+        // socket die (half-open TCP survives until the heartbeat reaps it). The
+        // token proves identity — drop the zombie socket and hand over the seat,
+        // instead of seating a duplicate or bouncing them with 'room full'.
+        const oldWs = pending.ws;
+        pending.connected = false;
+        pending.ws = null;
+        if (oldWs) {
+          this.byWs.delete(oldWs); // its eventual 'close' event finds no session
+          try { oldWs.terminate(); } catch { /* already dead */ }
+        }
+      }
       this._reclaim(ws, pending, msg);
       return;
     }
@@ -339,12 +358,30 @@ export class Room {
       if (this._simDirty) this._rebuildSim();
       startSimMatch(this.sim);
     } else if (phase === 'over') {
+      this._clearLobbyReturn();   // instant rematch beats the pending lobby return
       this._rebuildSim();         // rematch: fresh Match, same waveSeed
       startSimMatch(this.sim);
     } else {
       return;                     // countdown/play/goal: ignore
     }
     this.broadcastLobby();
+  }
+
+  _scheduleLobbyReturn() {
+    this._clearLobbyReturn();
+    this._lobbyReturnTimer = setTimeout(() => {
+      this._lobbyReturnTimer = null;
+      if (simPhase(this.sim) !== 'over') return; // a rematch already started
+      this._rebuildSim();
+      this.broadcastLobby();
+    }, LOBBY_RETURN_MS);
+  }
+
+  _clearLobbyReturn() {
+    if (this._lobbyReturnTimer !== null) {
+      clearTimeout(this._lobbyReturnTimer);
+      this._lobbyReturnTimer = null;
+    }
   }
 
   // --- sim membership ---------------------------------------------------------
@@ -357,7 +394,10 @@ export class Room {
       matchSettings: {
         matchLength: this.settings.matchLength,
         botSkill: this.settings.botSkill
-      }
+      },
+      // Carry the tick counter across rebuilds: snapshot ticks / pong sim time must
+      // never regress or clients drop every snap until the new epoch catches up.
+      startTick: this.sim ? this.sim.tickCount : 0
     });
   }
 

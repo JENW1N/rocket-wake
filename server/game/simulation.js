@@ -56,7 +56,7 @@ function spotPosition(team, spot) {
 }
 
 export class Simulation {
-  constructor({ waveSeed, waveIntensity, matchSettings } = {}) {
+  constructor({ waveSeed, waveIntensity, matchSettings, startTick } = {}) {
     this.settings = matchSettings ?? {};
     this.waveSeed = waveSeed ?? WAVES.defaultSeed;
     this.waves = createWaveField(this.waveSeed, waveIntensity ?? this.settings.waveIntensity ?? 1);
@@ -85,7 +85,10 @@ export class Simulation {
     }));
     this.padMask = PAD_COUNT_MASK; // bit i set ⇔ pad i available
 
-    this._tickCount = 0;
+    // startTick lets a room carry its tick counter across sim rebuilds (rematch,
+    // wave-intensity change) so snapshot ticks / pong sim time never go backwards —
+    // clients guard on monotonic ticks and would drop every snap of a new epoch.
+    this._tickCount = Number.isFinite(startTick) && startTick > 0 ? Math.floor(startTick) : 0;
     this._env = { waves: this.waves, wake: this.wake, t: 0, arena: true };
   }
 

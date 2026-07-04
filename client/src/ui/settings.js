@@ -293,8 +293,10 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   panel.appendChild(bindsSection);
 
   let listeningAction = null;
+  let cancelActive = null; // disarms the InputManager capture + restores the row
 
   function renderBindings() {
+    if (cancelActive) cancelActive();
     bindsList.textContent = '';
     listeningAction = null;
     const bindings = readBindings(inputManager);
@@ -315,8 +317,8 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
 
   function beginRebind(action, keyBtn) {
     if (listeningAction === action) {
-      // second click cancels, if the InputManager supports it
-      if (typeof inputManager.cancelRebind === 'function') inputManager.cancelRebind();
+      // second click cancels
+      if (cancelActive) cancelActive();
       return;
     }
     if (listeningAction !== null || typeof inputManager?.listenForRebind !== 'function') return;
@@ -325,17 +327,28 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     keyBtn.textContent = 'press a key…';
 
     let settled = false;
+    let stopCapture = null; // canceller returned by listenForRebind
     const finish = (code) => {
       if (settled) return;
       settled = true;
       listeningAction = null;
+      cancelActive = null;
       keyBtn.classList.remove('rw-listening');
       const bindings = readBindings(inputManager);
       keyBtn.textContent = formatKey(code ?? bindings?.[action]);
     };
+    // An abandoned capture must never outlive the menu: close()/renderBindings()
+    // call this so the next gameplay keypress can't be swallowed and silently
+    // persisted as a new binding.
+    cancelActive = () => {
+      if (typeof stopCapture === 'function') stopCapture();
+      else if (typeof inputManager.cancelRebind === 'function') inputManager.cancelRebind();
+      finish(null);
+    };
     try {
       const res = inputManager.listenForRebind(action, finish);
-      if (res && typeof res.then === 'function') res.then(finish, () => finish(null));
+      if (typeof res === 'function') stopCapture = res;
+      else if (res && typeof res.then === 'function') res.then(finish, () => finish(null));
     } catch {
       finish(null);
     }
@@ -396,6 +409,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   function close() {
     if (!openState) return;
     openState = false;
+    if (cancelActive) cancelActive(); // never leave a key capture armed in gameplay
     overlay.classList.add('rw-hidden');
   }
 
@@ -411,6 +425,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
       return openState;
     },
     destroy() {
+      if (cancelActive) cancelActive();
       unsubscribe();
       overlay.remove();
     }

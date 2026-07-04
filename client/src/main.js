@@ -8,13 +8,15 @@
 import {
   ACESFilmicToneMapping,
   Color,
+  HalfFloatType,
   PCFSoftShadowMap,
   PerspectiveCamera,
   Scene,
   SRGBColorSpace,
   Vector2,
   Vector3,
-  WebGLRenderer
+  WebGLRenderer,
+  WebGLRenderTarget
 } from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -55,6 +57,10 @@ const BLOOM_THRESHOLD = 0.85;
 
 const MAX_CATCHUP_STEPS = 5; // never spiral after a tab-hidden stall
 const WAITING_AFTER_S = 2; // "waiting for server" once snaps stop for this long
+const COMPOSER_SAMPLES = 4; // MSAA samples for the bloom composer's render target
+// serverTime-derived input ticks this far below the last one mean the server's tick
+// epoch restarted (process restart) — re-anchor downward instead of clamping forever.
+const EPOCH_RESET_TICKS = 2 * TICK_RATE;
 
 // Camera tuning.
 const CAM_POS_SMOOTH = 0.13; // s, critically-damped
@@ -203,7 +209,7 @@ function boot() {
   scene.add(ballMesh);
 
   let effects = createEffects(scene, cfg.quality);
-  effects.setPixelScale(window.innerHeight);
+  effects.setPixelScale(window.innerHeight, cfg.fov);
 
   // --- input -----------------------------------------------------------------
   const input = new InputManager();
@@ -399,8 +405,19 @@ function boot() {
     }
     if (!QUALITY[cfg.quality].bloom) return;
     renderer.getSize(_size2);
-    composer = new EffectComposer(renderer);
-    composer.setPixelRatio(renderer.getPixelRatio());
+    const pr = renderer.getPixelRatio();
+    // EffectComposer's default target is single-sampled, which silently drops MSAA
+    // on exactly the presets that advertise antialiasing — hand it a multisampled
+    // HalfFloat target instead (canvas AA only smooths the final blit).
+    composer = new EffectComposer(
+      renderer,
+      new WebGLRenderTarget(
+        Math.max(1, Math.round(_size2.x * pr)),
+        Math.max(1, Math.round(_size2.y * pr)),
+        { type: HalfFloatType, samples: COMPOSER_SAMPLES }
+      )
+    );
+    composer.setPixelRatio(pr);
     composer.setSize(_size2.x, _size2.y);
     composer.addPass(new RenderPass(scene, camera));
     bloomPass = new UnrealBloomPass(
@@ -431,7 +448,7 @@ function boot() {
       if (effects.systems.glow) effects.systems.glow.dispose();
     }
     effects = createEffects(scene, cfg.quality);
-    effects.setPixelScale(window.innerHeight);
+    effects.setPixelScale(window.innerHeight, cfg.fov);
   }
 
   function applyQuality(rebuildWorld) {
@@ -489,7 +506,13 @@ function boot() {
   net.on('lobby', (msg) => {
     if (Array.isArray(msg.players)) applyPlayers(msg.players);
     if (typeof msg.phase === 'string') lobbyPhase = msg.phase;
-    if (lobbyPhase === 'lobby') matchOver = false;
+    // 'lobby' = back to warmup; any other phase while matchOver = an instant
+    // rematch ('over' → 'countdown' never passes through 'lobby') — either way the
+    // previous match is done: drop its end screen and its goal tallies.
+    if (lobbyPhase === 'lobby' || (matchOver && lobbyPhase !== 'over')) {
+      matchOver = false;
+      goalsById.clear();
+    }
     maybeSetOwnBoat();
     lobby.update(msg);
   });
@@ -526,11 +549,17 @@ function boot() {
   // --- fixed 60 Hz accumulator --------------------------------------------------------
   let lastTick = -1;
 
-  // Input ticks track the estimated server tick so env.t in prediction samples the
-  // same wave phases the server does; strictly monotonic so the ring never collides.
+  // Input ticks track the estimated server tick AT APPLICATION TIME: the packet
+  // spends ~rtt/2 in flight before the server steps it, and env.t on both ends
+  // samples the wave field from this tick — an unled stamp is a permanent buoyancy
+  // phase bias. Strictly monotonic so the ring never collides (with a downward
+  // re-anchor when the server's tick epoch restarts).
   function nextTick() {
-    let t = Math.round(net.serverTime() * TICK_RATE);
-    if (t <= lastTick) t = lastTick + 1;
+    let t = Math.round((net.serverTime() + net.rttMs / 2000) * TICK_RATE);
+    if (t <= lastTick) {
+      if (t < lastTick - EPOCH_RESET_TICKS) lastTick = t - 1; // server restarted
+      t = lastTick + 1;
+    }
     lastTick = t;
     return t;
   }
@@ -629,7 +658,9 @@ function boot() {
     row.name = e.name || 'Player';
     row.team = teamIndex(e.team);
     row.goals = goalsById.get(id) || 0;
-    row.ping = id === net.id ? Math.round(net.rttMs) : 0;
+    // Only our own ping is measured client-side; null renders as '—' instead of a
+    // fake green 0 for every remote/bot.
+    row.ping = id === net.id ? Math.round(net.rttMs) : null;
     row.self = id === net.id;
     row.bot = !!e.bot;
     return row;
@@ -679,6 +710,8 @@ function boot() {
     if (camera.fov !== cfg.fov) {
       camera.fov = cfg.fov;
       camera.updateProjectionMatrix();
+      // Particle sprite sizes are projected with the same perspective factor.
+      effects.setPixelScale(window.innerHeight, cfg.fov);
     }
 
     const own = res.own;
@@ -777,7 +810,7 @@ function boot() {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);
     }
-    effects.setPixelScale(h);
+    effects.setPixelScale(h, cfg.fov);
   }
   window.addEventListener('resize', onResize);
 

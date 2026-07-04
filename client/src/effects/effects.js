@@ -423,10 +423,11 @@ export function createEffects(scene, quality) {
     glow.update(dt);
   }
 
-  // Optional helper for main.js: calibrate sprite sizes to the canvas height.
-  function setPixelScale(canvasHeightPx) {
-    foam.setPixelScale(canvasHeightPx);
-    glow.setPixelScale(canvasHeightPx);
+  // Optional helper for main.js: calibrate sprite sizes to the canvas height and
+  // camera FOV (world-space sprite sizes must track the projection).
+  function setPixelScale(canvasHeightPx, fovDeg) {
+    foam.setPixelScale(canvasHeightPx, fovDeg);
+    glow.setPixelScale(canvasHeightPx, fovDeg);
   }
 
   return { update, onEvent, goalExplosion, setPixelScale, systems: { foam, glow } };

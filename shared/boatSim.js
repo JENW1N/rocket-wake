@@ -93,6 +93,7 @@ export function createBoatState(type, pos, yawRad, team) {
     contactTicks: 0,     // consecutive ticks touching a surface (grace debounce)
     detachTicks: 0,      // post-jump ticks during which surface recapture is suppressed
     jumpHoldTimer: 0,    // remaining hold-force window after a first jump
+    jumpBufferTicks: 0,  // ticks a jump edge-press stays live (touchdown buffering)
     waterContact: false, // previous tick's buoyancy onWater
     waterNormal: { x: 0, y: 1, z: 0 },
     wallContact: { has: false, kind: '', nx: 0, ny: 1, nz: 0 } // previous tick's arena hit
@@ -141,7 +142,9 @@ export function stepBoat(state, input, env, dt) {
       state.surfaceNormal.z = state.waterNormal.z;
     } else if (wc.has) {
       touching = true; // a touch resets jumps even when too slow to attach (rule 1)
-      if (speed0 >= MOVE.wallDriveMinSpeed) { // attach needs speed (rule 9)
+      // Attach needs speed (rule 9) and an attachable surface: the goal posts /
+      // crossbar are zero-thickness edges — grazing them must bounce, not stick.
+      if (wc.kind !== 'post' && speed0 >= MOVE.wallDriveMinSpeed) {
         surface = wc.kind;
         state.surfaceNormal.x = wc.nx;
         state.surfaceNormal.y = wc.ny;
@@ -152,30 +155,48 @@ export function stepBoat(state, input, env, dt) {
   state.surface = surface;
   state.onSurface = surface !== 'air';
   const prevContactTicks = state.contactTicks;
+  // Left a surface without jumping (drove off a crest, slid off a wall): flip window
+  // opens (rule 2). Keyed on the ATTACHMENT transition, not on contact end — dropping
+  // below wallDriveMinSpeed passes through a one-tick "touching but unattached" state
+  // where wc.has is still true, and the window must open there or the fall-off-the-
+  // wall/ceiling dodge is lost. Gated on grace-level contact so a one-tick buoyancy
+  // blip near a crest can't keep refreshing the window mid-air.
+  const peeledOff = wasOnSurface && !state.onSurface &&
+    state.detachTicks === 0 && prevContactTicks >= MOVE.surfaceGraceTicks;
   if (touching) {
     state.contactTicks += 1;
     if (state.contactTicks >= MOVE.surfaceGraceTicks) {
       state.hasJump = true;
-      state.hasFlip = false;
-      state.flipTimer = 0;
-      dodge.active = false; dodge.timer = 0; dodge.isStall = false;
+      if (!peeledOff) {
+        state.hasFlip = false;
+        state.flipTimer = 0;
+        dodge.active = false; dodge.timer = 0; dodge.isStall = false;
+      }
     }
   } else {
     state.contactTicks = 0;
-    if (wasOnSurface && state.detachTicks === 0 && prevContactTicks >= MOVE.surfaceGraceTicks) {
-      // Drove off a crest / slid off a wall without jumping: flip window opens (rule 2).
-      // Gated on grace-level contact so a one-tick buoyancy blip near a crest can't
-      // keep refreshing the window mid-air.
-      state.hasFlip = true;
-      state.flipTimer = MOVE.flipWindow;
-    }
+  }
+  if (peeledOff) {
+    state.hasFlip = true;
+    state.flipTimer = MOVE.flipWindow;
   }
 
   // ---- 3. jump / dodge --------------------------------------------------------
   loadAxes(body);
 
+  // Edge-press buffering: a press keeps trying for surfaceGraceTicks extra ticks,
+  // so a jump pressed on the landing-detect tick (hasJump not yet restored by the
+  // grace) fires the moment it is, instead of being silently eaten. Consumed by
+  // whichever branch fires; expires otherwise — never a stored third jump.
   if (input.jumpPressed) {
+    state.jumpBufferTicks = MOVE.surfaceGraceTicks + 1;
+  } else if (state.jumpBufferTicks > 0) {
+    state.jumpBufferTicks -= 1;
+  }
+
+  if (state.jumpBufferTicks > 0) {
     if (state.onSurface && state.hasJump) {
+      state.jumpBufferTicks = 0;
       // First jump: only ever from a surface, impulse along its normal.
       const n = state.surfaceNormal;
       const j = stats.jumpImpulse;
@@ -189,6 +210,7 @@ export function stepBoat(state, input, env, dt) {
       state.surface = 'air';
       state.contactTicks = 0;
     } else if (!state.onSurface && state.hasFlip && state.flipTimer > 0) {
+      state.jumpBufferTicks = 0;
       const side = Math.abs(inYaw) >= Math.abs(inSteer) ? inYaw : inSteer;
       const stickMag = Math.abs(inPitch) + Math.abs(inYaw) + Math.abs(inRoll) + Math.abs(inSteer);
       const dirMag = Math.hypot(side, inPitch);
@@ -382,7 +404,11 @@ export function stepBoat(state, input, env, dt) {
     const hit = collideArena(body, COLLISION_RADIUS[state.type]);
     if (hit) {
       wc.has = true;
-      wc.kind = hit.surface === 'ceiling' ? 'ceiling' : 'wall';
+      // wall | corner | goalBack drive like walls; posts count as a touch (jump
+      // reset) but are never attachable — surface detect skips them next tick.
+      wc.kind = hit.surface === 'ceiling' ? 'ceiling'
+        : hit.surface === 'post' ? 'post'
+        : 'wall';
       wc.nx = hit.normal.x; wc.ny = hit.normal.y; wc.nz = hit.normal.z;
     } else {
       wc.has = false;

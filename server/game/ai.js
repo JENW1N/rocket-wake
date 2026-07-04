@@ -30,7 +30,13 @@ let seedCounter = 1;
 function getBrain(state) {
   let b = brains.get(state);
   if (b) return b;
-  const seed = (Math.imul(seedCounter++, 0x9e3779b1) ^ 0x5f356495) >>> 0;
+  // Prefer the deterministic waveSeed-derived seed plumbed through boat.js
+  // (state.botSeed): it survives respawns and repeats across sims in one process
+  // (rematch, tests). The module counter is only a fallback for states that never
+  // got one (e.g. a disconnected human's boat driven by a bot).
+  const seed = state.botSeed !== undefined
+    ? ((state.botSeed >>> 0) ^ 0x5f356495) >>> 0
+    : (Math.imul(seedCounter++, 0x9e3779b1) ^ 0x5f356495) >>> 0;
   b = {
     rng: mulberry32(seed),
     nextThink: -1,          // tick of the next decision refresh

@@ -20,7 +20,7 @@ import { Vector3, Quaternion } from 'three';
 import { NET, TICK_RATE, DT, MATCH, BALL, WAVES } from '../../shared/constants.js';
 import { createWaveField } from '../../shared/waves.js';
 import { WakeField } from '../../shared/wake.js';
-import { decodeBoat, decodeBall, BOAT_FLAGS } from '../../shared/protocol.js';
+import { decodeBoat, decodeBall, BOAT_FLAGS, r3 } from '../../shared/protocol.js';
 import { createBoatState, stepBoat } from '../../shared/boatSim.js';
 
 const INPUT_CAP = 128; // ≥ 2 s of unacked input at 60 Hz; beyond that replay is hopeless anyway
@@ -29,6 +29,9 @@ const SNAP_CAP = NET.snapshotBufferSize;
 const INTERP_DELAY_S = NET.interpDelayMs / 1000;
 const MAX_EXTRAP_S = 0.1;
 const SNAP_ERROR_SQ = 3 * 3; // hard-snap threshold (meters²)
+// A snapshot tick this far below the newest one isn't reordering — the server's tick
+// epoch reset (process restart). Resync instead of dropping snaps for minutes.
+const EPOCH_RESET_TICKS = 2 * TICK_RATE;
 const OFFSET_RETAIN = 0.1; // fraction of the smoothing offset surviving…
 const OFFSET_WINDOW_S = 0.1; // …after this many seconds
 const EMPTY_ARR = [];
@@ -158,6 +161,10 @@ function lerp3(out, a, b, s) {
   out.set(a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s, a.z + (b.z - a.z) * s);
 }
 
+function clamp1(n) {
+  return n < -1 ? -1 : n > 1 ? 1 : n;
+}
+
 export class Predictor {
   constructor(net) {
     this.net = net;
@@ -257,11 +264,14 @@ export class Predictor {
     const seq = ++this._seq;
     const e = this._entries[seq % INPUT_CAP];
     const inp = e.input;
-    inp.throttle = raw.throttle || 0;
-    inp.steer = raw.steer || 0;
-    inp.pitch = raw.pitch || 0;
-    inp.yaw = raw.yaw || 0;
-    inp.roll = raw.roll || 0;
+    // Quantize analog axes exactly like packInput (r3 ∘ clamp1) so prediction and
+    // the server step IDENTICAL floats — gamepad values near branch thresholds
+    // (dodge deadzone, stall test) must round the same way on both ends.
+    inp.throttle = r3(clamp1(raw.throttle || 0));
+    inp.steer = r3(clamp1(raw.steer || 0));
+    inp.pitch = r3(clamp1(raw.pitch || 0));
+    inp.yaw = r3(clamp1(raw.yaw || 0));
+    inp.roll = r3(clamp1(raw.roll || 0));
     inp.boost = !!raw.boost;
     inp.jump = !!raw.jump;
     inp.jumpPressed = !!raw.jumpPressed;
@@ -306,7 +316,18 @@ export class Predictor {
   onSnapshot(snap) {
     if (!snap || !snap.state || typeof snap.tick !== 'number') return;
     const tick = snap.tick | 0;
-    if (tick <= this._lastSnapTick) return; // dedup / ordering guard
+    if (tick <= this._lastSnapTick) {
+      // Small regression: duplicate / stale — drop. Large regression: the server's
+      // tick epoch restarted (process restart) — resync buffers to the new epoch
+      // instead of silently dropping every snapshot until it catches up.
+      if (tick > this._lastSnapTick - EPOCH_RESET_TICKS) return;
+      this._slotHead = 0;
+      this._slotCount = 0;
+      this._hasPredicted = false;
+      this._offPos.set(0, 0, 0);
+      this._offQuat.identity();
+      this._clearInputs();
+    }
     this._lastSnapTick = tick;
     const st = snap.state;
 
@@ -330,7 +351,9 @@ export class Predictor {
       slot.score1 = st.score[1] | 0;
     }
 
-    const frozen = slot.phase === 'countdown' || slot.phase === 'goal';
+    // Mirror Match.gatesMovement exactly ('countdown' | 'goal' | 'over') — the
+    // server isn't stepping boats in any of these, so predicting rubber-bands.
+    const frozen = slot.phase === 'countdown' || slot.phase === 'goal' || slot.phase === 'over';
     this._frozen = frozen;
 
     // --- own boat reconciliation ---

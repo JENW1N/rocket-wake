@@ -18,6 +18,7 @@ import {
   FloatType,
   LinearFilter,
   Mesh,
+  NearestFilter,
   PlaneGeometry,
   RedFormat,
   ShaderMaterial,
@@ -350,7 +351,19 @@ export function createWater(waves, quality) {
   // scene.environment (PMREM from sky.js) isn't reachable from createWater's
   // signature, so bind it on first render; also mirror scene.fog every frame.
   let boundEnv = null;
+  let wakeFilterChecked = false;
   mesh.onBeforeRender = function (renderer, scene) {
+    if (!wakeFilterChecked) {
+      wakeFilterChecked = true;
+      // WebGL2 core cannot LINEAR-filter 32F textures; without the extension the
+      // sampler is incomplete and silently reads 0 — every wake trail vanishes.
+      // Blocky-but-present beats invisible: fall back to nearest filtering.
+      if (renderer.extensions && !renderer.extensions.has('OES_texture_float_linear')) {
+        wakeTex.magFilter = NearestFilter;
+        wakeTex.minFilter = NearestFilter;
+        wakeTex.needsUpdate = true;
+      }
+    }
     const fog = scene.fog;
     if (fog && fog.isFog) {
       shared.uFogColor.value.copy(fog.color);

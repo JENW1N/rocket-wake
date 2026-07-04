@@ -223,7 +223,11 @@ function startServer() {
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: NET.wsPath });
+  // maxPayload: reject oversized frames at the protocol layer (ws closes with 1009)
+  // BEFORE buffering them — the Room's 4 KiB check runs after full assembly, and
+  // ws's 100 MiB default would let any client OOM the process. Mirrors rooms.js
+  // MAX_MSG_BYTES.
+  const wss = new WebSocketServer({ server, path: NET.wsPath, maxPayload: 4096 });
   const room = new Room({ waveSeed: Date.now() >>> 0 });
 
   wss.on('connection', (ws) => {

@@ -98,6 +98,11 @@ void main() {
   float a = vColor.a * texture2D(uMap, gl_PointCoord).a;
   if (a < 0.004) discard;
   gl_FragColor = vec4(vColor.rgb, a);
+  // Match every other material when rendering straight to the canvas (LOW preset:
+  // no composer): ACES tone map + linear→sRGB. Both chunks compile to no-ops when
+  // the target is the composer's linear render target, so MED/HIGH are unchanged.
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -174,9 +179,14 @@ export class ParticleSystem {
     scene.add(this.points);
   }
 
-  // Calibrate perspective point size to the actual canvas height (optional).
-  setPixelScale(canvasHeightPx) {
-    this._material.uniforms.uScale.value = canvasHeightPx * 0.5;
+  // Calibrate perspective point size to the actual canvas height and camera FOV.
+  // Pixel size of a world diameter s at view depth d is s·h/(2·tan(fov/2))/d, so
+  // uScale = h/(2·tan(fov/2)); without a fov the old 0.5·h (≈90°) stands in.
+  setPixelScale(canvasHeightPx, fovDeg) {
+    this._material.uniforms.uScale.value =
+      typeof fovDeg === 'number' && fovDeg > 0
+        ? canvasHeightPx / (2 * Math.tan(fovDeg * Math.PI / 360))
+        : canvasHeightPx * 0.5;
   }
 
   spawn(origin, o) {
