@@ -37,7 +37,7 @@ export function createSocial({
   let invite = null;       // { from, code } toast
 
   // ---- top-right chip + drawer -------------------------------------------------
-  const chip = el('button', 'rw-social-chip', '👥');
+  const chip = el('button', 'rw-social-chip rw-social-chip-text', 'FRIENDS');
   chip.type = 'button';
   chip.title = 'friends & party';
   const drawer = el('div', 'rw-social-drawer rw-hidden');
@@ -119,7 +119,7 @@ export function createSocial({
     partySec.textContent = '';
     bar.textContent = '';
     if (!party) {
-      const mk = el('button', 'rw-social-btn rw-social-partybtn', '⚓ create party');
+      const mk = el('button', 'rw-social-btn rw-social-partybtn', 'create party');
       mk.type = 'button';
       mk.addEventListener('click', () => onPartyCreate?.());
       const joinRow = el('div', 'rw-social-addrow');

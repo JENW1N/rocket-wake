@@ -347,12 +347,12 @@ void main() {
   // V2 sun: tight hot core (calm water = mirror-like path) + faint warm haze.
   vec3 H = normalize(L + V);
   float NdH = max(dot(N, H), 0.0);
-  col += vec3(1.0, 0.80, 0.52) * (pow(NdH, 640.0) * 2.3 + pow(NdH, 96.0) * 0.09) * (1.0 - foam);
+  col += vec3(1.0, 0.80, 0.52) * (pow(NdH, 640.0) * 1.55 + pow(NdH, 96.0) * 0.07) * (1.0 - foam);
 #ifndef QUALITY_LOW
   // Micro-sparkle glints: twinkling cells where the halfway vector aligns,
   // faded with distance so the horizon stays quiet. Skipped at potato.
   float glintN = rwNoise(vWorldPos.xz * 7.0 + vec2(uTime * 1.9, -uTime * 1.6));
-  float glint = pow(NdH, 900.0) * smoothstep(0.78, 0.98, glintN) * 6.0;
+  float glint = pow(NdH, 900.0) * smoothstep(0.78, 0.98, glintN) * 4.2;
   glint *= 1.0 - smoothstep(90.0, 260.0, dist);
   col += vec3(1.0, 0.86, 0.62) * glint * (1.0 - foam);
 #endif

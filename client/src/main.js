@@ -740,12 +740,11 @@ function boot() {
       boatGroups.set(id, group);
     }
     const rosterStyle = roster.get(id)?.style;
-    if (rosterStyle) {
-      const sj = JSON.stringify(rosterStyle);
-      if (rig.styleJson !== sj) {
-        applyBoatStyle(rig.group, rosterStyle, { team, inMatch: true });
-        rig.styleJson = sj;
-      }
+    // Reference compare: lobby pushes rebuild roster entries, so identity change
+    // == content change. (A per-frame JSON.stringify here was churning the GC.)
+    if (rosterStyle && rig.styleRef !== rosterStyle) {
+      applyBoatStyle(rig.group, rosterStyle, { team, inMatch: true });
+      rig.styleRef = rosterStyle;
     }
     rig.stamp = frameStamp;
     rig.group.position.copy(r.pos);
@@ -940,8 +939,12 @@ function boot() {
     } else if (busyMs < GOV_UP_MS) {
       govUpHoldS += GOV_WINDOW_S;
       if (govUpHoldS >= GOV_UP_HOLD_S && govUpBlockedS <= 0) {
-        govUpHoldS = 0;
-        if (ti < tierIndex(ceilingTier())) setTier(TIER_ORDER[ti + 1], false);
+        // Up-steps rebuild water/crowd — a guaranteed one-frame hitch. Never do
+        // that mid-match (John: random fps drops); the upgrade lands at the menu.
+        if (!welcomed) {
+          govUpHoldS = 0;
+          if (ti < tierIndex(ceilingTier())) setTier(TIER_ORDER[ti + 1], false);
+        }
       }
     } else {
       govUpHoldS = 0;

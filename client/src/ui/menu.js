@@ -121,12 +121,12 @@ export function createMenu({
 
   const railPlay = el('button', 'rw-rail-btn rw-rail-play');
   railPlay.type = 'button';
-  railPlay.append(el('span', 'rw-rail-big', '▶ PLAY'), el('span', 'rw-rail-sub', 'hit the water'));
-  const railGarage = el('button', 'rw-rail-btn', '⚓ GARAGE');
+  railPlay.append(el('span', 'rw-rail-big', 'PLAY'), el('span', 'rw-rail-sub', 'hit the water'));
+  const railGarage = el('button', 'rw-rail-btn', 'GARAGE');
   railGarage.type = 'button';
-  const railProfile = el('button', 'rw-rail-btn', '👤 PROFILE');
+  const railProfile = el('button', 'rw-rail-btn', 'PROFILE');
   railProfile.type = 'button';
-  const railOptions = el('button', 'rw-rail-btn', '⚙ OPTIONS');
+  const railOptions = el('button', 'rw-rail-btn', 'OPTIONS');
   railOptions.type = 'button';
   rail.append(railPlay, railGarage, railProfile, railOptions);
 
@@ -192,7 +192,7 @@ export function createMenu({
   // queue/freeplay/private choice lives on the full-screen MODE WALL behind it.
   const playHero = el('button', 'rw-playhero');
   playHero.type = 'button';
-  playHero.append(el('span', 'rw-playhero-big', '▶ PLAY'),
+  playHero.append(el('span', 'rw-playhero-big', 'PLAY'),
     el('span', 'rw-playhero-sub', 'hit the water'));
   playGrid.appendChild(playHero);
 
@@ -280,7 +280,7 @@ export function createMenu({
   const garage = el('div', 'rw-menu-garage');
   const gHead = el('button', 'rw-garage-toggle');
   gHead.type = 'button';
-  gHead.append(el('span', 'rw-garage-title', '⚓ GARAGE'), el('span', 'rw-garage-hint', 'boat + style'));
+  gHead.append(el('span', 'rw-garage-title', 'GARAGE'), el('span', 'rw-garage-hint', 'boat + style'));
   const gBody = el('div', 'rw-garage-body rw-hidden');
   gHead.addEventListener('click', () => gBody.classList.toggle('rw-hidden'));
   garage.append(gHead, gBody);
