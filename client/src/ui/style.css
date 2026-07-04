@@ -1121,11 +1121,9 @@
   inset: 0;
   z-index: 45;
   overflow-y: auto;
-  background:
-    radial-gradient(130% 80% at 50% -10%, rgba(75, 238, 203, 0.10), transparent 55%),
-    linear-gradient(180deg, rgba(4, 16, 27, 0.30), rgba(8, 33, 51, 0.26));
-  backdrop-filter: blur(1.5px) saturate(1.1);
-  -webkit-backdrop-filter: blur(1.5px) saturate(1.1);
+  /* V6 (John): the lobby scene IS the star — no wash, no blur, fully crisp.
+     Panels and rails carry their own backgrounds. */
+  background: none;
   animation: rw-fade 0.3s ease;
 }
 
@@ -2462,3 +2460,74 @@
 .rw-gcard:hover .rw-gcard-tip { opacity: 1; transform: translateX(-50%) translateY(0); }
 .rw-gcard-tipname { font-size: 13px; font-weight: 900; font-style: italic; color: #fff; letter-spacing: .5px; }
 .rw-gcard-rarity { font-size: 9px; font-weight: 900; letter-spacing: 3px; color: #9fb2bd; }
+
+
+/* --- Settings / pause — angled-cut identity (John: un-AI it) --------------- */
+
+.rw-pause {
+  background: rgba(3, 10, 16, 0.45);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.rw-pause-panel {
+  border-radius: 0;
+  border: none;
+  clip-path: polygon(0 0, calc(100% - 22px) 0, 100% 22px, 100% 100%, 22px 100%, 0 calc(100% - 22px));
+  background:
+    repeating-linear-gradient(115deg, rgba(127, 231, 255, .04) 0 2px, transparent 2px 10px),
+    linear-gradient(165deg, #1c3547, #0d2130 62%, #081826);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 8px 8px 0 rgba(3, 14, 22, .55);
+}
+
+.rw-pause-panel .rw-section-head {
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: 2.5px;
+  text-transform: uppercase;
+  color: #7fd8f5;
+  padding-left: 14px;
+  position: relative;
+}
+.rw-pause-panel .rw-section-head::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 6px;
+  background: linear-gradient(180deg, #ff9f52, #ff7722);
+  clip-path: polygon(0 0, 100% 3px, 100% 100%, 0 calc(100% - 3px));
+}
+
+.rw-pause-panel .rw-btn {
+  border-radius: 0;
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+}
+.rw-pause-panel .rw-btn-primary {
+  background: linear-gradient(135deg, #ff9f52, #ff7722);
+  color: #3d1b02;
+  border-color: transparent;
+}
+
+.rw-pause-panel .rw-row {
+  border-radius: 0;
+  background: rgba(255, 255, 255, .04);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+}
+
+.rw-pause-panel .rw-key {
+  border-radius: 0;
+  clip-path: polygon(4px 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%, 0 4px);
+  background: linear-gradient(180deg, #2b4658, #16293a);
+  border: 1px solid rgba(127, 231, 255, .35);
+  font-weight: 900;
+}
+
+.rw-pause-panel input[type='range'] { accent-color: #00d4ff; }
