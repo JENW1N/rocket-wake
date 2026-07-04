@@ -302,3 +302,114 @@ describe('accounts', () => {
     expect(ws.last(MSG.AUTH_ERR).reason).toMatch(/too many/i);
   });
 });
+
+// --- V6 §3: friends + parties -------------------------------------------------
+
+describe('friends', () => {
+  it('request → accept goes mutual, lists carry presence, mutual request auto-accepts', async () => {
+    const manager = makeManager();
+    const a = connect(manager, 'Ada');
+    const b = connect(manager, 'Bob');
+    await registerAndAuth(manager, a, 'Ada', 'pass-ada');
+    await registerAndAuth(manager, b, 'Bob', 'pass-bob');
+
+    a.recv({ t: MSG.FRIEND_REQUEST, name: 'Bob' });
+    await until(() => b.msgs(MSG.FRIENDS).some((m) => m.pending.includes('Ada')));
+
+    b.recv({ t: MSG.FRIEND_ACCEPT, name: 'Ada' });
+    await until(() => a.msgs(MSG.FRIENDS).some((m) => m.friends.some((f) => f.name === 'Bob')));
+    const aList = a.last(MSG.FRIENDS);
+    expect(aList.friends).toEqual([{ name: 'Bob', presence: 'menu' }]);
+    expect(b.last(MSG.FRIENDS).friends).toEqual([{ name: 'Ada', presence: 'menu' }]);
+
+    // Mutual request (both directions pending) auto-accepts without a second ack.
+    const c = connect(manager, 'Cyd');
+    await registerAndAuth(manager, c, 'Cyd', 'pass-cyd');
+    a.recv({ t: MSG.FRIEND_REQUEST, name: 'Cyd' });
+    await until(() => c.msgs(MSG.FRIENDS).some((m) => m.pending.includes('Ada')));
+    c.recv({ t: MSG.FRIEND_REQUEST, name: 'Ada' });
+    await until(() => c.msgs(MSG.FRIENDS).some((m) => m.friends.some((f) => f.name === 'Ada')));
+    expect(a.last(MSG.FRIENDS).friends.map((f) => f.name).sort()).toEqual(['Bob', 'Cyd']);
+  });
+
+  it('friends see presence flip when one queues', async () => {
+    const manager = makeManager();
+    const a = connect(manager, 'Ada');
+    const b = connect(manager, 'Bob');
+    await registerAndAuth(manager, a, 'Ada', 'pass-ada');
+    await registerAndAuth(manager, b, 'Bob', 'pass-bob');
+    a.recv({ t: MSG.FRIEND_REQUEST, name: 'Bob' });
+    await until(() => b.msgs(MSG.FRIENDS).length > 0);
+    b.recv({ t: MSG.FRIEND_ACCEPT, name: 'Ada' });
+    await until(() => a.msgs(MSG.FRIENDS).some((m) => m.friends.length === 1));
+
+    b.recv({ t: MSG.QUEUE, playlist: 'casual-1' });
+    await until(() => a.msgs(MSG.FRIENDS).some((m) => m.friends[0]?.presence === 'queue'));
+  });
+});
+
+describe('parties', () => {
+  it('leader passes down when the leader leaves; empty party dissolves', () => {
+    const manager = makeManager();
+    const a = connect(manager, 'Ada');
+    const b = connect(manager, 'Bob');
+    a.recv({ t: MSG.PARTY_CREATE });
+    const code = a.last(MSG.PARTY_STATE).code;
+    b.recv({ t: MSG.PARTY_JOIN, code });
+    expect(b.last(MSG.PARTY_STATE).members.length).toBe(2);
+    expect(b.last(MSG.PARTY_STATE).leader).toBe('Ada');
+
+    a.recv({ t: MSG.PARTY_LEAVE });
+    expect(a.last(MSG.PARTY_STATE).gone).toBe(true);
+    expect(b.last(MSG.PARTY_STATE).leader).toBe('Bob');
+
+    b.recv({ t: MSG.PARTY_LEAVE });
+    expect(manager.parties.size).toBe(0);
+    expect(manager.partiesByCode.size).toBe(0);
+  });
+
+  it('guests join by code; ranked queue rejects a party with a guest member', async () => {
+    const manager = makeManager();
+    const a = connect(manager, 'Ada');
+    const guest = connect(manager, 'Gus');   // never signs in
+    await registerAndAuth(manager, a, 'Ada', 'pass-ada');
+    a.recv({ t: MSG.PARTY_CREATE });
+    guest.recv({ t: MSG.PARTY_JOIN, code: a.last(MSG.PARTY_STATE).code });
+    expect(guest.last(MSG.PARTY_STATE).members.map((m) => m.authed)).toEqual([true, false]);
+
+    a.recv({ t: MSG.QUEUE, playlist: 'ranked-2' });
+    expect(a.last(MSG.ERROR).reason).toMatch(/whole party signed in/i);
+
+    a.recv({ t: MSG.QUEUE, playlist: 'casual-2' });   // casual takes the mixed party fine
+    expect(a.last(MSG.QUEUED)).toBeTruthy();
+    expect(guest.last(MSG.QUEUED)).toBeTruthy();
+  });
+
+  it('a party of 3 packs with a solo trio on the other team (3v3)', () => {
+    const manager = makeManager();
+    const p1 = connect(manager, 'P1');
+    const p2 = connect(manager, 'P2');
+    const p3 = connect(manager, 'P3');
+    p1.recv({ t: MSG.PARTY_CREATE });
+    const code = p1.last(MSG.PARTY_STATE).code;
+    p2.recv({ t: MSG.PARTY_JOIN, code });
+    p3.recv({ t: MSG.PARTY_JOIN, code });
+    p1.recv({ t: MSG.QUEUE, playlist: 'casual-3' });
+
+    const s1 = connect(manager, 'S1');
+    const s2 = connect(manager, 'S2');
+    const s3 = connect(manager, 'S3');
+    for (const w of [s1, s2, s3]) w.recv({ t: MSG.QUEUE, playlist: 'casual-3' });
+
+    for (const w of [p1, p2, p3, s1, s2, s3]) {
+      expect(w.last(MSG.MATCH_FOUND)).toBeTruthy();
+    }
+    const partyTeams = [p1, p2, p3].map((w) => w.last(MSG.WELCOME)?.team ?? w.last(MSG.LOBBY)?.players.find((p) => ['P1','P2','P3'].includes(p.name) && p.id === w.last(MSG.WELCOME)?.id)?.team);
+    // Party members share one team via the lobby roster.
+    const lob = p1.last(MSG.LOBBY);
+    const teamOf = (name) => lob.players.find((p) => p.name === name)?.team;
+    expect(teamOf('P1')).toBe(teamOf('P2'));
+    expect(teamOf('P2')).toBe(teamOf('P3'));
+    expect(teamOf('S1')).not.toBe(teamOf('P1'));
+  });
+});

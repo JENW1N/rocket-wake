@@ -48,6 +48,7 @@ const AUTH_RATE_WINDOW_MS = 60000;
 // Room codes: unambiguous alphabet (no I/L/O — 0/1 lookalikes), crypto random.
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ';
 const ROOM_CODE_LEN = 4;
+const PARTY_MAX = 3;   // V6 §3 — a party fits one team (max team size)
 
 function clampInt(v, lo, hi, fallback) {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
@@ -726,9 +727,17 @@ export class RoomManager {
     this.rooms = new Map();       // roomId → Room
     this.roomsByCode = new Map(); // private code → Room
     this.sessions = new Map();    // ws → session
-    this.queues = new Map();      // playlist → [{ session, at, mmr }] FIFO
+    // Queue entries are BLOCKS (V6 §3): { sessions: [session,…], at, mmr, count } —
+    // a solo player is a block of 1, a party queues as one indivisible block that
+    // always lands on the same team.
+    this.queues = new Map();      // playlist → [block] FIFO
     for (const pl of Object.keys(PLAYLISTS)) this.queues.set(pl, []);
     this._nextRoomId = 1;
+    // V6 §3 — parties + presence
+    this.parties = new Map();        // partyId → { id, code, leader, members: [session] }
+    this.partiesByCode = new Map();  // party code → party
+    this._nextPartyId = 1;
+    this.byAccountKey = new Map();   // account key → session (online index for presence/invites)
   }
 
   // --- wiring ----------------------------------------------------------------
@@ -742,6 +751,7 @@ export class RoomManager {
       account: null,          // AccountStore record when signed in
       room: null,             // Room while seated
       queued: null,           // playlist name while queued
+      party: null,            // party record while in one (V6 §3)
       authTimes: []           // auth attempt timestamps (rate limit window)
     });
     ws.on('message', (data, isBinary) => this._onMessage(ws, data, isBinary));
@@ -787,11 +797,18 @@ export class RoomManager {
       switch (msg.t) {
         case MSG.LEAVE_ROOM: this._onLeaveRoom(ws, s); return;
         case MSG.AUTH: this._onAuth(ws, s, msg); return;   // sign-in works anywhere
+        case MSG.FRIEND_REQUEST: this._onFriendRequest(ws, s, msg); return; // friends work anywhere
+        case MSG.FRIEND_ACCEPT: this._onFriendAccept(ws, s, msg); return;
+        case MSG.FRIEND_REMOVE: this._onFriendRemove(ws, s, msg); return;
+        case MSG.PARTY_LEAVE: this._partyLeave(s); return;
         case MSG.QUEUE:
         case MSG.DEQUEUE:
         case MSG.FREEPLAY:
         case MSG.PRIVATE_CREATE:
         case MSG.PRIVATE_JOIN:
+        case MSG.PARTY_CREATE:
+        case MSG.PARTY_JOIN:
+        case MSG.PARTY_INVITE:
           this._sendErr(ws, msg.t, 'leave the room first');
           return;
         default:
@@ -814,6 +831,13 @@ export class RoomManager {
       case MSG.FREEPLAY: if (s.hello) this._onFreeplay(ws, s); return;
       case MSG.PRIVATE_CREATE: if (s.hello) this._onPrivateCreate(ws, s); return;
       case MSG.PRIVATE_JOIN: if (s.hello) this._onPrivateJoin(ws, s, msg); return;
+      case MSG.FRIEND_REQUEST: if (s.hello) this._onFriendRequest(ws, s, msg); return;
+      case MSG.FRIEND_ACCEPT: if (s.hello) this._onFriendAccept(ws, s, msg); return;
+      case MSG.FRIEND_REMOVE: if (s.hello) this._onFriendRemove(ws, s, msg); return;
+      case MSG.PARTY_CREATE: if (s.hello) this._onPartyCreate(ws, s); return;
+      case MSG.PARTY_JOIN: if (s.hello) this._onPartyJoin(ws, s, msg); return;
+      case MSG.PARTY_LEAVE: this._partyLeave(s); return;
+      case MSG.PARTY_INVITE: if (s.hello) this._onPartyInvite(ws, s, msg); return;
       case MSG.LEAVE_ROOM: return;   // already at the menu
       // INPUT/CONFIG/START without a room: silently dropped (client race after leave)
     }
@@ -824,6 +848,11 @@ export class RoomManager {
     this.sessions.delete(ws);
     if (!s) return;
     this._dequeue(s);
+    this._partyLeave(s, { silent: true });
+    if (s.account && this.byAccountKey.get(this.accounts.keyOf(s.account)) === s) {
+      this.byAccountKey.delete(this.accounts.keyOf(s.account));
+      this._notifyFriendsOf(s.account);   // friends see them go offline
+    }
     if (s.room) s.room.handleClose(ws);   // reconnect grace starts inside the room
   }
 
@@ -833,7 +862,10 @@ export class RoomManager {
     // Account restore rides every hello (client persists the auth token).
     if (typeof msg.auth === 'string') {
       const account = this.accounts.resolveToken(msg.auth);
-      if (account) s.account = account;
+      if (account) {
+        s.account = account;
+        this._cameOnline(s);
+      }
     }
 
     // Room reconnect: a token names a seat in exactly one room. Same behavior as
@@ -894,6 +926,15 @@ export class RoomManager {
     s.name = res.account.name;
     const token = this.accounts.issueToken(res.account);
     this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(res.account) });
+    this._cameOnline(s);
+  }
+
+  // Signed-in session became addressable: index it, hand it its friends list,
+  // and let its online friends see the presence flip.
+  _cameOnline(s) {
+    this.byAccountKey.set(this.accounts.keyOf(s.account), s);
+    this._pushFriends(s);
+    this._notifyFriendsOf(s.account);
   }
 
   // --- queueing ---------------------------------------------------------------------
@@ -902,27 +943,46 @@ export class RoomManager {
     const playlist = typeof msg.playlist === 'string' ? msg.playlist : '';
     const info = PLAYLISTS[playlist];
     if (!info) return this._sendErr(ws, MSG.QUEUE, 'unknown playlist');
-    if (info.ranked && !s.account) return this._sendErr(ws, MSG.QUEUE, 'ranked requires sign-in');
     if (this.rooms.size >= this.maxRooms) return this._sendErr(ws, MSG.QUEUE, 'server full — try again soon');
 
-    this._dequeue(s);   // switching playlists re-queues at the back
+    // Party queueing (V6 §3): the party queues as ONE block, leader-driven.
+    const members = s.party ? s.party.members : [s];
+    if (s.party && s.party.leader !== s) return this._sendErr(ws, MSG.QUEUE, 'only the party leader queues');
+    if (members.length > info.teamSize) {
+      return this._sendErr(ws, MSG.QUEUE, `party of ${members.length} doesn't fit ${info.teamSize}v${info.teamSize}`);
+    }
+    if (info.ranked && members.some((m) => !m.account)) {
+      return this._sendErr(ws, MSG.QUEUE, s.party ? 'ranked needs the whole party signed in' : 'ranked requires sign-in');
+    }
+    if (members.some((m) => m.room)) return this._sendErr(ws, MSG.QUEUE, 'a party member is still in a room');
+
+    for (const m of members) this._dequeue(m);   // switching playlists re-queues at the back
     const q = this.queues.get(playlist);
-    q.push({
-      session: s,
-      at: this.now(),
-      mmr: info.ranked ? this.accounts.getRating(s.account, playlist) : 0
-    });
-    s.queued = playlist;
-    this._sendTo(ws, { t: MSG.QUEUED, playlist, pos: q.length });
+    const mmr = info.ranked
+      ? members.reduce((sum, m) => sum + this.accounts.getRating(m.account, playlist), 0) / members.length
+      : 0;
+    q.push({ sessions: [...members], at: this.now(), mmr, count: members.length });
+    for (const m of members) {
+      m.queued = playlist;
+      this._sendTo(m.ws, { t: MSG.QUEUED, playlist, pos: q.length });
+    }
+    this._presenceChanged(members);
     this._matchQueues();   // a full lobby matches on the spot, no tick wait
   }
 
+  // Removes the whole BLOCK containing s (a party dequeues as a unit — one member
+  // bailing or disconnecting pulls the party out; re-queueing is one click).
   _dequeue(s) {
     if (!s.queued) return;
     const q = this.queues.get(s.queued);
     if (q) {
-      const i = q.findIndex((e) => e.session === s);
-      if (i >= 0) q.splice(i, 1);
+      const i = q.findIndex((b) => b.sessions.includes(s));
+      if (i >= 0) {
+        for (const m of q[i].sessions) m.queued = null;
+        this._presenceChanged(q[i].sessions);
+        q.splice(i, 1);
+        return;
+      }
     }
     s.queued = null;
   }
@@ -939,30 +999,93 @@ export class RoomManager {
       const need = info.teamSize * 2;
 
       if (!info.ranked) {
-        while (q.length >= need && this.rooms.size < this.maxRooms) {
-          this._createQueueRoom(playlist, q.splice(0, need));
+        // Full lobbies first: FIFO block accumulation with skip-over (a party of 3
+        // can't split, so a later solo may fill ahead of it — documented unfairness,
+        // bounded by CASUAL_FILL_MS).
+        for (;;) {
+          if (this.rooms.size >= this.maxRooms) break;
+          const pick = this._pickBlocks(q, need, info.teamSize, null);
+          if (!pick) break;
+          for (const b of pick.blocks) q.splice(q.indexOf(b), 1);
+          this._createQueueRoom(playlist, pick.blocks, pick.bins);
         }
         if (q.length > 0 && now - q[0].at >= CASUAL_FILL_MS && this.rooms.size < this.maxRooms) {
-          this._createQueueRoom(playlist, q.splice(0, need));   // partial + bot fill
+          // Partial + bot fill: seat every block that fits under-filled bins, FIFO.
+          const bins = [[], []];
+          const load = [0, 0];
+          const taken = [];
+          for (const b of q) {
+            const bin = load[0] <= load[1]
+              ? (load[0] + b.count <= info.teamSize ? 0 : load[1] + b.count <= info.teamSize ? 1 : -1)
+              : (load[1] + b.count <= info.teamSize ? 1 : load[0] + b.count <= info.teamSize ? 0 : -1);
+            if (bin < 0) continue;
+            bins[bin].push(b);
+            load[bin] += b.count;
+            taken.push(b);
+          }
+          for (const b of taken) q.splice(q.indexOf(b), 1);
+          if (taken.length > 0) this._createQueueRoom(playlist, taken, bins);
         }
       } else {
         // Re-anchor on the (new) head after each match until no match forms.
         for (;;) {
-          if (q.length < need || this.rooms.size >= this.maxRooms) break;
+          if (this.rooms.size >= this.maxRooms) break;
           const head = q[0];
+          if (!head) break;
           const headWin = this._rankedWindow(now, head);
-          const picked = [head];
-          for (let i = 1; i < q.length && picked.length < need; i++) {
-            const e = q[i];
-            const win = Math.min(headWin, this._rankedWindow(now, e));
-            if (Math.abs(e.mmr - head.mmr) <= win) picked.push(e);
-          }
-          if (picked.length < need) break;
-          for (const e of picked) q.splice(q.indexOf(e), 1);
-          this._createQueueRoom(playlist, picked);
+          const inWindow = (b) => {
+            const win = Math.min(headWin, this._rankedWindow(now, b));
+            return Math.abs(b.mmr - head.mmr) <= win;
+          };
+          const pick = this._pickBlocks(q, need, info.teamSize, inWindow, head);
+          if (!pick) break;
+          for (const b of pick.blocks) q.splice(q.indexOf(b), 1);
+          this._createQueueRoom(playlist, pick.blocks, pick.bins);
         }
       }
     }
+  }
+
+  // Accumulate FIFO blocks to EXACTLY `need` seats such that they two-bin into
+  // teams of teamSize (parties indivisible). Returns { blocks, bins } | null.
+  // mustInclude (ranked head) anchors the pick; filter gates candidates.
+  _pickBlocks(q, need, teamSize, filter, mustInclude = null) {
+    const chosen = [];
+    let total = 0;
+    for (const b of q) {
+      if (filter && b !== mustInclude && !filter(b)) continue;
+      if (total + b.count > need) continue;   // skip-over: smaller later blocks may fit
+      chosen.push(b);
+      total += b.count;
+      if (total === need) {
+        const bins = this._binBlocks(chosen, teamSize);
+        if (bins) {
+          if (mustInclude && !chosen.includes(mustInclude)) return null; // head must ride
+          return { blocks: chosen, bins };
+        }
+        chosen.pop();   // unpackable combination (e.g. 2+2+2 into 3+3) — try others
+        total -= b.count;
+      }
+    }
+    return null;
+  }
+
+  // Best-fit-decreasing into two bins of exactly teamSize. Block sizes are 1..3
+  // and bins ≤ 3 wide, where BFD is exact. → [[blocks…], [blocks…]] | null
+  _binBlocks(blocks, teamSize) {
+    const sorted = [...blocks].sort((a, b) => b.count - a.count);
+    const bins = [[], []];
+    const load = [0, 0];
+    for (const b of sorted) {
+      const fit0 = load[0] + b.count <= teamSize;
+      const fit1 = load[1] + b.count <= teamSize;
+      if (!fit0 && !fit1) return null;
+      // Best fit: the bin with LESS remaining room that still fits.
+      const bin = fit0 && fit1 ? (load[0] >= load[1] ? 0 : 1) : fit0 ? 0 : 1;
+      bins[bin].push(b);
+      load[bin] += b.count;
+    }
+    return load[0] === teamSize && load[1] === teamSize ? bins : null;
   }
 
   _rankedWindow(now, entry) {
@@ -970,36 +1093,34 @@ export class RoomManager {
     return RANKED_WINDOW_BASE + RANKED_WINDOW_STEP * steps;
   }
 
-  // Build a room from queue entries: matchFound to everyone, seat them (ranked:
-  // snake order by MMR so team averages balance; casual: alternating FIFO),
+  // Build a room from queue BLOCKS pre-split into team bins (V6 §3: parties stay
+  // whole). bins[0] → blue, bins[1] → orange (ranked: bins are MMR-balanced only
+  // as well as indivisible parties allow — documented). matchFound to everyone,
   // bot-fill leftover casual seats, then start — the match countdown IS the
   // matchFound countdown the clients display.
-  _createQueueRoom(playlist, entries) {
+  _createQueueRoom(playlist, blocks, bins) {
     const info = PLAYLISTS[playlist];
     const room = this._createRoom({ playlist, teamSize: info.teamSize });
 
-    let seats;
-    if (info.ranked) {
-      const sorted = [...entries].sort((a, b) => b.mmr - a.mmr);
-      // Snake: B O | O B | B O … keeps the team-average MMRs close.
-      seats = sorted.map((e, i) => ({ e, team: (i % 4 === 0 || i % 4 === 3) ? 'blue' : 'orange' }));
-    } else {
-      seats = entries.map((e, i) => ({ e, team: i % 2 === 0 ? 'blue' : 'orange' }));
+    const seats = [];
+    for (let t = 0; t < 2; t++) {
+      const team = t === 0 ? 'blue' : 'orange';
+      for (const b of bins[t]) for (const m of b.sessions) seats.push({ s: m, team });
     }
 
-    for (const { e } of seats) {
-      e.session.queued = null;
-      this._sendTo(e.session.ws, {
+    for (const { s } of seats) {
+      s.queued = null;
+      this._sendTo(s.ws, {
         t: MSG.MATCH_FOUND, roomId: room.id, playlist, countdown: MATCH.countdownSeconds
       });
     }
-    for (const { e, team } of seats) {
-      const s = e.session;
+    for (const { s, team } of seats) {
       const p = room.addPlayer(s.ws, { name: s.name, boat: s.boat, team });
       if (!p) continue;   // can't happen (seats == capacity) — but never crash the loop
       p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
       s.room = room;
     }
+    this._presenceChanged(seats.map((x) => x.s));
 
     if (!info.ranked) {
       // Fill the seats the queue couldn't: medium bots (constructor default skill).
@@ -1057,6 +1178,8 @@ export class RoomManager {
     s.room = null;
     if (room) room.removePlayer(ws);   // may destroy the room via onEmpty
     this._sendSession(ws, s);          // menu ack — session persists
+    if (s.party) this._pushPartyState(s.party);   // back at the menu: fleet re-forms
+    this._presenceChanged([s]);
   }
 
   _genCode() {
@@ -1114,6 +1237,150 @@ export class RoomManager {
         mmrDelta: onBlue ? res.blueDelta : res.orangeDelta
       });
     }
+  }
+
+  // --- friends (V6 §3) --------------------------------------------------------------------
+
+  _onFriendRequest(ws, s, msg) {
+    if (!s.account) return this._sendErr(ws, MSG.FRIEND_REQUEST, 'sign in to add friends');
+    const res = this.accounts.requestFriend(s.account, msg.name);
+    if (!res.ok) return this._sendErr(ws, MSG.FRIEND_REQUEST, res.reason);
+    this._pushFriends(s);
+    const other = this.byAccountKey.get(res.targetKey);
+    if (other) this._pushFriends(other);
+  }
+
+  _onFriendAccept(ws, s, msg) {
+    if (!s.account) return this._sendErr(ws, MSG.FRIEND_ACCEPT, 'sign in first');
+    const res = this.accounts.acceptFriend(s.account, msg.name);
+    if (!res.ok) return this._sendErr(ws, MSG.FRIEND_ACCEPT, res.reason);
+    this._pushFriends(s);
+    const other = this.byAccountKey.get(res.targetKey);
+    if (other) this._pushFriends(other);
+  }
+
+  _onFriendRemove(ws, s, msg) {
+    if (!s.account) return this._sendErr(ws, MSG.FRIEND_REMOVE, 'sign in first');
+    const res = this.accounts.removeFriend(s.account, msg.name);
+    this._pushFriends(s);
+    const other = this.byAccountKey.get(res.targetKey);
+    if (other) this._pushFriends(other);
+  }
+
+  _presenceOf(s) {
+    return s.room ? 'match' : s.queued ? 'queue' : 'menu';
+  }
+
+  // FRIENDS push to one signed-in session: list + presence + pending requests.
+  _pushFriends(s) {
+    if (!s.account || !this.sessions.has(s.ws)) return;
+    const friends = this.accounts.friendsOf(s.account).map((k) => {
+      const acc = this.accounts.byKey(k);
+      const online = this.byAccountKey.get(k);
+      return { name: acc ? acc.name : k, presence: online ? this._presenceOf(online) : 'offline' };
+    });
+    const pending = this.accounts.pendingOf(s.account)
+      .map((k) => this.accounts.byKey(k)?.name)
+      .filter(Boolean);
+    this._sendTo(s.ws, { t: MSG.FRIENDS, friends, pending });
+  }
+
+  // Presence of `account` changed: refresh every ONLINE friend's list.
+  _notifyFriendsOf(account) {
+    for (const k of this.accounts.friendsOf(account)) {
+      const other = this.byAccountKey.get(k);
+      if (other) this._pushFriends(other);
+    }
+  }
+
+  // Sessions whose presence flipped (queue/room transitions): tell their friends.
+  _presenceChanged(sessions) {
+    for (const m of sessions) {
+      if (m.account) this._notifyFriendsOf(m.account);
+    }
+  }
+
+  // --- parties (V6 §3) ---------------------------------------------------------------------
+
+  _onPartyCreate(ws, s) {
+    if (s.party) return this._sendErr(ws, MSG.PARTY_CREATE, 'already in a party');
+    const party = this._makeParty(s);
+    this._pushPartyState(party);
+  }
+
+  _makeParty(leader) {
+    let code;
+    do {
+      code = '';
+      for (let i = 0; i < ROOM_CODE_LEN; i++) {
+        code += ROOM_CODE_ALPHABET[crypto.randomInt(ROOM_CODE_ALPHABET.length)];
+      }
+    } while (this.partiesByCode.has(code));
+    const party = { id: `p${this._nextPartyId++}`, code, leader, members: [leader] };
+    this.parties.set(party.id, party);
+    this.partiesByCode.set(code, party);
+    leader.party = party;
+    return party;
+  }
+
+  _onPartyJoin(ws, s, msg) {
+    const code = typeof msg.code === 'string' ? msg.code.trim().toUpperCase() : '';
+    const party = this.partiesByCode.get(code);
+    if (!party) return this._sendErr(ws, MSG.PARTY_JOIN, 'no party with that code');
+    if (party.members.includes(s)) return this._pushPartyState(party);
+    if (party.members.length >= PARTY_MAX) return this._sendErr(ws, MSG.PARTY_JOIN, 'party is full');
+    this._partyLeave(s, { silent: true });   // leaving any previous party implicitly
+    this._dequeue(s);                        // can't ride two queues
+    party.members.push(s);
+    s.party = party;
+    this._pushPartyState(party);
+  }
+
+  // Leader invites an ONLINE FRIEND by name; invite carries the code. No party
+  // yet → creates one (RL behavior: inviting implicitly forms the party).
+  _onPartyInvite(ws, s, msg) {
+    if (!s.account) return this._sendErr(ws, MSG.PARTY_INVITE, 'sign in to invite friends');
+    if (s.party && s.party.leader !== s) return this._sendErr(ws, MSG.PARTY_INVITE, 'only the leader invites');
+    const name = typeof msg.name === 'string' ? msg.name : '';
+    const targetKey = name.trim().toLowerCase();
+    if (!this.accounts.friendsOf(s.account).includes(targetKey)) {
+      return this._sendErr(ws, MSG.PARTY_INVITE, 'invite friends by name — add them first');
+    }
+    const target = this.byAccountKey.get(targetKey);
+    if (!target) return this._sendErr(ws, MSG.PARTY_INVITE, 'they are offline');
+    if ((s.party?.members.length ?? 1) >= PARTY_MAX) return this._sendErr(ws, MSG.PARTY_INVITE, 'party is full');
+    const party = s.party ?? this._makeParty(s);
+    if (!s.party) this._pushPartyState(party);
+    this._sendTo(target.ws, { t: MSG.PARTY_INVITE, from: s.name, code: party.code });
+  }
+
+  // Removes s from its party (if any). Leader passes down; empty parties dissolve.
+  // A queued party dequeues when anyone leaves. silent: no {gone} push (socket died).
+  _partyLeave(s, { silent = false } = {}) {
+    const party = s.party;
+    if (!party) return;
+    this._dequeue(s);   // pulls the whole party block if queued
+    party.members = party.members.filter((m) => m !== s);
+    s.party = null;
+    if (!silent) this._sendTo(s.ws, { t: MSG.PARTY_STATE, gone: true });
+    if (party.members.length === 0) {
+      this.parties.delete(party.id);
+      this.partiesByCode.delete(party.code);
+      return;
+    }
+    if (party.leader === s) party.leader = party.members[0];
+    this._pushPartyState(party);
+  }
+
+  _pushPartyState(party) {
+    const state = {
+      t: MSG.PARTY_STATE,
+      id: party.id,
+      code: party.code,
+      leader: party.leader.name,
+      members: party.members.map((m) => ({ name: m.name, authed: !!m.account }))
+    };
+    for (const m of party.members) this._sendTo(m.ws, state);
   }
 
   // --- outbound ----------------------------------------------------------------------------

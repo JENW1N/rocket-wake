@@ -67,7 +67,9 @@ export class AccountStore {
             salt: rec.salt,
             hash: rec.hash,
             createdAt: rec.createdAt ?? 0,
-            playlists: rec.playlists && typeof rec.playlists === 'object' ? rec.playlists : {}
+            playlists: rec.playlists && typeof rec.playlists === 'object' ? rec.playlists : {},
+            friends: Array.isArray(rec.friends) ? rec.friends.filter((k) => typeof k === 'string') : [],
+            pendingIn: Array.isArray(rec.pendingIn) ? rec.pendingIn.filter((k) => typeof k === 'string') : []
           });
         }
       }
@@ -111,7 +113,9 @@ export class AccountStore {
       salt: salt.toString('hex'),
       hash: hash.toString('hex'),
       createdAt: Date.now(),
-      playlists: {}
+      playlists: {},
+      friends: [],      // mutual, account keys (V6 §3)
+      pendingIn: []     // friend requests TO this account, account keys
     };
     this.accounts.set(key, account);
     this._save();
@@ -171,6 +175,73 @@ export class AccountStore {
     }
     return { name: account.name, playlists };
   }
+
+  // --- friends (DESIGN-V6 §3) — mutual, by exact display name ---------------------
+
+  // → { ok, accepted?, targetKey?, reason? }. Requesting someone who already
+  // requested YOU auto-accepts (mutual intent needs no second round-trip).
+  requestFriend(account, targetName) {
+    const display = cleanAccountName(targetName);
+    const targetKey = display ? display.toLowerCase() : '';
+    const me = this.keyOf(account);
+    if (!targetKey || targetKey === me) return { ok: false, reason: 'pick another captain' };
+    const target = this.accounts.get(targetKey);
+    if (!target) return { ok: false, reason: 'no captain by that name' };
+    if (account.friends.includes(targetKey)) return { ok: false, reason: 'already friends' };
+    if (target.pendingIn.includes(me)) return { ok: false, reason: 'request already sent' };
+    if (account.pendingIn.includes(targetKey)) {
+      this._befriend(me, targetKey);
+      return { ok: true, accepted: true, targetKey };
+    }
+    target.pendingIn.push(me);
+    this._save();
+    return { ok: true, accepted: false, targetKey };
+  }
+
+  // → { ok, targetKey?, reason? } — fromName must be a pending request.
+  acceptFriend(account, fromName) {
+    const display = cleanAccountName(fromName);
+    const fromKey = display ? display.toLowerCase() : '';
+    const me = this.keyOf(account);
+    if (!account.pendingIn.includes(fromKey)) return { ok: false, reason: 'no pending request from them' };
+    if (!this.accounts.has(fromKey)) {
+      account.pendingIn = account.pendingIn.filter((k) => k !== fromKey);
+      this._save();
+      return { ok: false, reason: 'no captain by that name' };
+    }
+    this._befriend(me, fromKey);
+    return { ok: true, targetKey: fromKey };
+  }
+
+  // → { ok, targetKey } — removes friendship AND any pendings, both directions.
+  removeFriend(account, name) {
+    const display = cleanAccountName(name);
+    const targetKey = display ? display.toLowerCase() : '';
+    const me = this.keyOf(account);
+    const target = this.accounts.get(targetKey);
+    account.friends = account.friends.filter((k) => k !== targetKey);
+    account.pendingIn = account.pendingIn.filter((k) => k !== targetKey);
+    if (target) {
+      target.friends = target.friends.filter((k) => k !== me);
+      target.pendingIn = target.pendingIn.filter((k) => k !== me);
+    }
+    this._save();
+    return { ok: true, targetKey };
+  }
+
+  _befriend(a, b) {
+    const A = this.accounts.get(a);
+    const B = this.accounts.get(b);
+    if (!A || !B) return;
+    if (!A.friends.includes(b)) A.friends.push(b);
+    if (!B.friends.includes(a)) B.friends.push(a);
+    A.pendingIn = A.pendingIn.filter((k) => k !== b);
+    B.pendingIn = B.pendingIn.filter((k) => k !== a);
+    this._save();
+  }
+
+  friendsOf(account) { return account.friends ?? []; }
+  pendingOf(account) { return account.pendingIn ?? []; }
 
   // Team-average Elo, K=32 (DESIGN-V5 §3): every member of a team gets the same
   // delta, computed from the difference of team-average MMRs. winner is

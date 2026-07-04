@@ -33,7 +33,18 @@ export const MSG = Object.freeze({
   MATCH_FOUND: 'matchFound',      // {roomId, playlist, countdown}
   ROOM_CODE: 'roomCode',          // {code} — reply to privateCreate
   PROFILE: 'profile',             // {playlist, profile, mmrDelta} after ranked matches
-  ERROR: 'error'                  // {for: <request t>, reason} — menu request denied
+  ERROR: 'error',                 // {for: <request t>, reason} — menu request denied
+
+  // friends + parties (DESIGN-V6 §3) — menu scope both ways
+  FRIEND_REQUEST: 'friendRequest',// C→S {name} → friends push (or error)
+  FRIEND_ACCEPT: 'friendAccept',  // C→S {name} → friends push to both
+  FRIEND_REMOVE: 'friendRemove',  // C→S {name} → friends push to both
+  FRIENDS: 'friends',             // S→C push {friends:[{name, presence}], pending:[name]}
+  PARTY_CREATE: 'partyCreate',    // C→S {} → partyState push (code inside)
+  PARTY_JOIN: 'partyJoin',        // C→S {code} → partyState push to all members
+  PARTY_LEAVE: 'partyLeave',      // C→S {} → partyState push ({gone:true} to the leaver)
+  PARTY_INVITE: 'partyInvite',    // C→S {name} (online friend) · S→C push {from, code}
+  PARTY_STATE: 'partyState'       // S→C push {id, code, leader, members:[{name, authed}]} | {gone:true}
 });
 
 // Matchmaking playlists (DESIGN-V5 §3). The keys are the wire vocabulary of
