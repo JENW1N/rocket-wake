@@ -60,8 +60,8 @@ export const WAKE = {
   // V3: boats DISPLACE water — moving hull pressure dipole + heavier stern churn
   bowPush: 0.45,              // bow mound injection ∝ speed (water visibly parts)
   sternTrough: 0.3,           // matching negative injection just behind the hull
-  foamChargeRate: 3.5,        // client foam memory: charge speed from |height|+|dH/dt|
-  foamDecayTau: 4.5           // seconds — churned-streak persistence (the visible trail)
+  foamChargeRate: 1.7,        // client foam memory: charge speed from |height|+|dH/dt|
+  foamDecayTau: 3.2           // seconds — churned-streak persistence (the visible trail)
 };
 
 export const BUOY = {
@@ -168,7 +168,7 @@ export const BALL = {
   restFloatFrac: 0.8,     // free-float equilibrium: center at surface + this·radius (rides on top)
   maxPressFrac: 0.334,    // pressed by a boat: center never below surface + this·radius (⅓ ball max)
   spinPickup: 0.6,        // tangential-friction spin from boat hits (side swipes visibly spin it)
-  ccdMinSpeed: 18,        // relative boat↔ball speed above which swept collision substeps engage
+  ccdMinSpeed: 8,        // relative boat↔ball speed above which swept collision substeps engage
   restitution: 0.72,   // walls/posts
   carryFactor: 0.65,   // fraction of boat velocity added on touch (RL-ish powered touches)
   hitElasticity: 1.45, // impulse scale boat→ball

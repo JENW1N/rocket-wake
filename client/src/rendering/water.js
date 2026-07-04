@@ -44,8 +44,8 @@ const RING_BANDS = 26;        // geometric distance bands in the ring
 // every boat paints a thick white persistent streak that outlives its own
 // waves, and a boost run leaves an unmissable churned V lingering for seconds.
 // Local shaping constants (the rate/decay themselves come from WAKE):
-const FOAM_HEIGHT_FLOOR = 0.04; // m of |wake height| before churn starts
-const FOAM_RATE_WEIGHT = 0.3;   // weight of |dH/dt| (m/s) vs |height| (m) in the charge drive
+const FOAM_HEIGHT_FLOOR = 0.09; // m of |wake height| before churn starts
+const FOAM_RATE_WEIGHT = 0.22;  // weight of |dH/dt| (m/s) vs |height| (m) in the charge drive
 
 // Analytic arena wall geometry baked into the fragment shader (plan-view SDF:
 // rounded-corner walls ∪ goal cavities, plus goalpost columns at the mouths).
@@ -249,7 +249,7 @@ void main() {
   water += uShallowColor * (pow(max(dot(V, -L), 0.0), 3.0) * hgt * 0.3);
   // Churned water lightens even below the foam threshold; the foam MEMORY also
   // milks the water so the trail body reads between the white streaks (V3).
-  water = mix(water, uShallowColor, clamp(abs(wakeH) * 0.9 + foamMem * 0.4, 0.0, 0.55));
+  water = mix(water, uShallowColor, clamp(abs(wakeH) * 0.55 + foamMem * 0.2, 0.0, 0.38));
 
   // Fresnel-weighted environment reflection: PMREM env from sky.js when bound,
   // otherwise the analytic sky gradient (identical palette).
@@ -268,7 +268,7 @@ void main() {
   // 1) Gerstner crest pinch (q styles foam here even though it no longer moves
   //    vertices).
   float crest = smoothstep(0.88, 0.60, vJacobian);
-  float foam = crest * 0.6;
+  float foam = crest * 0.38;
 #ifndef RING
   // 2) Wall-contact band: churned foam where the surface meets walls/goalposts,
   //    surging with the local water height, edge broken up by animated noise.
@@ -296,10 +296,10 @@ void main() {
   vec2 mf = s1 > s2 ? vec2(9.5, 2.8) : vec2(2.8, 9.5);
   float micro = rwNoise(vWorldPos.xz * mf + vec2(uTime * 0.6, uTime * 0.18));
   float churnNow = smoothstep(0.05, 0.30, abs(wakeH));
-  float trail = foamMem * (0.72 + 0.5 * streak) + churnNow * 0.5;
-  trail *= 0.78 + 0.44 * micro;                // streaky filaments + pinholes
+  float trail = foamMem * (0.48 + 0.42 * streak) + churnNow * 0.3;
+  trail *= 0.72 + 0.5 * micro;                 // streaky filaments + pinholes
   trail = clamp(trail, 0.0, 1.0);
-  trail *= smoothstep(0.03, 0.30, trail);      // kill the dim haze, keep the body
+  trail *= smoothstep(0.12, 0.5, trail);       // kill the dim haze, keep only the core body
   foam = clamp(foam + trail, 0.0, 1.0);
 #endif
 
@@ -308,7 +308,7 @@ void main() {
   // V2 sun: tight hot core (calm water = mirror-like path) + faint warm haze.
   vec3 H = normalize(L + V);
   float NdH = max(dot(N, H), 0.0);
-  col += vec3(1.0, 0.80, 0.52) * (pow(NdH, 640.0) * 3.2 + pow(NdH, 96.0) * 0.12) * (1.0 - foam);
+  col += vec3(1.0, 0.80, 0.52) * (pow(NdH, 640.0) * 2.3 + pow(NdH, 96.0) * 0.09) * (1.0 - foam);
   // Micro-sparkle glints: twinkling cells where the halfway vector aligns,
   // faded with distance so the horizon stays quiet.
   float glintN = rwNoise(vWorldPos.xz * 7.0 + vec2(uTime * 1.9, -uTime * 1.6));
@@ -317,8 +317,8 @@ void main() {
   col += vec3(1.0, 0.86, 0.62) * glint * (1.0 - foam);
 
   // Foam is bright, churned, slightly warm — unmissable white (V2 §4).
-  vec3 foamCol = uFoamColor * (0.85 + 0.3 * max(dot(N, L), 0.0));
-  col = mix(col, foamCol, foam);
+  vec3 foamCol = uFoamColor * (0.66 + 0.22 * max(dot(N, L), 0.0));
+  col = mix(col, foamCol, foam * 0.85);
 
   // Horizon fade mirrors scene.fog, but curved (pow) so mid-distance water keeps
   // its own color — V2: reduced far-blend washout. Still reaches 1 at uFogFar so
