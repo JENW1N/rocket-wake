@@ -619,7 +619,11 @@ export class Predictor {
 
   // Interpolated/predicted render states at the given (estimated) server time.
   // Returns one reused structure — consume it before the next call.
-  renderStates(nowServerTime) {
+  renderStates(nowServerTime, ownFrac = 0) {
+    // ownFrac: seconds since the last own predict tick (main's accumulator
+    // remainder, 0..DT) — the ball extrapolates its remainder; without the same
+    // treatment the own hull strobes on the 60 Hz grid (John's 'boat jitter').
+    if (!(ownFrac >= 0)) ownFrac = 0; else if (ownFrac > DT) ownFrac = DT;
     const res = this._result;
     const hud = res.hud;
 
@@ -629,9 +633,9 @@ export class Predictor {
       const state = this._own.state;
       const body = state.body;
       or.pos.set(
-        body.pos.x + this._offPos.x,
-        body.pos.y + this._offPos.y,
-        body.pos.z + this._offPos.z
+        body.pos.x + body.vel.x * ownFrac + this._offPos.x,
+        body.pos.y + body.vel.y * ownFrac + this._offPos.y,
+        body.pos.z + body.vel.z * ownFrac + this._offPos.z
       );
       or.quat.set(body.quat.x, body.quat.y, body.quat.z, body.quat.w).premultiply(this._offQuat);
       or.vel.set(body.vel.x, body.vel.y, body.vel.z);

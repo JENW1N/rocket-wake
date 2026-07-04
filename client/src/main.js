@@ -757,7 +757,13 @@ function boot() {
       let dy = surf + WATERLINE_REST[type] - r.pos.y;
       if (dy > WATERLINE_LOCK_MAX) dy = WATERLINE_LOCK_MAX;
       else if (dy < -WATERLINE_LOCK_MAX) dy = -WATERLINE_LOCK_MAX;
-      rig.group.position.y += dy;
+      // Smoothed (John: hulls read jittery when the lock snaps against ripples):
+      // ease each rig's correction toward the target instead of applying it raw.
+      rig.lockY = (rig.lockY ?? 0) + (dy - (rig.lockY ?? 0)) * 0.22;
+      rig.group.position.y += rig.lockY;
+    } else if (rig.lockY) {
+      rig.lockY *= 0.7;   // airborne: bleed the old correction out, no pop on takeoff
+      rig.group.position.y += rig.lockY;
     }
   }
 
@@ -1680,7 +1686,7 @@ function boot() {
   }
 
   function renderFrame(dt, now) {
-    const res = predictor.renderStates(welcomed ? net.serverTime() : 0);
+    const res = predictor.renderStates(welcomed ? net.serverTime() : 0, acc);
 
     // Wave-field swaps (welcome seed / lobby intensity change) rebuild the mesh.
     if (predictor.waves !== waves) {
@@ -1761,6 +1767,8 @@ function boot() {
     if (uiBits.ballcamPressed) {
       uiBits.ballcamPressed = false;
       ballcam = !ballcam;
+      hud.showHint?.('BALL CAM ' + (ballcam ? 'ON' : 'OFF') + ' — R to toggle');
+      setTimeout(() => hud.hideHint?.(), 1400);
     }
     if (uiBits.menuPressed) {
       uiBits.menuPressed = false;

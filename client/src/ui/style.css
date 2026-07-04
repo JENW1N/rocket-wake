@@ -1330,10 +1330,12 @@
 }
 
 .rw-modetile-badge {
-  position: relative;
+  position: absolute;
   z-index: 1;
-  width: 58%;
-  max-width: 220px;
+  right: 10px;
+  bottom: 8px;
+  width: 38%;
+  max-width: 150px;
   filter: drop-shadow(0 5px 10px rgba(0, 0, 0, .55));
   pointer-events: none;
   user-select: none;
@@ -1342,7 +1344,7 @@
 .rw-modetile .rw-playbtn-mode {
   position: absolute;
   z-index: 1;
-  right: 10px;
+  left: 10px;
   bottom: 8px;
   padding: 3px 10px;
   border-radius: 999px;
@@ -2222,7 +2224,7 @@
 
 .rw-modewall-qrow { gap: 16px; }
 .rw-modewall-qrow .rw-modetile { border-radius: 22px; border-width: 2.5px; }
-.rw-modewall-qrow .rw-modetile-badge { width: 52%; }
+.rw-modewall-qrow .rw-modetile-badge { width: 34%; }
 
 .rw-modewall-row2 {
   display: grid;
@@ -2230,6 +2232,6 @@
   gap: 16px;
 }
 .rw-modetile-wide { aspect-ratio: 3.4 / 1; border-radius: 18px; }
-.rw-modetile-wide .rw-modetile-badge { width: 34%; max-width: 300px; }
+.rw-modetile-wide .rw-modetile-badge { width: 24%; max-width: 220px; }
 .rw-modetile-static { cursor: default; }
 .rw-modewall .rw-menu-priv { margin-top: 2px; }

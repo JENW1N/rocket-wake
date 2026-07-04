@@ -15,7 +15,7 @@ import {
   Scene,
   Vector3
 } from 'three';
-import { BOATS, WAVES } from '../../../shared/constants.js';
+import { BOATS, DT as DT_FIXED, WAVES } from '../../../shared/constants.js';
 import { createWaveField } from '../../../shared/waves.js';
 import { WakeField } from '../../../shared/wake.js';
 import { createWater } from './water.js';
@@ -72,7 +72,8 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
     const anchor = FLEET_SLOTS[i];
     group.position.set(anchor.x, DROP_HEIGHT, anchor.z);
     // Face the camera three-quarter, RL-garage style, with slot variety.
-    group.rotation.y = Math.PI * 0.82 + i * 0.22;
+    // Bow-forward three-quarter toward the camera (John: front, not stern).
+    group.rotation.y = -Math.PI * 0.16 + i * 0.24;
     scene.add(group);
     slots[i] = { group, type, drop: { vy: 0, falling: true }, bobPhase: i * 2.1 };
   }
@@ -128,12 +129,14 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
   }
 
   let simT = 0;
+  let wakeAcc = 0;   // fixed-quantum stepping — the solver must NEVER see a variable dt
   const _n = { x: 0, y: 1, z: 0 };
 
   function update(dt) {
     simT += dt;
     camT += dt;
-    wake.step(dt);
+    wakeAcc += Math.min(dt, 0.25);
+    while (wakeAcc >= DT_FIXED) { wake.step(DT_FIXED); wakeAcc -= DT_FIXED; }
     sky.update(simT);
     ambient?.update?.(dt, simT, camera);
 
