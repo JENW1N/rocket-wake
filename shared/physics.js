@@ -302,6 +302,12 @@ function _obbSphereTest(boatBody, hx, hy, hz, bpx, bpy, bpz, spx, spy, spz, ball
 //         carryFactor=BALL.carryFactor, loftCarry=BALL.loftCarry,
 //         spinPickup=BALL.spinPickup, maxSpin=BALL.maxSpin,
 //         ccdMinSpeed=BALL.ccdMinSpeed, dt=DT }.
+//
+// V4 ball modes: a resolved mode-params object (ballSim getBallParams(mode) —
+// frozen { ...BALL, ...BALL_MODES[mode] }) can be passed DIRECTLY as opts: every
+// tunable above is read via `opts.X ?? BALL.X`, extra keys are ignored, and the
+// absent `resolve` key means "resolve" (only an explicit false skips it). Defaults
+// remain the BALL base (beach) for backward compat when opts are omitted.
 export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, opts = _NO_OPTS) {
   const hx = halfExtents.x, hy = halfExtents.y, hz = halfExtents.z;
   const bp = boatBody.pos, sp = ballBody.pos;

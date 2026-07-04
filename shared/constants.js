@@ -176,6 +176,24 @@ export const BALL = {
   maxSpin: 6
 };
 
+// Ball modes: BALL above is the BASE (beach-ball classic); a mode overlays deltas.
+// Effective params = { ...BALL, ...BALL_MODES[mode] }. Radius/mass stay identical
+// across modes (hitbox fairness); float behavior stays "sits in the water".
+export const BALL_MODES = Object.freeze({
+  soccer: Object.freeze({
+    label: 'Soccer — Trionda',   // default: Rocket League feel, FIFA 26 look
+    gravityScale: 0.85,          // heavier arc than the beach ball
+    dragQuad: 0.028,             // carries speed like the RL ball
+    magnus: 0,                   // NO curve — launches fly dead straight (RL ball); spin is visual only
+    spinDamp: 0.5, spinPickup: 0.75,
+    restitution: 0.8, hitElasticity: 1.6, carryFactor: 0.55, loftCarry: 0.38,
+    buoyDamp: 2.0, restFloatFrac: 0.72, maxPressFrac: 0.22,
+    skimRestitution: 0.45, maxSpeed: 50, maxSpin: 8
+  }),
+  beach: Object.freeze({ label: 'Beach Ball — classic' })
+});
+export const DEFAULT_BALL_MODE = 'soccer';
+
 export const MATCH = {
   lengthSeconds: 300,
   countdownSeconds: 3,

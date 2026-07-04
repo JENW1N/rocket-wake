@@ -23,17 +23,25 @@
 // touches), with snapshot corrections folded into the same decaying-offset
 // smoothing the own boat uses. Frozen phases pin to the server ball verbatim, and
 // a stale snapshot buffer (> ~200 ms) falls back to the old interpolated path.
+// V4 ball modes: the predicted ball steps with the EFFECTIVE params for the
+// room's ball mode (frozen { ...BALL, ...BALL_MODES[mode] } from ballSim's
+// getBallParams cache), resolved once per mode change from the settings.ballMode
+// the server broadcasts in welcome/lobby — stepBall reads the mode stamped on
+// the ball state, exactly like the server sim; predicting soccer physics with
+// beach-ball numbers would rubber-band every touch.
 //
 // Client-only module, but nothing here reads wall clocks: time comes in as arguments,
 // so replays stay bit-identical with the server sim.
 
 import { Vector3, Quaternion } from 'three';
-import { NET, TICK_RATE, DT, MATCH, BALL, BOATS, WAVES } from '../../shared/constants.js';
+import {
+  NET, TICK_RATE, DT, MATCH, BALL, DEFAULT_BALL_MODE, BOATS, WAVES
+} from '../../shared/constants.js';
 import { createWaveField } from '../../shared/waves.js';
 import { WakeField } from '../../shared/wake.js';
 import { decodeBoat, decodeBall, BOAT_FLAGS, r3 } from '../../shared/protocol.js';
 import { createBoatState, stepBoat } from '../../shared/boatSim.js';
-import { createBallState, stepBall } from '../../shared/ballSim.js';
+import { createBallState, stepBall, resolveBallMode, getBallParams } from '../../shared/ballSim.js';
 import { collideOBBSphere } from '../../shared/physics.js';
 
 const INPUT_CAP = 128; // ≥ 2 s of unacked input at 60 Hz; beyond that replay is hopeless anyway
@@ -60,10 +68,6 @@ const _prevQuat = new Quaternion();
 const _errPos = new Vector3();
 const _prevBall = new Vector3();
 const _IDENTITY = new Quaternion();
-
-// Shared frozen collide opts (defaults = server tuning) — the hot loop never
-// allocates one per call, same convention as server/game/simulation.js.
-const _RESOLVE = Object.freeze({ resolve: true });
 
 // Predicted-ball physics adapters (V4). collideOBBSphere wants full bodies:
 // _predBallBody ALIASES the predictor's persistent ball state each call, so the
@@ -248,6 +252,14 @@ export class Predictor {
       arena: true
     };
 
+    // Ball mode (V4): resolved ONLY in _applyBallMode (once per mode change) —
+    // the per-tick hot path reads one persistent frozen params object (shared
+    // getBallParams cache — the very object the server passes around), zero
+    // allocation, same convention as before.
+    this._ballMode = null;
+    this._ballParams = null;
+    this._applyBallMode(DEFAULT_BALL_MODE);
+
     // own boat
     this._own = null;
     this._ownId = null;
@@ -307,11 +319,15 @@ export class Predictor {
     if (net && typeof net.on === 'function') {
       net.on('welcome', (w) => {
         this._applyWaves(w.waveSeed, w.settings ? w.settings.waveIntensity : undefined);
+        this._applyBallMode(w.settings ? w.settings.ballMode : undefined);
         if (w.lobby && Array.isArray(w.lobby.players)) this._applyPlayers(w.lobby.players);
       });
       net.on('lobby', (l) => {
         if (Array.isArray(l.players)) this._applyPlayers(l.players);
-        if (l.settings) this._applyWaves(undefined, l.settings.waveIntensity);
+        if (l.settings) {
+          this._applyWaves(undefined, l.settings.waveIntensity);
+          this._applyBallMode(l.settings.ballMode);
+        }
       });
       // Tick-guarded, so an additional manual onSnapshot() wiring in main.js is harmless.
       net.on('snap', (s) => this.onSnapshot(s));
@@ -591,9 +607,13 @@ export class Predictor {
       _predBallBody.pos = sim.pos;
       _predBallBody.vel = sim.vel;
       _predBallBody.angVel = sim.spin;
-      collideOBBSphere(hb, this._ownHalf, _predBallBody, BALL.radius, _RESOLVE);
+      // Mode params double as collide opts (physics.js contract; absent
+      // `resolve` means resolve) — the same frozen object simulation.js passes,
+      // so touch tuning matches the server bit for bit. Radius/mass are
+      // mode-invariant (constants contract): the adapter bodies never change.
+      collideOBBSphere(hb, this._ownHalf, _predBallBody, BALL.radius, this._ballParams);
     }
-    stepBall(this._ballSim, env, DT);
+    stepBall(this._ballSim, env, DT); // params resolve from the mode stamped on the state
     this._ballSimTick++;
   }
 
@@ -787,6 +807,21 @@ export class Predictor {
     this.waves = createWaveField(seed, intensity);
     this._env.waves = this.waves;
     this._ballEnvQuiet.waves = this.waves;
+  }
+
+  // V4 ball modes: stamp the mode on the predicted ball state (stepBall
+  // resolves its params from state.mode — the server sim does the identical
+  // stamp) and hold the frozen shared params object for collideOBBSphere.
+  // Unknown/absent modes (older server, mid-rollout echo) coerce to
+  // DEFAULT_BALL_MODE via resolveBallMode — the same default and the same
+  // resolution rooms.js applies, so prediction and server step the same
+  // numbers.
+  _applyBallMode(mode) {
+    mode = resolveBallMode(mode);
+    if (mode === this._ballMode) return;
+    this._ballMode = mode;
+    this._ballParams = getBallParams(mode);
+    this._ballSim.mode = mode;
   }
 
   _applyPlayers(players) {

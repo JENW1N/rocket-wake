@@ -10,16 +10,13 @@ import { ARENA, DT, TICK_RATE, MATCH, MOVE, BALL, WAKE, WAVES } from '../../shar
 import { createWaveField } from '../../shared/waves.js';
 import { WakeField } from '../../shared/wake.js';
 import { stepBoat } from '../../shared/boatSim.js';
-import { stepBall, checkGoal } from '../../shared/ballSim.js';
+import { stepBall, checkGoal, resolveBallMode, getBallParams } from '../../shared/ballSim.js';
 import { collideOBBOBB, collideOBBSphere } from '../../shared/physics.js';
 import { encodeBoat, encodeBall, MSG } from '../../shared/protocol.js';
 import { botInput } from './ai.js';
 import { Boat } from './boat.js';
 import { Ball } from './ball.js';
 import { Match } from './match.js';
-
-// Shared frozen opts object so the hot loop never allocates one per call.
-const RESOLVE = Object.freeze({ resolve: true });
 
 // collideOBBSphere wants a full physics body, but ball state is minimal
 // { pos, vel, spin } (ballSim contract). This reusable adapter ALIASES the live
@@ -68,7 +65,15 @@ export class Simulation {
     this.waveSeed = waveSeed ?? WAVES.defaultSeed;
     this.waves = createWaveField(this.waveSeed, waveIntensity ?? this.settings.waveIntensity ?? 1);
     this.wake = new WakeField();
+
+    // V4 ball mode (matchSettings.ballMode, default DEFAULT_BALL_MODE via
+    // resolveBallMode). The frozen resolved params double as the collideOBBSphere
+    // opts every tick (physics.js reads its tunables via `opts.X ?? BALL.X`, and a
+    // missing `resolve` key means resolve) — the hot loop never allocates opts.
+    this.ballMode = resolveBallMode(this.settings.ballMode);
+    this._ballParams = getBallParams(this.ballMode);
     this.ball = new Ball();
+    this.ball.state.mode = this.ballMode; // Ball entity is mode-agnostic; the sim stamps it
     this.botSkill = this.settings.botSkill ?? 'medium';
 
     this.events = []; // drained by the caller (room) after each broadcast
@@ -206,7 +211,7 @@ export class Simulation {
     _ballBody.angVel = ballState.spin;
     for (let i = 0; i < boats.length; i++) {
       const b = boats[i];
-      const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, RESOLVE);
+      const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, this._ballParams);
       if (hit) this.ball.recordTouch(b, tick);
     }
 
@@ -230,7 +235,7 @@ export class Simulation {
         ARENA.goal.width * 0.5
       );
       if (this.match.phase === 'lobby') {
-        this.ball.reset();
+        this._resetBall();
       } else {
         const p = ballState.pos;
         this.match.goalScored(scored, this.ball.scorerFor(scored), { x: p.x, y: p.y, z: p.z });
@@ -282,12 +287,20 @@ export class Simulation {
   resetKickoff() {
     this._placeTeam('blue');
     this._placeTeam('orange');
-    this.ball.reset();
+    this._resetBall();
     for (const pad of this._pads) {
       pad.active = true;
       pad.timer = 0;
     }
     this.padMask = PAD_COUNT_MASK;
+  }
+
+  // Every ball respawn goes through here: Ball.reset() swaps in a fresh
+  // default-mode state, so the match's ball mode is re-stamped — kickoff resets
+  // and warmup-goal recenters preserve the mode for the whole match.
+  _resetBall() {
+    this.ball.reset();
+    this.ball.state.mode = this.ballMode;
   }
 
   _placeTeam(team) {

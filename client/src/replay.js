@@ -19,6 +19,26 @@
 // cases can shrink it further. Sparse buffers (late join) shorten the lead-in
 // or skip the replay gracefully.
 //
+// V4 — TRUE water during replays (John: "the replay system doesnt show the
+// true water formations at the time"). The live wake field keeps evolving under
+// a replay, so rendering it would show present-time water. Instead the replay
+// RE-SIMULATES the goal window: a second ring holds snapshots of the LIVE wake
+// solver state (one per second, captured in onSnapshot via wake.snapshotInto —
+// a pure read; the live field is never mutated here). On goal, the capture
+// nearest before the timeline start is restored into a dedicated replay
+// WakeField (constructed once), rolled forward to the timeline start, then
+// advanced during playback in fixed DT sub-steps of SCALED sim time
+// (dt·REPLAY.playbackRate — the water moves at replay speed) while the
+// REPLAYED boat states deposit wakes (depositBoatWake stubs mirroring
+// prediction.js's wakeState shape) and replayed ball water impacts inject
+// splash rings (descent-speed sign change near the surface — the same
+// magnitude rule as shared/ballSim.js). The conductor reads `wakeField`
+// (null while inactive) and feeds it to water.update + arena.update in place
+// of the live field while the replay owns the frame.
+// Deps (all optional): { hud, wake: live WakeField to capture from,
+// boatTypeFor(id) → BOATS key for deposit stats (falls back to 'speedboat') }.
+// Without `wake` the water re-sim is dormant and `wakeField` stays null.
+//
 // HUD hooks: hud.showReplay(info) / hud.hideReplay() are called when provided,
 // else safely no-opped (`hudHooksAvailable` tells the conductor which).
 // settings 'replay.enabled' is respected at trigger time AND mid-replay.
@@ -26,8 +46,11 @@
 // during playback.
 
 import { Vector3, Quaternion } from 'three';
-import { ARENA, BALL, MATCH, REPLAY, SNAPSHOT_RATE, TICK_RATE } from '../../shared/constants.js';
-import { decodeBoat, decodeBall } from '../../shared/protocol.js';
+import {
+  ARENA, BALL, BOATS, DT, MATCH, REPLAY, SNAPSHOT_RATE, TICK_RATE, WAKE, WATER
+} from '../../shared/constants.js';
+import { decodeBoat, decodeBall, BOAT_FLAGS } from '../../shared/protocol.js';
+import { WakeField } from '../../shared/wake.js';
 import { lerp3, slerpQuat, hermite3 } from './prediction.js';
 import { settings } from './ui/settings.js';
 
@@ -53,6 +76,29 @@ const CAM_MIN_Y = 1.0; // never dunk the lens
 
 const EXIT_PHASES = Object.freeze({ countdown: 1, kickoff: 1, over: 1 });
 const EMPTY_ARR = [];
+
+// Wake re-simulation (V4). Captures are 1/s of sim time; the ring spans the
+// whole snapshot buffer plus one so a capture always precedes any valid
+// timeline start (~10 buffers at REPLAY.bufferSeconds = 9).
+const WAKE_SNAP_INTERVAL = 1; // seconds of sim time between live-field captures
+const WAKE_SNAPS = Math.max(2, Math.ceil(REPLAY.bufferSeconds / WAKE_SNAP_INTERVAL) + 1);
+// Catch-up bound per advanceWake call: the restore→start gap is at most one
+// capture interval (+ snapshot jitter); 2× that in DT sub-steps is generous.
+// If ever exhausted (pathological stall) the wake clock snaps forward instead
+// of death-spiraling — the water holds for a beat rather than stalling frames.
+const WAKE_CATCHUP_MAX_STEPS = Math.ceil((2 * WAKE_SNAP_INTERVAL) / DT);
+// Replayed ball splash: same magnitude rule as shared/ballSim.js — which we
+// cannot call here (the replay has buffered kinematics, not a sim state), so
+// the trigger is approximated as "descent ended near the surface". The min
+// mirrors ballSim's IMPACT_INJECT_MIN; radius/amount are the identical rule.
+const BALL_IMPACT_MIN = 2; // m/s of downward speed — below this, no splash
+const BALL_SPLASH_RADIUS = 1.5 * BALL.radius;
+// "Near the surface": generous — waves (≤ ~0.4 m) + wake mounds (≤ maxHeight)
+// under a floating ball put its center at most ~radius + maxHeight up.
+const BALL_NEAR_SURFACE_Y = WATER.level + BALL.radius + WAKE.maxHeight;
+// depositBoatWake needs BOATS stats; when the conductor supplies no type
+// resolver (or an unknown id) fall back to the archetypal mid-wake hull.
+const DEFAULT_WAKE_TYPE = 'speedboat';
 
 // Module-scope temporaries — playback allocates nothing.
 const _orbitPos = new Vector3();
@@ -139,7 +185,7 @@ function copyDecodedBoat(dst, src) {
   dst.flags = src.flags | 0;
 }
 
-export function createReplay({ hud } = {}) {
+export function createReplay({ hud, wake, boatTypeFor } = {}) {
   // --- snapshot ring -------------------------------------------------------
   const slots = [];
   for (let i = 0; i < CAP; i++) slots.push(makeSlot());
@@ -160,6 +206,39 @@ export function createReplay({ hud } = {}) {
     hasBall: false
   };
   for (let i = 0; i < MAX_BOATS; i++) frame.boats.push(makeFrameBoat());
+
+  // --- wake re-simulation state (V4) ----------------------------------------
+  // All buffers allocated ONCE here; capture is a memcpy, playback is the same
+  // allocation-free solver the live game runs. The live field is only ever
+  // READ (snapshotInto) — deposits/steps touch replayWake exclusively, so when
+  // the replay ends the live water is exactly what it would have been.
+  const liveWake = wake && typeof wake.snapshotInto === 'function' ? wake : null;
+  const wakeRing = [];
+  let replayWake = null;
+  const wakeStubs = []; // boatState-shaped deposit stubs aliasing frame.boats vectors
+  if (liveWake) {
+    for (let i = 0; i < WAKE_SNAPS; i++) {
+      wakeRing.push({ time: -1, buf: WakeField.makeSnapshotBuffer() });
+    }
+    replayWake = new WakeField();
+    for (let i = 0; i < MAX_BOATS; i++) {
+      const fb = frame.boats[i];
+      // Same shape prediction.js feeds depositBoatWake: body fields ARE the
+      // frame boat's live vectors — sampleFrame mutates them, stubs need only
+      // type + surface refreshed per sub-step.
+      wakeStubs.push({
+        type: DEFAULT_WAKE_TYPE,
+        surface: 'air',
+        body: { pos: fb.pos, quat: fb.quat, vel: fb.vel }
+      });
+    }
+  }
+  let wakeHead = 0; // next capture write index
+  let wakeCapLastT = -Infinity; // sim time of the newest capture
+  let wakeReplayOn = false; // a capture was restored for the active replay
+  let wakeTime = 0; // replayWake's sim clock — trails playhead by < DT
+  let ballDescVy = 0; // most negative buffered ball vy of the current descent
+  let ballTracked = false;
 
   // --- playback state -------------------------------------------------------
   let active = false;
@@ -205,6 +284,12 @@ export function createReplay({ hud } = {}) {
       head = 0; // server tick epoch reset — restart the buffer at the new epoch
       count = 0;
       if (active) exitRequested = true; // buffered timeline is now meaningless
+      if (liveWake) {
+        // Wake captures carry the old epoch's timebase — invalidate them too.
+        for (let i = 0; i < WAKE_SNAPS; i++) wakeRing[i].time = -1;
+        wakeHead = 0;
+        wakeCapLastT = -Infinity;
+      }
     }
     lastTick = tick;
 
@@ -238,6 +323,17 @@ export function createReplay({ hud } = {}) {
       slot.hasBall = true;
     } else {
       slot.hasBall = false;
+    }
+
+    // Wake capture cadence rides the snapshot clock (same timebase as slot.time
+    // and therefore the playhead): once per WAKE_SNAP_INTERVAL of sim time,
+    // memcpy the live solver state into the ring. Pure read of the live field.
+    if (liveWake && slot.time - wakeCapLastT >= WAKE_SNAP_INTERVAL - 1e-9) {
+      const w = wakeRing[wakeHead];
+      liveWake.snapshotInto(w.buf);
+      w.time = slot.time;
+      wakeHead = (wakeHead + 1) % WAKE_SNAPS;
+      wakeCapLastT = slot.time;
     }
   }
 
@@ -308,6 +404,75 @@ export function createReplay({ hud } = {}) {
       frame.hasBall = true;
     } else {
       frame.hasBall = false;
+    }
+  }
+
+  // --- wake re-simulation (V4) ----------------------------------------------------
+  // Inject one fixed sub-step's worth of water disturbance from the CURRENT
+  // contents of `frame` (sampleFrame must have run for the matching time).
+  // Mirrors what the live local field receives: depositBoatWake for every hull
+  // (prediction.js) + ball splash rings (stepBall's injection rule). Order —
+  // deposits, then step — matches predictor.predictTick.
+  function depositReplayWake(h) {
+    for (let i = 0; i < frame.boatCount; i++) {
+      const fb = frame.boats[i];
+      const stub = wakeStubs[i];
+      if (boatTypeFor) {
+        const bt = boatTypeFor(fb.id);
+        stub.type = bt && BOATS[bt] ? bt : DEFAULT_WAKE_TYPE;
+      }
+      // ON_WATER flag is the server's own surface truth, buffered per snapshot
+      // — the exact bit prediction.js uses for remote wakeState.surface.
+      stub.surface = (fb.flags & BOAT_FLAGS.ON_WATER) !== 0 ? 'water' : 'air';
+      replayWake.depositBoatWake(stub, h);
+    }
+
+    // Ball water impact, approximated from buffered kinematics: track the most
+    // negative vy of a descent (30 Hz lerped velocities can halve the value at
+    // the exact crossing sample, so the crossing pair alone under-reads), and
+    // when vy swings non-negative near the surface, ring the water with the
+    // full descent speed — amount/radius identical to shared/ballSim.js.
+    if (frame.hasBall) {
+      const vy = frame.ball.vel.y;
+      if (!ballTracked) {
+        ballTracked = true;
+        ballDescVy = vy < 0 ? vy : 0;
+      } else if (vy < 0) {
+        if (vy < ballDescVy) ballDescVy = vy;
+      } else {
+        if (ballDescVy < -BALL_IMPACT_MIN && frame.ball.pos.y < BALL_NEAR_SURFACE_Y) {
+          replayWake.inject(
+            frame.ball.pos.x,
+            frame.ball.pos.z,
+            WAKE.injectBallPerSpeed * -ballDescVy,
+            BALL_SPLASH_RADIUS
+          );
+        }
+        ballDescVy = 0;
+      }
+    } else {
+      ballTracked = false;
+    }
+  }
+
+  // Advance replayWake's clock to sim time t in fixed DT sub-steps (CFL-exact,
+  // deterministic — never a variable-length step). Playback calls this with the
+  // playhead, which moves at dt·REPLAY.playbackRate: the water runs at replay
+  // speed. Kinematics are sampled at each sub-step's own time; the caller
+  // re-samples `frame` at the render playhead afterwards. If the restored
+  // capture postdates t (freak sparse buffer), the field simply holds until the
+  // playhead catches up.
+  function advanceWake(t) {
+    let guard = WAKE_CATCHUP_MAX_STEPS;
+    while (t - wakeTime >= DT) {
+      if (guard-- <= 0) {
+        wakeTime = t; // hold the water rather than stall the frame (see const)
+        break;
+      }
+      sampleFrame(wakeTime + DT);
+      depositReplayWake(DT);
+      replayWake.step(DT);
+      wakeTime += DT;
     }
   }
 
@@ -388,6 +553,31 @@ export function createReplay({ hud } = {}) {
     info.scorerName = typeof evt.scorerName === 'string' ? evt.scorerName : '';
     info.durationS = (endTime - startTime) / REPLAY.playbackRate;
 
+    // Wake re-sim (V4): restore the capture nearest BEFORE the timeline start
+    // (falling back to the oldest one — it can only postdate startTime on a
+    // freak sparse buffer; advanceWake then holds until the playhead arrives),
+    // and roll the water forward to startTime with replayed deposits so the
+    // first replay frame already shows goal-time formations.
+    wakeReplayOn = false;
+    ballTracked = false;
+    if (liveWake) {
+      let pick = null;
+      let oldestCap = null;
+      for (let i = 0; i < WAKE_SNAPS; i++) {
+        const w = wakeRing[i];
+        if (w.time < 0) continue;
+        if (!oldestCap || w.time < oldestCap.time) oldestCap = w;
+        if (w.time <= startTime + 1e-9 && (!pick || w.time > pick.time)) pick = w;
+      }
+      if (!pick) pick = oldestCap;
+      if (pick) {
+        replayWake.restoreFrom(pick.buf);
+        wakeTime = pick.time;
+        wakeReplayOn = true;
+        advanceWake(startTime); // ≤ one capture interval of fixed sub-steps
+      }
+    }
+
     active = true;
     exitRequested = false;
     firstFrame = true;
@@ -397,6 +587,7 @@ export function createReplay({ hud } = {}) {
   function deactivate() {
     active = false;
     exitRequested = false;
+    wakeReplayOn = false; // wakeField getter goes null; live water was never touched
     if (hudHide) hudHide();
   }
 
@@ -463,6 +654,9 @@ export function createReplay({ hud } = {}) {
       deactivate(); // timeline finished before the countdown — release cleanly
       return false;
     }
+    // Advance the re-simulated water to the playhead (scaled sim time, fixed
+    // DT sub-steps) BEFORE the render sample below refills `frame` for drawing.
+    if (wakeReplayOn) advanceWake(playhead);
     sampleFrame(playhead);
     if (camera) placeCamera(dt, camera);
     return true;
@@ -478,6 +672,15 @@ export function createReplay({ hud } = {}) {
     /** Interpolated replay world state — valid while active; reused structure. */
     get frame() {
       return frame;
+    },
+    /**
+     * Re-simulated goal-window water (a WakeField advanced at replay speed) —
+     * non-null only while a replay with a restored capture is active. The
+     * conductor feeds this to water.update + arena.update in place of the live
+     * field so the replay shows the water AS IT WAS, not present-time.
+     */
+    get wakeField() {
+      return active && wakeReplayOn ? replayWake : null;
     },
     /** False ⇒ hud lacks showReplay/hideReplay; conductor must letterbox itself. */
     hudHooksAvailable: !!(hudShow && hudHide)

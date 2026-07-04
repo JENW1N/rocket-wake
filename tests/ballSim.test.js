@@ -8,11 +8,20 @@
 // (unchanged), boat-hit loft, side-swipe spin pickup + Magnus curve, and swept
 // (CCD) boat↔ball collision. Everything runs through the real step functions with
 // env.t derived from tick counters — no wall clock anywhere.
+//
+// V4 ball modes: DEFAULT_BALL_MODE is now 'soccer', so every V3 suite below pins
+// createBallState('beach') explicitly — the assertions lock BALL (the beach BASE)
+// values, which are now mode-dependent defaults. The V3 behavior itself is
+// unchanged; only the state creation names its mode. The V4 suites at the bottom
+// cover the soccer mode (heavier arc, bouncier walls, higher spin pickup),
+// param resolution/caching, and per-mode determinism.
 
 import { describe, it, expect } from 'vitest';
-import { DT, TICK_RATE, GRAVITY, BALL, BOATS, WAKE } from '../shared/constants.js';
+import {
+  DT, TICK_RATE, GRAVITY, BALL, BALL_MODES, DEFAULT_BALL_MODE, BOATS, WAKE
+} from '../shared/constants.js';
 import { createWaveField } from '../shared/waves.js';
-import { createBallState, stepBall } from '../shared/ballSim.js';
+import { createBallState, stepBall, resolveBallMode, getBallParams } from '../shared/ballSim.js';
 import { makeBody, collideOBBSphere } from '../shared/physics.js';
 
 const calm = createWaveField(42, 0);   // intensity 0 ⇒ surface ≡ 0
@@ -35,7 +44,7 @@ function settle(ball, waves, seconds = 4) {
 
 describe('ballSim V3: rides ON TOP of the water', () => {
   it('free-floats with its center at restFloatFrac·radius above calm water, no jitter', () => {
-    const ball = createBallState(); // spawn drop at 3.2 m — the standard entry
+    const ball = createBallState('beach'); // spawn drop at 3.2 m — the standard entry
     let tick = settle(ball, calm, 6);
     let maxDev = 0;
     let maxVy = 0;
@@ -51,7 +60,7 @@ describe('ballSim V3: rides ON TOP of the water', () => {
   });
 
   it('tracks a moving swell at the same ride height, never near the press floor', () => {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     let tick = settle(ball, swell, 6);
     let maxDev = 0;
     for (let i = 0; i < 6 * TICK_RATE; i++, tick++) {
@@ -68,7 +77,7 @@ describe('ballSim V3: rides ON TOP of the water', () => {
 
 describe('ballSim V3: never submerge', () => {
   it('holds the press floor under a forced -40 m/s spike, then resurfaces smoothly', () => {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     let tick = settle(ball, calm);
     ball.vel.y = -40; // violent spike, injected straight into the floating state
 
@@ -85,7 +94,7 @@ describe('ballSim V3: never submerge', () => {
   });
 
   it('holds the press floor against the moving wave surface too', () => {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     let tick = settle(ball, swell);
     ball.vel.y = -40;
     for (let i = 0; i < 5 * TICK_RATE; i++, tick++) {
@@ -97,7 +106,7 @@ describe('ballSim V3: never submerge', () => {
   });
 
   it('boat-press analog: forced below the floor, it clamps and pops back out smoothly', () => {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     let tick = settle(ball, calm);
     // A hull positional push can place the center arbitrarily deep pre-step;
     // the step must restore the floor immediately.
@@ -122,7 +131,7 @@ describe('ballSim V3: never submerge', () => {
 
 describe('ballSim V3: springy surface bounce', () => {
   it('a dropped beach ball bounces off the water a couple of times, then settles', () => {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     ball.pos.y = 6;
     const bounces = [];
     let prevVy = 0;
@@ -148,7 +157,7 @@ describe('ballSim V3: springy surface bounce', () => {
   });
 
   it('gentle arrivals do not bounce — the float spring catches them without overshoot', () => {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     ball.pos.y = floatY(0) + 0.15; // impact ≈ 1.7 m/s < the 2 m/s bounce gate
     ball.vel.y = 0;
     let maxYAfterContact = -Infinity;
@@ -166,7 +175,7 @@ describe('ballSim V3: springy surface bounce', () => {
 
 describe('ballSim V2: airborne gravity scale (unchanged)', () => {
   it('applies GRAVITY·gravityScale while airborne', () => {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     ball.pos.y = 20; // far above water, zero velocity ⇒ no drag/magnus terms
     stepBall(ball, env(calm, 0), DT);
     expect(ball.vel.y).toBeCloseTo(-GRAVITY * BALL.gravityScale * DT, 12);
@@ -177,7 +186,7 @@ describe('ballSim V2: crest skim (rule unchanged)', () => {
   // Runs the ball until the water responds (vertical velocity flips upward, or the
   // spring makes contact); returns velocities around that tick plus the position.
   function impact(vel) {
-    const ball = createBallState();
+    const ball = createBallState('beach');
     ball.pos.x = 0; ball.pos.y = 2.5; ball.pos.z = -30;
     ball.vel.x = vel.x; ball.vel.y = vel.y; ball.vel.z = vel.z;
     let prevVy = ball.vel.y;
@@ -224,7 +233,7 @@ describe('ballSim V2: wake splash injection', () => {
 
   it('injects one ring ∝ vertical impact speed on a hard water impact', () => {
     const wake = recordingWake();
-    const ball = createBallState();
+    const ball = createBallState('beach');
     ball.pos.y = 6; // first surface contact at ≈ 8 m/s — well over the threshold
     let vyPrev = 0;
     let impactSpeed = 0;
@@ -247,7 +256,7 @@ describe('ballSim V2: wake splash injection', () => {
 
   it('does not inject during quiet floating', () => {
     const wake = recordingWake();
-    const ball = createBallState();
+    const ball = createBallState('beach');
     const ticks = 10 * TICK_RATE;
     let lateCalls = 0;
     for (let i = 0; i < ticks; i++) {
@@ -260,7 +269,7 @@ describe('ballSim V2: wake splash injection', () => {
 
   it('keeps working when env.wake has no inject() (pre-V2 wake field)', () => {
     const legacyWake = { sample: () => 0 }; // deposit-only field, no inject
-    const ball = createBallState();
+    const ball = createBallState('beach');
     ball.pos.y = 6;
     for (let i = 0; i < 2 * TICK_RATE; i++) stepBall(ball, env(calm, i, legacyWake), DT);
     expect(Number.isFinite(ball.pos.y)).toBe(true);
@@ -373,6 +382,7 @@ describe('physics V3: side-swipe spin pickup', () => {
   it('the imparted sidespin makes the ball curve over the following second (Magnus)', () => {
     const { ball } = swipe(24, 6);
     const launch = (withSpin) => ({
+      mode: 'beach', // this suite locks the V3 (beach-base) response — pin the mode
       pos: { x: 0, y: 12, z: 0 }, // high enough to stay airborne for the whole second
       vel: { x: ball.vel.x, y: ball.vel.y, z: ball.vel.z },
       spin: withSpin
@@ -454,5 +464,172 @@ describe('physics V3: swept collision (CCD) — hulls cannot noclip the ball', (
     expect(c).not.toBeNull();
     expect(c.depth).toBeCloseTo(0.1, 6); // resolved exactly at the current overlap
     expect(ball.vel.z).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// V4 — ball modes (John: "default ball should feel like the Rocket League ball;
+// beach ball stays as a selectable classic mode"). BALL is the beach BASE;
+// effective params = { ...BALL, ...BALL_MODES[mode] }, resolved once per mode.
+// ---------------------------------------------------------------------------
+
+describe('ballSim V4: mode resolution & param cache', () => {
+  it('createBallState resolves and stores a wire-safe mode string', () => {
+    expect(createBallState().mode).toBe(DEFAULT_BALL_MODE);
+    expect(DEFAULT_BALL_MODE).toBe('soccer'); // John: RL feel is the default
+    expect(createBallState('beach').mode).toBe('beach');
+    expect(createBallState('soccer').mode).toBe('soccer');
+    expect(createBallState('not-a-mode').mode).toBe(DEFAULT_BALL_MODE);
+    expect(resolveBallMode(undefined)).toBe(DEFAULT_BALL_MODE);
+    expect(resolveBallMode(42)).toBe(DEFAULT_BALL_MODE);
+  });
+
+  it('getBallParams returns ONE frozen cached object per mode — never per call', () => {
+    for (const mode of Object.keys(BALL_MODES)) {
+      const p = getBallParams(mode);
+      expect(getBallParams(mode)).toBe(p);       // identity: module-level cache
+      expect(Object.isFrozen(p)).toBe(true);
+      // Hitbox fairness: radius/mass always from BALL, whatever the mode.
+      expect(p.radius).toBe(BALL.radius);
+      expect(p.mass).toBe(BALL.mass);
+    }
+    expect(getBallParams('garbage')).toBe(getBallParams(DEFAULT_BALL_MODE));
+  });
+
+  it('beach resolves to the BALL base values (classic mode is untouched)', () => {
+    const p = getBallParams('beach');
+    for (const k of ['gravityScale', 'dragQuad', 'magnus', 'spinDamp', 'spinPickup',
+      'restitution', 'hitElasticity', 'carryFactor', 'loftCarry', 'buoyDamp',
+      'restFloatFrac', 'maxPressFrac', 'skimRestitution', 'maxSpeed', 'maxSpin',
+      'ccdMinSpeed']) {
+      expect(p[k], k).toBe(BALL[k]);
+    }
+  });
+
+  it('soccer overlays its deltas on the BALL base', () => {
+    const p = getBallParams('soccer');
+    for (const [k, v] of Object.entries(BALL_MODES.soccer)) {
+      if (k === 'label') continue;
+      expect(p[k], k).toBe(v);
+    }
+  });
+});
+
+describe('ballSim V4: soccer mode — Rocket League feel', () => {
+  it('pulls a heavier arc: soccer gravity per tick matches its gravityScale', () => {
+    const ball = createBallState('soccer');
+    ball.pos.y = 20; // far above water, zero velocity ⇒ no drag/magnus terms
+    stepBall(ball, env(calm, 0), DT);
+    expect(ball.vel.y).toBeCloseTo(-GRAVITY * BALL_MODES.soccer.gravityScale * DT, 12);
+  });
+
+  it('falls faster than the beach ball from the same launch', () => {
+    const soc = createBallState('soccer');
+    const bea = createBallState('beach');
+    soc.pos.y = bea.pos.y = 20;
+    for (let i = 0; i < 45; i++) { // 0.75 s of free fall, both stay airborne
+      stepBall(soc, env(calm, i), DT);
+      stepBall(bea, env(calm, i), DT);
+    }
+    expect(soc.pos.y).toBeLessThan(bea.pos.y - 0.5);
+    expect(bea.pos.y).toBeGreaterThan(floatY(0) + 5); // sanity: still in the air
+  });
+
+  it('legacy states without a mode field step with the default (soccer) params', () => {
+    const legacy = {
+      pos: { x: 0, y: 20, z: 0 },
+      vel: { x: 0, y: 0, z: 0 },
+      spin: { x: 0, y: 0, z: 0 }
+    };
+    stepBall(legacy, env(calm, 0), DT);
+    expect(legacy.vel.y)
+      .toBeCloseTo(-GRAVITY * getBallParams(DEFAULT_BALL_MODE).gravityScale * DT, 12);
+  });
+
+  // Fires the ball at the +x side wall well above the water; returns the speed
+  // into the bounce tick and the rebound speed out of it.
+  function wallRebound(mode) {
+    const ball = createBallState(mode);
+    ball.pos.x = 36; ball.pos.y = 12; ball.pos.z = 0;
+    ball.vel.x = 25;
+    let prevVx = ball.vel.x;
+    for (let i = 0; i < TICK_RATE; i++) {
+      prevVx = ball.vel.x;
+      stepBall(ball, env(calm, i), DT);
+      if (ball.vel.x < 0) return { ratio: -ball.vel.x / prevVx };
+    }
+    throw new Error('ball never hit the wall');
+  }
+
+  it('bounces harder off walls (restitution 0.8 vs beach 0.72)', () => {
+    const soc = wallRebound('soccer');
+    const bea = wallRebound('beach');
+    // One tick of drag rides inside the measured ratio (≈2% beach, ≈1% soccer),
+    // so compare against each mode's restitution with slack — and to each other.
+    expect(bea.ratio).toBeGreaterThan(BALL.restitution - 0.05);
+    expect(bea.ratio).toBeLessThan(BALL.restitution + 0.01);
+    expect(soc.ratio).toBeGreaterThan(BALL_MODES.soccer.restitution - 0.05);
+    expect(soc.ratio).toBeLessThan(BALL_MODES.soccer.restitution + 0.01);
+    expect(soc.ratio).toBeGreaterThan(bea.ratio + 0.05);
+  });
+
+  // Boat-swipe rig (same geometry as the V3 side-swipe suite) with explicit
+  // mode params as the collideOBBSphere opts — exactly how the server passes them.
+  const stats = BOATS.speedboat;
+  const HALF = halfOf(stats);
+  function swipeWith(opts) {
+    const boat = boatBody(stats);
+    boat.vel.x = 6;
+    boat.vel.z = 24;
+    const ball = ballBody();
+    ball.pos.x = HALF.x + BALL.radius - 0.2;
+    const contact = collideOBBSphere(boat, HALF, ball, BALL.radius, opts);
+    expect(contact).not.toBeNull();
+    return ball;
+  }
+
+  it('picks up more spin from the same side swipe (spinPickup 0.75 vs 0.6)', () => {
+    const soc = swipeWith(getBallParams('soccer'));
+    const bea = swipeWith(getBallParams('beach'));
+    const socSpin = Math.hypot(soc.angVel.x, soc.angVel.y, soc.angVel.z);
+    const beaSpin = Math.hypot(bea.angVel.x, bea.angVel.y, bea.angVel.z);
+    expect(beaSpin).toBeGreaterThan(3); // the V3 "visible spin" bar still holds
+    expect(socSpin).toBeGreaterThan(beaSpin * 1.1);
+    expect(socSpin).toBeLessThanOrEqual(BALL_MODES.soccer.maxSpin + 1e-9);
+  });
+
+  it('beach params passed explicitly reproduce the default-opts response exactly', () => {
+    const withParams = swipeWith(getBallParams('beach'));
+    const withDefaults = swipeWith(undefined); // collideOBBSphere BALL fallbacks
+    for (const k of ['x', 'y', 'z']) {
+      expect(withParams.vel[k]).toBe(withDefaults.vel[k]);
+      expect(withParams.angVel[k]).toBe(withDefaults.angVel[k]);
+    }
+  });
+});
+
+describe('ballSim V4: determinism per mode', () => {
+  // Samples a 5 s trajectory over real swell (position + velocity every 10 ticks).
+  function trajectory(mode) {
+    const ball = createBallState(mode);
+    ball.vel.x = 7; ball.vel.y = 2; ball.vel.z = -5;
+    ball.spin.y = 3;
+    const out = [];
+    for (let i = 0; i < 5 * TICK_RATE; i++) {
+      stepBall(ball, env(swell, i), DT);
+      if (i % 10 === 0) {
+        out.push(ball.pos.x, ball.pos.y, ball.pos.z, ball.vel.x, ball.vel.y, ball.vel.z);
+      }
+    }
+    return out;
+  }
+
+  it('same mode + same inputs ⇒ bit-identical trajectories', () => {
+    expect(trajectory('soccer')).toEqual(trajectory('soccer'));
+    expect(trajectory('beach')).toEqual(trajectory('beach'));
+  });
+
+  it('the mode actually changes the trajectory (soccer ≠ beach)', () => {
+    expect(trajectory('soccer')).not.toEqual(trajectory('beach'));
   });
 });

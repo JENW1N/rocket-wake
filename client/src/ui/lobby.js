@@ -10,7 +10,7 @@
 // NOTE the two wave knobs: the host panel's `waveIntensity` (0..2) is the MATCH
 // PHYSICS setting sent to the server; the visual `waveDetail` lives in settings.js.
 
-import { BOATS, MATCH, AI } from '../../../shared/constants.js';
+import { BOATS, MATCH, AI, BALL_MODES, DEFAULT_BALL_MODE } from '../../../shared/constants.js';
 import { settings, applyTheme } from './settings.js';
 import { getBoatThumbnail } from '../rendering/boats.js';
 
@@ -18,6 +18,7 @@ const BOAT_TYPES = Object.keys(BOATS);
 const STAT_KEYS = ['speed', 'turn', 'mass', 'size'];
 const STAT_LABELS = { speed: 'SPD', turn: 'TRN', mass: 'MASS', size: 'SIZE' };
 const BOT_SKILLS = Object.keys(AI); // easy | medium | hard, single source: AI constants
+const BALL_MODE_KEYS = Object.keys(BALL_MODES); // single source: BALL_MODES constants
 const MATCH_LENGTHS = [...new Set([60, 120, MATCH.lengthSeconds, 600])].sort((a, b) => a - b);
 const NAME_MAX = 24;
 // "MATCH STARTING" flourish length — must comfortably beat the 3 s server countdown.
@@ -65,6 +66,13 @@ function fmtLength(secs) {
 
 function capitalize(s) {
   return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+// Full label for the select ('Soccer — Trionda'); the short half ('Soccer')
+// for the non-host one-line summary.
+function ballModeShort(mode) {
+  const label = BALL_MODES[mode] ? BALL_MODES[mode].label : capitalize(String(mode));
+  return label.split(' — ')[0];
 }
 
 /**
@@ -303,6 +311,21 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
   lengthRow.appendChild(lengthSelect);
   hostPanel.appendChild(lengthRow);
 
+  // Ball mode (V4) — same emit pattern as matchLength; options come straight
+  // from BALL_MODES labels, never hardcoded.
+  const ballSelect = el('select', 'rw-select');
+  for (const mode of BALL_MODE_KEYS) {
+    const opt = el('option', null, BALL_MODES[mode].label);
+    opt.value = mode;
+    ballSelect.appendChild(opt);
+  }
+  ballSelect.value = DEFAULT_BALL_MODE;
+  ballSelect.addEventListener('change', () => emitConfig({ ballMode: ballSelect.value }));
+  const ballRow = el('div', 'rw-row');
+  ballRow.appendChild(el('label', 'rw-row-label', 'Ball'));
+  ballRow.appendChild(ballSelect);
+  hostPanel.appendChild(ballRow);
+
   const waveWrap = el('div', 'rw-sliderwrap');
   const waveSlider = el('input', 'rw-range');
   waveSlider.type = 'range';
@@ -417,6 +440,11 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
       }
       lengthSelect.value = String(len);
     }
+    if (doc.activeElement !== ballSelect) {
+      const bm = String(cfg('ballMode', DEFAULT_BALL_MODE));
+      // unknown modes (mid-rollout server) coerce to the default option
+      ballSelect.value = BALL_MODES[bm] ? bm : DEFAULT_BALL_MODE;
+    }
     if (doc.activeElement !== waveSlider) {
       const wi = Number(cfg('waveIntensity', 1));
       waveSlider.value = String(wi);
@@ -433,6 +461,7 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs } = {}) {
     const ts = cfg('teamSize', 2);
     summary.textContent =
       `${ts}v${ts} · ${fmtLength(Number(cfg('matchLength', MATCH.lengthSeconds)))}` +
+      ` · ${ballModeShort(cfg('ballMode', DEFAULT_BALL_MODE))}` +
       ` · waves ${Number(cfg('waveIntensity', 1)).toFixed(1)}` +
       ` · ${cfg('botSkill', 'medium')} bots`;
   }

@@ -1,6 +1,16 @@
-// Rocket Wake — beach ball mesh (DESIGN.md §9, DESIGN-V2 §3 visual pass).
-// 6-gore beach ball: procedural CanvasTexture (6 clean saturated gores + white
-// caps + subtle vinyl weld seams), slight clearcoat vinyl.
+// Rocket Wake — ball mesh (DESIGN.md §9, DESIGN-V2 §3 visual pass, V4 modes).
+// Mode-aware skin (shared/constants.js BALL_MODES):
+//  - beach:  6-gore beach ball — procedural CanvasTexture (6 clean saturated
+//            gores + white caps + subtle vinyl weld seams), soft vinyl
+//            clearcoat.
+//  - soccer: adidas Trionda homage (FIFA World Cup 26) — red/green/blue
+//            "la ola" wave panels sweeping a white base, thin gold trophy
+//            linework, tri-color triangle motifs at panel centers, debossed
+//            micro-speckle; glossier thermally-bonded-shell finish.
+// createBallMesh(mode?) picks the skin at build time; the returned group's
+// setMode(mode) swaps it live (the conductor calls it when host settings
+// change). Textures build lazily on first use and are cached per mode — a
+// mode flip or a second ball (replay scene) never redraws a canvas.
 // V2 additions:
 //  - squash-and-stretch: impacts detected from frame-to-frame velocity
 //    discontinuity (|dv| > ~6 m/s) squash the ball 1.25x along the impact
@@ -19,7 +29,7 @@ import {
   CanvasTexture, Group, Mesh, MeshPhysicalMaterial, Quaternion, SphereGeometry,
   SRGBColorSpace, Vector3
 } from 'three';
-import { BALL, WATER } from '../../../shared/constants.js';
+import { BALL, BALL_MODES, DEFAULT_BALL_MODE, WATER } from '../../../shared/constants.js';
 
 // ---- per-frame scratch (update runs every rAF — never allocate there).
 // Pure scratch only: overwritten before use within a single update call, so
@@ -141,7 +151,177 @@ function makeGoreTexture() {
   return tex;
 }
 
-export function createBallMesh() {
+// FIFA World Cup 26 "Trionda" homage (V4 soccer mode): four thermally-bonded
+// panels read as three flowing "la ola" wave ribbons — RED, GREEN, BLUE, one
+// per host nation — sweeping across a WHITE base, converging in small
+// tri-color triangle motifs at the panel centers, with thin GOLD linework as
+// a trophy homage and a faint debossed micro-texture. Bold clean shapes
+// first: it must read "World Cup ball" from gameplay distance, and the wave
+// asymmetry keeps spin visible. Every wave uses an INTEGER cycle count across
+// the canvas so the equirect wrap seam at x=0/W is invisible.
+function makeTriondaTexture() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const RED = '#e23a2e';
+  const GREEN = '#00a05a';
+  const BLUE = '#2456d6';
+  const GOLD = '#c9a13b';
+  const WHITE = '#fbfaf6';
+  const SEAM = 'rgba(0,0,0,0.16)'; // slightly darker bonded-seam curves
+
+  ctx.fillStyle = WHITE;
+  ctx.fillRect(0, 0, W, H);
+
+  const waveY = (x, y0, amp, cycles, phase) =>
+    y0 + amp * Math.sin((x / W) * Math.PI * 2 * cycles + phase);
+
+  const strokeWave = (y0, amp, cycles, phase, style, width) => {
+    ctx.beginPath();
+    ctx.moveTo(0, waveY(0, y0, amp, cycles, phase));
+    for (let x = 8; x <= W; x += 8) ctx.lineTo(x, waveY(x, y0, amp, cycles, phase));
+    ctx.strokeStyle = style;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  };
+
+  // Faint debossed panel joins wandering the white base toward the poles
+  // (the pole bands themselves stay clean white — equirect pinch smears them).
+  strokeWave(96, 22, 3, 1.4, 'rgba(0,0,0,0.10)', 2.5);
+  strokeWave(416, 22, 3, 4.6, 'rgba(0,0,0,0.10)', 2.5);
+
+  // Wave ribbons: sinusoidal centerline, half-width itself waving (organic
+  // panel swell). Draw order is the weave: wide green mid-band first, red and
+  // blue sweep over it where their phases cross.
+  const ribbons = [
+    { y0: 256, amp: 50, cycles: 2, phase: 2.4, hw: 44, hwVar: 14, hwCycles: 3, hwPhase: 0.8, color: GREEN },
+    { y0: 158, amp: 40, cycles: 2, phase: 0.3, hw: 38, hwVar: 12, hwCycles: 3, hwPhase: 2.0, color: RED },
+    { y0: 354, amp: 40, cycles: 2, phase: 4.5, hw: 38, hwVar: 12, hwCycles: 3, hwPhase: 4.1, color: BLUE }
+  ];
+  const edgeY = (r, x, side) =>
+    waveY(x, r.y0, r.amp, r.cycles, r.phase) +
+    side * (r.hw + r.hwVar * Math.sin((x / W) * Math.PI * 2 * r.hwCycles + r.hwPhase));
+  const strokeEdge = (r, side, off, style, width) => {
+    ctx.beginPath();
+    ctx.moveTo(0, edgeY(r, 0, side) + off);
+    for (let x = 8; x <= W; x += 8) ctx.lineTo(x, edgeY(r, x, side) + off);
+    ctx.strokeStyle = style;
+    ctx.lineWidth = width;
+    ctx.stroke();
+  };
+  for (const r of ribbons) {
+    ctx.beginPath();
+    ctx.moveTo(0, edgeY(r, 0, -1));
+    for (let x = 8; x <= W; x += 8) ctx.lineTo(x, edgeY(r, x, -1));
+    for (let x = W; x >= 0; x -= 8) ctx.lineTo(x, edgeY(r, x, 1));
+    ctx.closePath();
+    ctx.fillStyle = r.color;
+    ctx.fill();
+    // slightly darker seam curve along each bonded edge (debossed)
+    strokeEdge(r, -1, 0, SEAM, 3);
+    strokeEdge(r, 1, 0, SEAM, 3);
+    // thin gold trophy accent hugging the lower edge
+    strokeEdge(r, 1, 7, GOLD, 3);
+  }
+
+  // Tri-color triangle motifs at the four panel centers — the three host
+  // colors converging, gold-outlined, on a small white roundel so the motif
+  // reads on any background.
+  const motifY = [200, 322, 196, 322];
+  const motifCols = [RED, GREEN, BLUE];
+  for (let i = 0; i < 4; i++) {
+    const cx = W * (0.125 + 0.25 * i);
+    const cy = motifY[i];
+    const rot = i * 0.7; // varied spin per motif — reinforces rotation readability
+    const R = 22;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R + 5, 0, Math.PI * 2);
+    ctx.fillStyle = WHITE;
+    ctx.fill();
+    const px = [];
+    const py = [];
+    for (let k = 0; k < 3; k++) {
+      const a = rot + (k * 2 * Math.PI) / 3;
+      px.push(cx + R * Math.sin(a));
+      py.push(cy - R * Math.cos(a));
+    }
+    for (let k = 0; k < 3; k++) {
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(px[k], py[k]);
+      ctx.lineTo(px[(k + 1) % 3], py[(k + 1) % 3]);
+      ctx.closePath();
+      ctx.fillStyle = motifCols[k];
+      ctx.fill();
+    }
+    ctx.beginPath();
+    ctx.moveTo(px[0], py[0]);
+    ctx.lineTo(px[1], py[1]);
+    ctx.lineTo(px[2], py[2]);
+    ctx.closePath();
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+  }
+
+  // Debossed micro-texture: faint speckle from a tiny seeded LCG (client
+  // visual, but deterministic anyway — every load renders the identical
+  // ball). Kept out of the pole bands.
+  let seed = 0x51ab;
+  const rand = () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+    return seed / 0x7fffffff;
+  };
+  for (let i = 0; i < 2600; i++) {
+    const x = rand() * W;
+    const y = 56 + rand() * (H - 112);
+    const s = rand() < 0.5 ? 1 : 2;
+    ctx.fillStyle = i % 2 ? 'rgba(0,0,0,0.045)' : 'rgba(255,255,255,0.06)';
+    ctx.fillRect(x | 0, y | 0, s, s);
+  }
+
+  const tex = new CanvasTexture(canvas);
+  tex.colorSpace = SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// ---- mode plumbing ---------------------------------------------------------
+// Textures build lazily (document access stays inside functions — this module
+// must import cleanly in plain Node) and cache per mode for the session.
+const TEXTURE_BUILDERS = { beach: makeGoreTexture, soccer: makeTriondaTexture };
+const _modeTextures = {};
+
+function getModeTexture(mode) {
+  let tex = _modeTextures[mode];
+  if (!tex) {
+    tex = TEXTURE_BUILDERS[mode]();
+    _modeTextures[mode] = tex;
+  }
+  return tex;
+}
+
+// Per-mode material response: the beach ball is soft vinyl, the Trionda a
+// glossier thermally-bonded shell. Both keep clearcoat AND sheen non-zero so
+// a mode swap only updates scalar uniforms — never a shader recompile (the
+// wet-sheen onBeforeCompile program is shared by both looks).
+const MODE_LOOK = {
+  beach: { roughness: 0.45, clearcoat: 0.55, clearcoatRoughness: 0.32, sheen: 0.35 },
+  soccer: { roughness: 0.34, clearcoat: 0.7, clearcoatRoughness: 0.2, sheen: 0.12 }
+};
+
+// Unknown/absent modes coerce to DEFAULT_BALL_MODE (a mode must exist in BOTH
+// BALL_MODES and this file's skin tables to be renderable).
+function normalizeMode(mode) {
+  return BALL_MODES[mode] && TEXTURE_BUILDERS[mode] && MODE_LOOK[mode] ? mode : DEFAULT_BALL_MODE;
+}
+
+export function createBallMesh(mode = DEFAULT_BALL_MODE) {
+  let curMode = normalizeMode(mode);
   // Shared uniform handles — bound into the compiled program in
   // onBeforeCompile, driven from update(). Works no matter when the material
   // actually compiles.
@@ -150,13 +330,14 @@ export function createBallMesh() {
     uWaterY: { value: WATER.level }
   };
 
+  const look0 = MODE_LOOK[curMode];
   const material = new MeshPhysicalMaterial({
-    map: makeGoreTexture(),
-    roughness: 0.45,
+    map: getModeTexture(curMode),
+    roughness: look0.roughness,
     metalness: 0,
-    clearcoat: 0.55,          // slight clearcoat — vinyl, not showroom lacquer
-    clearcoatRoughness: 0.32,
-    sheen: 0.35,
+    clearcoat: look0.clearcoat, // slight clearcoat — sporting gloss, not showroom lacquer
+    clearcoatRoughness: look0.clearcoatRoughness,
+    sheen: look0.sheen,
     sheenRoughness: 0.6,
     sheenColor: 0xffffff
   });
@@ -185,6 +366,22 @@ export function createBallMesh() {
   const root = new Group();
   root.name = 'ball';
   root.add(sphere);
+
+  // Live mode swap (conductor calls this when host MATCH SETTINGS change).
+  // Texture + material response only: squash/spin/wet state carries straight
+  // across and the update() contract below is untouched.
+  root.setMode = function setMode(next) {
+    const m = normalizeMode(next);
+    if (m === curMode) return root;
+    curMode = m;
+    const look = MODE_LOOK[m];
+    material.map = getModeTexture(m); // both maps defined ⇒ no recompile
+    material.roughness = look.roughness;
+    material.clearcoat = look.clearcoat;
+    material.clearcoatRoughness = look.clearcoatRoughness;
+    material.sheen = look.sheen;
+    return root;
+  };
 
   // ---- per-instance state (closure — a second ball must not share these) --
   const prevPos = new Vector3();

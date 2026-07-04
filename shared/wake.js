@@ -192,6 +192,41 @@ export class WakeField {
     this._mean = 0;
   }
 
+  // --- V4 replay support: complete solver-state capture ---------------------
+  // The ENTIRE evolving state of the solver is the two leapfrog sheets over the
+  // extended domain plus the k = 0 mean accumulator — everything else (mask,
+  // neighbor tables, cell metrics) is immutable module data shared by every
+  // instance. snapshotInto/restoreFrom copy exactly that, so a restored field
+  // re-steps bit-identically to the original from the captured moment. `data`
+  // is derived (the arena window republished after every step) and is rebuilt
+  // on restore. No behavior change to the solver; no allocation here — buffers
+  // come from makeSnapshotBuffer(), allocated once by the caller.
+
+  static makeSnapshotBuffer() {
+    return { cur: new Float32Array(CELLS), prev: new Float32Array(CELLS), mean: 0 };
+  }
+
+  snapshotInto(target) {
+    if (target.cur.length !== CELLS || target.prev.length !== CELLS) {
+      throw new Error('wake.snapshotInto: size mismatch — use WakeField.makeSnapshotBuffer()');
+    }
+    target.cur.set(this._cur);
+    target.prev.set(this._prev);
+    target.mean = this._mean;
+    return target;
+  }
+
+  restoreFrom(source) {
+    if (source.cur.length !== CELLS || source.prev.length !== CELLS) {
+      throw new Error('wake.restoreFrom: size mismatch — use WakeField.makeSnapshotBuffer()');
+    }
+    this._cur.set(source.cur);
+    this._prev.set(source.prev);
+    this._mean = source.mean;
+    this.data.set(this._curWin); // republish the arena window from the restored sheet
+    return this;
+  }
+
   // Height injection: stamp a cosine-falloff bump (full `amount` at the center,
   // 0 at `radius`) into BOTH leapfrog sheets — a pure displacement with zero
   // initial field velocity, the classic pebble-drop initial condition. A one-

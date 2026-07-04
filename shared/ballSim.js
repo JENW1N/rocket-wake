@@ -1,10 +1,16 @@
-// Rocket Wake — shared beach-ball simulation (DESIGN.md §6).
+// Rocket Wake — shared ball simulation (DESIGN.md §6).
 // Deterministic: time is env.t (sim seconds), no wall clock, no Math.random.
 // Runs every tick on the server and every predicted tick on the client — zero
 // per-call allocation; all temporaries live at module scope.
+//
+// V4 ball modes: BALL in constants.js is the beach-ball BASE; BALL_MODES overlays
+// feel deltas per selectable mode (default 'soccer' — Rocket League feel). Effective
+// params are resolved ONCE per mode at module load (frozen cache below); the state
+// carries only the wire-safe mode string. Radius/mass ALWAYS come from BALL
+// (hitbox fairness — the scratch body and inertia stay mode-independent).
 
 import { Vector3 } from 'three';
-import { GRAVITY, BALL, ARENA, WAKE } from './constants.js';
+import { GRAVITY, BALL, BALL_MODES, DEFAULT_BALL_MODE, ARENA, WAKE } from './constants.js';
 import { collideArena } from './physics.js';
 
 const _spin = new Vector3();
@@ -43,6 +49,35 @@ const FLOAT_DAMP = 34;             // s⁻¹ — ≥ 2·√FLOAT_SPRING ⇒ over
 // discrete check at 60 Hz: z² − (2 − C·dt)·z + (1 − C·dt + K·dt²) has real roots
 // 0.83/0.60 ∈ (0,1) — monotone settle, no rest jitter, ~0.1 s time constant.
 
+// --- V4 mode cache -----------------------------------------------------------
+// Effective params = { ...BALL, ...BALL_MODES[mode] }, resolved ONCE here at
+// module load into frozen per-mode objects — stepBall does a single property
+// lookup per call, never a spread. The objects double as collideOBBSphere opts
+// (physics.js reads restitution/hitElasticity/carryFactor/loftCarry/spinPickup/
+// maxSpin/ccdMinSpeed from opts with BALL fallbacks). floatDamp is derived: the
+// V3 float-spring damping scales with the mode's buoyDamp relative to the beach
+// base, so 'beach' resolves to exactly FLOAT_DAMP (ratio 1 — bit-identical) and
+// heavier modes settle harder in the water. Soccer: 34·(2.0/1.6) = 42.5 s⁻¹ —
+// still overdamped at 60 Hz (roots 0.887/0.404 ∈ (0,1), monotone settle).
+const MODE_PARAMS = Object.create(null);
+for (const key of Object.keys(BALL_MODES)) {
+  const p = { ...BALL, ...BALL_MODES[key] };
+  p.floatDamp = FLOAT_DAMP * (p.buoyDamp / BALL.buoyDamp);
+  MODE_PARAMS[key] = Object.freeze(p);
+}
+
+// Wire-safe mode resolution: any value that is not a BALL_MODES key (bad client
+// config, legacy state, undefined) falls back to the default mode.
+export function resolveBallMode(mode) {
+  return typeof mode === 'string' && MODE_PARAMS[mode] !== undefined ? mode : DEFAULT_BALL_MODE;
+}
+
+// Frozen effective params for a mode (cached — always the SAME object per mode,
+// safe to hold and to pass as collideOBBSphere opts every tick without allocating).
+export function getBallParams(mode) {
+  return MODE_PARAMS[resolveBallMode(mode)];
+}
+
 // Scratch physics body (per shared/physics.js body shape) reused for collideArena.
 // Ball state itself stays minimal/plain ({ pos, vel, spin }) per the contract.
 const _body = {
@@ -56,8 +91,9 @@ const _body = {
   invInertia: { x: 1 / BALL_INERTIA, y: 1 / BALL_INERTIA, z: 1 / BALL_INERTIA }
 };
 
-export function createBallState() {
+export function createBallState(mode = DEFAULT_BALL_MODE) {
   return {
+    mode: resolveBallMode(mode), // wire-safe string; stepBall resolves params from it
     pos: { x: 0, y: BALL.spawnHeight, z: 0 },
     vel: { x: 0, y: 0, z: 0 },
     spin: { x: 0, y: 0, z: 0 }
@@ -66,6 +102,9 @@ export function createBallState() {
 
 // env: { waves, wake, t }. Mutates state in place and returns it.
 export function stepBall(state, env, dt) {
+  // Resolved mode params (one lookup — the cache objects are frozen module-level).
+  // Legacy states without a mode field run the default mode.
+  const P = MODE_PARAMS[state.mode] ?? MODE_PARAMS[DEFAULT_BALL_MODE];
   const p = state.pos;
   const v = state.vel;
   const s = state.spin;
@@ -76,7 +115,7 @@ export function stepBall(state, env, dt) {
   // surface on the float spring. wasAbove also gates the impact detection below.
   const waterY =
     env.waves.height(p.x, p.z, env.t) + (env.wake ? env.wake.sample(p.x, p.z) : 0);
-  const floatY0 = waterY + BALL.restFloatFrac * BALL.radius;
+  const floatY0 = waterY + P.restFloatFrac * BALL.radius;
   const wasAbove = p.y >= floatY0;
 
   // --- accelerations ---
@@ -86,29 +125,31 @@ export function stepBall(state, env, dt) {
   if (wasAbove) {
     // V2: floaty hang time while airborne (a bounce parked exactly AT floatY counts
     // as airborne — >= — so the spring damper never eats a departing rebound).
-    ay = -GRAVITY * BALL.gravityScale;
+    ay = -GRAVITY * P.gravityScale;
   } else {
     // Surface ride: strong overdamped spring toward floatY REPLACES gravity (the
     // spring is net buoyancy-minus-weight, zero at equilibrium — so the rest height
     // is exactly restFloatFrac·r with no sag and no bounce jitter, and a boat
     // pressing it down is shoved back up smoothly, hard, and without overshoot).
-    ay = FLOAT_SPRING * (floatY0 - p.y) - FLOAT_DAMP * v.y;
+    // floatDamp = FLOAT_DAMP scaled by the mode's buoyDamp (see the mode cache).
+    ay = FLOAT_SPRING * (floatY0 - p.y) - P.floatDamp * v.y;
   }
 
-  // Quadratic drag (single air/water coefficient — tuned high for a big light ball).
+  // Quadratic drag (single air/water coefficient — per mode: the beach ball is
+  // draggy and floaty, the soccer ball carries its speed).
   const speed = Math.hypot(v.x, v.y, v.z);
   if (speed > 1e-9) {
-    const q = BALL.dragQuad * speed;
+    const q = P.dragQuad * speed;
     ax -= q * v.x;
     ay -= q * v.y;
     az -= q * v.z;
   }
 
-  // Magnus lift: BALL.magnus · (spin × vel). Perpendicular to velocity, so it curves
+  // Magnus lift: magnus · (spin × vel). Perpendicular to velocity, so it curves
   // the path without adding energy — glancing hits arc.
   _spin.set(s.x, s.y, s.z);
   _vel.set(v.x, v.y, v.z);
-  _magnus.crossVectors(_spin, _vel).multiplyScalar(BALL.magnus);
+  _magnus.crossVectors(_spin, _vel).multiplyScalar(P.magnus);
   ax += _magnus.x;
   ay += _magnus.y;
   az += _magnus.z;
@@ -122,7 +163,7 @@ export function stepBall(state, env, dt) {
   p.z += v.z * dt;
 
   // Spin decay (exponential — stable for any dt).
-  const sd = Math.exp(-BALL.spinDamp * dt);
+  const sd = Math.exp(-P.spinDamp * dt);
   s.x *= sd;
   s.y *= sd;
   s.z *= sd;
@@ -139,7 +180,7 @@ export function stepBall(state, env, dt) {
 
   // Keep physics' positional resolution; the ball owns its velocity/spin response
   // (collideArena's internal bounce impulse is boat-tuned, so we rebuild the response
-  // from the pre-contact velocity with BALL.restitution + friction spin pickup).
+  // from the pre-contact velocity with the mode's restitution + friction spin pickup).
   p.x = b.pos.x; p.y = b.pos.y; p.z = b.pos.z;
 
   if (contact) {
@@ -148,7 +189,7 @@ export function stepBall(state, env, dt) {
     if (vn < 0) {
       // Split into normal + tangential parts; reflect the normal part.
       _vt.copy(_vPre).addScaledVector(_n, -vn);
-      const bounce = -BALL.restitution * vn;
+      const bounce = -P.restitution * vn;
       v.x = _vt.x + _n.x * bounce;
       v.y = _vt.y + _n.y * bounce;
       v.z = _vt.z + _n.z * bounce;
@@ -162,7 +203,7 @@ export function stepBall(state, env, dt) {
         // No-slip capture impulse for a hollow sphere: solving
         // Δslip = −(1 + m·r²/I)·j_t with m·r²/I = 3/2 gives j_t = 0.4·|slip|
         // (velocity units — impulse per unit mass), Coulomb-capped by μ·j_n.
-        const jn = -(1 + BALL.restitution) * vn;
+        const jn = -(1 + P.restitution) * vn;
         const jt = Math.min(0.4 * slipLen, WALL_FRICTION * jn);
         if (jt > 0) {
           _tan.copy(_slip).multiplyScalar(1 / slipLen);
@@ -184,7 +225,7 @@ export function stepBall(state, env, dt) {
   // pre-step sample above was taken at the old position).
   const waterY1 =
     env.waves.height(p.x, p.z, env.t) + (env.wake ? env.wake.sample(p.x, p.z) : 0);
-  const floatY1 = waterY1 + BALL.restFloatFrac * BALL.radius;
+  const floatY1 = waterY1 + P.restFloatFrac * BALL.radius;
   let splash = 0; // strongest downward impact speed this tick → wake injection
 
   if (wasAbove && v.y < 0 && p.y <= floatY1) {
@@ -196,7 +237,7 @@ export function stepBall(state, env, dt) {
       // Crest skim (V2 rule, unchanged): shallow and fast ⇒ skip off the surface.
       // Vertical component reflects with skimRestitution (< 1: energy lost), and
       // the ball is set back onto the surface so it never bites the water.
-      v.y = down * BALL.skimRestitution;
+      v.y = down * P.skimRestitution;
       p.y = waterY1 + BALL.radius;
     } else if (down > BOUNCE_MIN_SPEED) {
       // Springy surface bounce (V3): a dropped beach ball BOUNCES off water a
@@ -213,7 +254,7 @@ export function stepBall(state, env, dt) {
   // a third of the ball. v.y is only zeroed (never reflected): the float spring,
   // loaded by a full (restFloat − maxPress)·r of compression, pops it back out
   // smoothly with no rebound chatter against the hull above.
-  const minY = waterY1 + BALL.maxPressFrac * BALL.radius;
+  const minY = waterY1 + P.maxPressFrac * BALL.radius;
   if (p.y < minY) {
     p.y = minY;
     if (v.y < 0) {
@@ -230,13 +271,13 @@ export function stepBall(state, env, dt) {
 
   // --- clamps ---
   const sp2 = v.x * v.x + v.y * v.y + v.z * v.z;
-  if (sp2 > BALL.maxSpeed * BALL.maxSpeed) {
-    const k = BALL.maxSpeed / Math.sqrt(sp2);
+  if (sp2 > P.maxSpeed * P.maxSpeed) {
+    const k = P.maxSpeed / Math.sqrt(sp2);
     v.x *= k; v.y *= k; v.z *= k;
   }
   const sn2 = s.x * s.x + s.y * s.y + s.z * s.z;
-  if (sn2 > BALL.maxSpin * BALL.maxSpin) {
-    const k = BALL.maxSpin / Math.sqrt(sn2);
+  if (sn2 > P.maxSpin * P.maxSpin) {
+    const k = P.maxSpin / Math.sqrt(sn2);
     s.x *= k; s.y *= k; s.z *= k;
   }
 

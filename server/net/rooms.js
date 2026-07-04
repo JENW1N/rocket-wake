@@ -6,7 +6,7 @@
 // and input messages are rate-limited per client before they reach the sim.
 
 import crypto from 'node:crypto';
-import { AI, BOATS, MATCH, NET, TICK_RATE, WAVES } from '../../shared/constants.js';
+import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, MATCH, NET, TICK_RATE, WAVES } from '../../shared/constants.js';
 import { MSG, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { Simulation } from '../game/simulation.js';
 
@@ -88,7 +88,8 @@ export class Room {
       botsOrange: 0,
       botSkill: 'medium',
       matchLength: MATCH.lengthSeconds,
-      waveIntensity: 1
+      waveIntensity: 1,
+      ballMode: DEFAULT_BALL_MODE
     };
 
     this.players = new Map();     // playerId → player record (connected + reconnect-pending humans)
@@ -403,6 +404,15 @@ export class Room {
         changed = true;
       }
     }
+    if ('ballMode' in msg && typeof msg.ballMode === 'string' &&
+        Object.hasOwn(BALL_MODES, msg.ballMode) && msg.ballMode !== s.ballMode) {
+      s.ballMode = msg.ballMode;
+      // Ball mode is physics too (waveIntensity precedent): rebuild NOW so the
+      // warmup ball already plays the new mode, and the settings object riding
+      // every welcome/lobby broadcast lets clients resolve the same mode.
+      this._rebuildSim();
+      changed = true;
+    }
     if (changed) this._syncBots();
     return changed;
   }
@@ -449,7 +459,8 @@ export class Room {
       waveIntensity: this.settings.waveIntensity,
       matchSettings: {
         matchLength: this.settings.matchLength,
-        botSkill: this.settings.botSkill
+        botSkill: this.settings.botSkill,
+        ballMode: this.settings.ballMode
       },
       // Carry the tick counter across rebuilds: snapshot ticks / pong sim time must
       // never regress or clients drop every snap until the new epoch catches up.

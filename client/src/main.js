@@ -122,7 +122,10 @@ const WALL_SPLASH_COOLDOWN = 1.3; // s per probe
 const EXCITE_TAU = 2.0; // goal eruption decays over ~6 s
 const EXCITE_TEAM_HOLD = 6; // scoring team's banks stay hot this long (s)
 const EXCITE_TOUCH_POP = 0.35; // small pop on ball touches
-const TOUCH_DV = 6; // ball Δv in one frame that reads as a touch (m/s)
+// Ball Δv in one frame that reads as a touch (m/s). A floor, not a match to any
+// one mode: soccer's punchier impulses (hitElasticity 1.6 vs beach 1.45) clear
+// it MORE often, which is the point — crowd pops on meaningful touches.
+const TOUCH_DV = 6;
 const WAVE_GAP_MIN = 22; // stadium-wave scheduling during quiet play (s)
 const WAVE_GAP_MAX = 45;
 const WAVE_DURATION = 9;
@@ -265,6 +268,8 @@ function boot() {
   }
   applyArenaPalette();
 
+  // Built at DEFAULT_BALL_MODE — welcome/lobby settings.ballMode call setMode
+  // below (textures cache per mode, so the swap never redraws a canvas).
   const ballMesh = createBallMesh();
   scene.add(ballMesh);
 
@@ -290,7 +295,7 @@ function boot() {
     const extra = vertHalf - BALL.radius;
     if (extra <= 0) return; // squashed flatter than the sphere — adds no depth
     const p = ballMesh.position;
-    const surf = waves.height(p.x, p.z, t) + predictor.wake.sample(p.x, p.z);
+    const surf = waves.height(p.x, p.z, t) + frameWake.sample(p.x, p.z);
     const dip = surf - (p.y - vertHalf); // how far the bulge pierces the surface
     if (dip <= 0) return;                // bulge stays clear of the water
     p.y += dip < extra ? dip : extra;    // cap: never above the physics bottom
@@ -384,8 +389,19 @@ function boot() {
   const hud = new HUD(uiRoot);
   const scoreboard = new Scoreboard(uiRoot);
 
-  // --- goal replay (V2 §7) — hud provides showReplay/hideReplay ------------------
-  const replay = createReplay({ hud });
+  // --- goal replay (V2 §7; V4 true-water re-sim) ---------------------------------
+  // hud provides showReplay/hideReplay. `wake` hands the replay the LIVE field to
+  // snapshot from (pure reads — snapshotInto never mutates it); boatTypeFor
+  // resolves BOATS deposit stats for replayed hulls (roster is authoritative;
+  // the own boat can predate its roster entry right after connect).
+  const replay = createReplay({
+    hud,
+    wake: predictor.wake,
+    boatTypeFor: (id) => {
+      const e = roster.get(id);
+      return e ? e.boat : id === net.id ? ownType : null;
+    }
+  });
   // Reused wrapper so effects can track boats/splashes during replay playback
   // (renderStates shape: effects only reads own/remotes).
   const replayRemotes = [];
@@ -480,6 +496,12 @@ function boot() {
   const boatGroups = new Map(); // id → THREE.Group (the shape effects.js consumes)
   let frameStamp = 0;
   let frameT = 0; // render-frame world time — upsertRig samples the surface with it
+  // Wake field the CURRENT frame renders with (V4): the replay's re-simulated
+  // goal-window field while a replay with a restored capture owns the frame,
+  // else the live local field. EVERY render-side surface sample — water mesh,
+  // arena bobbing, waterline lock, ball squash lift, wall splash probes — reads
+  // this one variable so the visible water and everything riding it agree.
+  let frameWake = predictor.wake;
   const staleRigIds = [];
 
   function destroyRig(id) {
@@ -517,7 +539,7 @@ function boot() {
     // hull/wave clipping from interp delay and smoothing offsets; corrections
     // beyond the cap (real jumps/launches) still read fully.
     if ((r.flags | 0) & BOAT_FLAGS.ON_WATER) {
-      const surf = waves.height(r.pos.x, r.pos.z, frameT) + predictor.wake.sample(r.pos.x, r.pos.z);
+      const surf = waves.height(r.pos.x, r.pos.z, frameT) + frameWake.sample(r.pos.x, r.pos.z);
       let dy = surf + WATERLINE_REST[type] - r.pos.y;
       if (dy > WATERLINE_LOCK_MAX) dy = WATERLINE_LOCK_MAX;
       else if (dy < -WATERLINE_LOCK_MAX) dy = -WATERLINE_LOCK_MAX;
@@ -649,6 +671,10 @@ function boot() {
   net.on('welcome', (w) => {
     welcomed = true;
     everConnected = true;
+    // Ball skin follows the room's mode (V4); the predictor's own welcome
+    // handler picks up the matching physics params. setMode normalizes
+    // unknown/absent modes to DEFAULT_BALL_MODE — same coercion as prediction.
+    ballMesh.setMode(w.settings ? w.settings.ballMode : undefined);
     if (w.lobby) {
       if (Array.isArray(w.lobby.players)) applyPlayers(w.lobby.players);
       if (typeof w.lobby.phase === 'string') lobbyPhase = w.lobby.phase;
@@ -665,6 +691,9 @@ function boot() {
 
   net.on('lobby', (msg) => {
     if (Array.isArray(msg.players)) applyPlayers(msg.players);
+    // Host flipped the Ball setting (V4): reskin live. Settings-less lobby
+    // rebroadcasts (X3 ping refreshes) leave the current mode alone.
+    if (msg.settings) ballMesh.setMode(msg.settings.ballMode);
     if (typeof msg.phase === 'string') lobbyPhase = msg.phase;
     // 'lobby' = back to warmup; any other phase while matchOver = an instant
     // rematch ('over' → 'countdown' never passes through 'lobby') — either way the
@@ -1108,7 +1137,7 @@ function boot() {
       }
       const px = WALL_PROBES[i][0];
       const pz = WALL_PROBES[i][1];
-      const h = waves.height(px, pz, t) + predictor.wake.sample(px, pz);
+      const h = waves.height(px, pz, t) + frameWake.sample(px, pz);
       if (h > WALL_SPLASH_THRESH) {
         _v1.set(px, h, pz);
         effects.splashAt(_v1, Math.min(0.3 + (h - WALL_SPLASH_THRESH) * 2.2, 2));
@@ -1136,6 +1165,12 @@ function boot() {
 
     // Goal replay (V2 §7): while active it owns the camera AND the rendered world.
     const replayOwns = replay.update(dt, camera);
+
+    // V4 true replay water: while the replay owns the frame (and restored a
+    // wake capture) every surface consumer this frame renders the re-simulated
+    // goal-window field. The live field keeps stepping in fixedStep untouched;
+    // the getter goes null on exit, swapping everything back in one frame.
+    frameWake = replay.wakeField || predictor.wake;
 
     // Boats: create/update/destroy by id — live prediction or the replay timeline.
     frameStamp++;
@@ -1176,8 +1211,8 @@ function boot() {
     }
 
     updateMood(dt, res);
-    arena.update(t, res.padMask, mood, waves, predictor.wake);
-    water.update(t, predictor.wake, sky.sunDir);
+    arena.update(t, res.padMask, mood, waves, frameWake);
+    water.update(t, frameWake, sky.sunDir);
     sky.update(t);
     effects.update(dt, replayOwns ? replayStates : res, boatGroups);
     updateWallSplashes(dt, t);
