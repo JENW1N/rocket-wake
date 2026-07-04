@@ -584,6 +584,8 @@ function boot() {
   // landing page reaches the server (rename = reconnect; hello carries it).
   const menu = createMenu({
     garageState: { boat: playerBoat, style: playerStyle },
+    onGarageView: (open) => ensureMenuScene().setView(open ? 'garage' : 'home'),
+    onOptions: () => pauseMenu.toggle(),
     onGarage: (patch) => {
       // V6 §2: garage changes — live splash-preview + persist + ride the wire.
       if (patch.boat && BOATS[patch.boat]) {

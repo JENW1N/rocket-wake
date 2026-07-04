@@ -117,15 +117,29 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
     }
   }
 
-  // --- camera: slow drift orbit around the hero --------------------------------
+  // --- camera: two views (V6, John) ---------------------------------------------
+  // 'home': wide RL-lobby drift, hero right-of-center clear of the left rail.
+  // 'garage': dollied close, low, slow — the showroom shot. Radius/height/target
+  // ease between views so GARAGE feels like a camera move, not a cut.
   let camT = 0;
-  function placeCamera() {
-    const a = Math.PI * 0.15 + Math.sin(camT * 0.05) * 0.28;   // lazy sway, never a full orbit
-    const r = 11.5;
-    camera.position.set(Math.sin(a) * r, 2.6 + Math.sin(camT * 0.11) * 0.35, Math.cos(a) * r);
-    // Look PAST the hero to its left: the V5 menu column owns screen-center, so
-    // the fleet composes into the right third (Concept A framing).
-    camera.lookAt(-4.6, 0.7, -1.2);
+  let view = 'home';
+  const camCur = { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 };
+  const CAM_VIEWS = {
+    home:   { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 },
+    garage: { r: 6.2,  h: 1.5, tx: 0.4, ty: 0.55, tz: 0 }
+  };
+  function setView(v) { view = CAM_VIEWS[v] ? v : 'home'; }
+  function placeCamera(dt) {
+    const tgt = CAM_VIEWS[view];
+    const k = Math.min(1, dt * 3.2);
+    camCur.r += (tgt.r - camCur.r) * k;
+    camCur.h += (tgt.h - camCur.h) * k;
+    camCur.tx += (tgt.tx - camCur.tx) * k;
+    camCur.ty += (tgt.ty - camCur.ty) * k;
+    const sway = view === 'garage' ? 0.12 : 0.28;
+    const a = Math.PI * 0.15 + Math.sin(camT * 0.05) * sway;
+    camera.position.set(Math.sin(a) * camCur.r, camCur.h + Math.sin(camT * 0.11) * 0.3, Math.cos(a) * camCur.r);
+    camera.lookAt(camCur.tx, camCur.ty, camCur.tz);
   }
 
   let simT = 0;
@@ -171,7 +185,7 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
 
     water.update(simT, wake, sky.sunDir);
     effects.update?.(dt, null, null);
-    placeCamera();
+    placeCamera(dt);
   }
 
   function onResize(w, h) {
@@ -186,5 +200,5 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
     ambient?.dispose?.();
   }
 
-  return { scene, camera, setBoat, setStyle, setParty, onResize, update, dispose };
+  return { scene, camera, setBoat, setStyle, setParty, setView, onResize, update, dispose };
 }

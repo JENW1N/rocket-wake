@@ -70,6 +70,8 @@ export function createMenu({
   onAuth,
   onCancelQueue,
   onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
+  onGarageView,      // V6 §1: (open: bool) — garage screen toggled (camera dolly)
+  onOptions,         // opens the settings overlay
   garageState = null // { boat, style } initial selection
 } = {}) {
   if (!root) throw new Error('createMenu: root element required');
@@ -99,17 +101,69 @@ export function createMenu({
   const inner = el('div', 'rw-menu-inner');
   overlay.appendChild(inner);
 
-  // logo — reuses the wordmark styling, super-sized + gently bobbing
-  const head = el('header', 'rw-menu-head');
-  const h1 = el('h1', 'rw-wordmark rw-menu-logo');
+  // V6 (John): RL home — small wordmark top-left, LEFT button rail, the sunset
+  // lobby scene fully in view. The old centered card is gone; sub-screens
+  // (garage / profile) dock left so the boat stays visible.
+  const head = el('header', 'rw-menu-head rw-menu-head-corner');
+  const h1 = el('h1', 'rw-wordmark rw-menu-logo-sm');
   h1.append(el('span', 'rw-wordmark-a', 'Rocket'), el('span', 'rw-wordmark-b', ' Wake'));
   head.appendChild(h1);
-  head.appendChild(el('p', 'rw-tagline', 'multiplayer boat soccer'));
-  head.appendChild(el('div', 'rw-wavedivider'));
   inner.appendChild(head);
 
-  const card = el('div', 'rw-panel rw-menu-card');
+  const rail = el('nav', 'rw-rail');
+  inner.appendChild(rail);
+
+  // card survives as a hidden holder so existing update() references stay valid;
+  // its children are re-homed into the rail screens below.
+  const card = el('div', 'rw-hidden');
   inner.appendChild(card);
+
+  const railPlay = el('button', 'rw-rail-btn rw-rail-play');
+  railPlay.type = 'button';
+  railPlay.append(el('span', 'rw-rail-big', '▶ PLAY'), el('span', 'rw-rail-sub', 'hit the water'));
+  const railGarage = el('button', 'rw-rail-btn', '⚓ GARAGE');
+  railGarage.type = 'button';
+  const railProfile = el('button', 'rw-rail-btn', '👤 PROFILE');
+  railProfile.type = 'button';
+  const railOptions = el('button', 'rw-rail-btn', '⚙ OPTIONS');
+  railOptions.type = 'button';
+  rail.append(railPlay, railGarage, railProfile, railOptions);
+
+  const garageScreen = el('div', 'rw-screen rw-hidden');
+  const profileScreen = el('div', 'rw-screen rw-hidden');
+  inner.append(garageScreen, profileScreen);
+  const identity = el('div', 'rw-identity');
+  inner.appendChild(identity);
+
+  function closeScreens() {
+    garageScreen.classList.add('rw-hidden');
+    profileScreen.classList.add('rw-hidden');
+    rail.classList.remove('rw-hidden');
+    onGarageView?.(false);
+  }
+  const screenBack = (parent, label) => {
+    const b = el('button', 'rw-social-btn rw-screen-back', '‹ ' + label);
+    b.type = 'button';
+    b.addEventListener('click', closeScreens);
+    parent.appendChild(b);
+    return b;
+  };
+  railGarage.addEventListener('click', () => {
+    closeScreens();
+    rail.classList.add('rw-hidden');
+    garageScreen.classList.remove('rw-hidden');
+    onGarageView?.(true);
+  });
+  railProfile.addEventListener('click', () => {
+    closeScreens();
+    rail.classList.add('rw-hidden');
+    profileScreen.classList.remove('rw-hidden');
+  });
+  railOptions.addEventListener('click', () => onOptions?.());
+  screenBack(garageScreen, 'BACK');
+  screenBack(profileScreen, 'BACK');
+  garageScreen.appendChild(el('div', 'rw-social-title', 'GARAGE'));
+  profileScreen.appendChild(el('div', 'rw-social-title', 'PROFILE'));
 
   // ---- captain name -----------------------------------------------------------
   const nameWrap = el('div', 'rw-menu-namewrap');
@@ -120,13 +174,17 @@ export function createMenu({
   nameInput.placeholder = 'your name';
   nameInput.autocomplete = 'off';
   nameInput.spellcheck = false;
+  if (!settings.get('name')) {
+    // RL-style default identity: GuestXXXX until they register or rename (V6).
+    settings.set('name', 'Guest' + String(Math.floor(1000 + Math.random() * 9000)));
+  }
   nameInput.value = settings.get('name');
   nameInput.addEventListener('input', () => settings.set('name', nameInput.value));
   nameWrap.appendChild(nameInput);
-  card.appendChild(nameWrap);
+  profileScreen.appendChild(nameWrap);
 
   // ---- play panel ----------------------------------------------------------------
-  const playGrid = el('div', 'rw-menu-playgrid');
+  const playGrid = el('div', 'rw-menu-playgrid rw-hidden');
   card.appendChild(playGrid);
 
   // V6 §4 — pure RL flow: the home card carries ONE hero PLAY button; every
@@ -145,6 +203,7 @@ export function createMenu({
   wallHead.append(backBtn, el('span', 'rw-modewall-title', 'CHOOSE YOUR WATER'));
   wall.appendChild(wallHead);
   playHero.addEventListener('click', () => wall.classList.remove('rw-hidden'));
+  railPlay.addEventListener('click', () => { closeScreens(); wall.classList.remove('rw-hidden'); });
   backBtn.addEventListener('click', () => wall.classList.add('rw-hidden'));
 
   const freeBtn = el('button', 'rw-playbtn rw-modetile rw-modetile-wide');
@@ -289,7 +348,9 @@ export function createMenu({
     mark(finishBtns, g.style.f); mark(penBtns, g.style.pen); mark(engBtns, g.style.eng);
   }
   syncGarage();
-  card.appendChild(garage);
+  gBody.classList.remove('rw-hidden');
+  gHead.classList.add('rw-hidden');
+  garageScreen.appendChild(garage);
 
   const row2 = el('div', 'rw-modewall-row2');
   wall.appendChild(row2);
@@ -350,7 +411,7 @@ export function createMenu({
   sessionBtn.type = 'button';
   sessionBtn.addEventListener('click', () => openAuth());
   sessionRow.append(sessionText, sessionBtn);
-  card.appendChild(sessionRow);
+  profileScreen.appendChild(sessionRow);
 
   // ---- sign-in modal ------------------------------------------------------------------
   const authOverlay = el('div', 'rw-authmodal rw-hidden');
@@ -443,7 +504,17 @@ export function createMenu({
     }
   }
 
+  function renderIdentity() {
+    const name = state.session.authed
+      ? (state.profile?.name || state.session.name || settings.get('name'))
+      : settings.get('name');
+    identity.textContent = '';
+    const tag = state.session.authed ? '' : ' · guest';
+    identity.append(name + tag);
+  }
+
   function renderSession() {
+    renderIdentity();
     const authed = state.session.authed;
     segRanked.classList.toggle('rw-seg-locked', !authed);
     signinChip.classList.toggle('rw-hidden', authed);
