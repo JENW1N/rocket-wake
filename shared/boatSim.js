@@ -78,6 +78,8 @@ const DODGE_SIDE_SPEED_SCALE = 0.9;                // [1][2] side: ×(1 + 0.9·s
 const DODGE_BACK_SPEED_SCALE = 1.5;                // [1][2] anti-velocity: ×(1 + 1.5·s)
 const DODGE_LOW_SPEED = MOVE.maxSpeed * (100 / 2300); // [1] |vf| < 100 uu/s intent rule
 const DODGE_Z_DAMP = 0.35;                         // [2] FLIP_Z_DAMP_120 (per 120 Hz tick)
+const FLIP_CANCEL_KEEP = 0.45;  // V7.5: pitch ω kept per 60 Hz tick under full cancel stick
+const FLIP_RETORQUE = 20;       // V7.5: s⁻¹ pull back to the flip target when the cancel releases
 const DODGE_Z_DAMP_START = 0.15;                   // [2] FLIP_Z_DAMP_START (s into dodge)
 const DODGE_Z_DAMP_END = 0.21;                     // [2] FLIP_Z_DAMP_END (upward-kill end)
 
@@ -232,14 +234,26 @@ export function stepBoat(state, input, env, dt) {
   // blip near a crest can't keep refreshing the window mid-air.
   const peeledOff = wasOnSurface && !state.onSurface &&
     state.detachTicks === 0 && prevContactTicks >= MOVE.surfaceGraceTicks;
-  if (touching) {
+  // V7.5 (John: stationary backflips died): a hull RISING away from the surface
+  // — the jump climb itself, or a wave-top kiss with the nose held high — is not
+  // a landing. Grace contact only accumulates when the boat isn't separating, so
+  // a phantom two-tick kiss can't hand the jump back and swallow the dodge as a
+  // second first-jump.
+  const _sn = state.surfaceNormal;
+  const separating = body.vel.x * _sn.x + body.vel.y * _sn.y + body.vel.z * _sn.z > 1.0;
+  if (touching && !separating) {
     state.contactTicks += 1;
     if (state.contactTicks >= MOVE.surfaceGraceTicks) {
       state.hasJump = true;
       if (!peeledOff) {
         state.hasFlip = false;
         state.flipTimer = 0;
-        dodge.active = false; dodge.timer = 0; dodge.isStall = false;
+        // V7.5 (John: stationary backflips died): a spinning hull clipping a
+        // wave top mid-flip must not eat the dodge — only a SEATED landing
+        // (sustained contact) ends the flip phase early.
+        if (!dodge.active || state.contactTicks >= MOVE.surfaceGraceTicks * 3) {
+          dodge.active = false; dodge.timer = 0; dodge.isStall = false;
+        }
       }
     }
   } else {
@@ -372,20 +386,29 @@ export function stepBoat(state, input, env, dt) {
     body.vel.x += n.x * a; body.vel.y += n.y * a; body.vel.z += n.z * a;
   }
 
-  // Flip cancel (rule 4 + RL canon [2]): during any non-stall dodge, opposite
-  // pitch scales away ONLY the pitch component of the flip spin (RocketSim:
-  // pitchScale = 1 − |pitch| when the input opposes the flip's pitch torque).
-  // No front/back-dominance gate — a DIAGONAL flip cancels its pitch part while
-  // the side/roll part spins on, which is exactly what makes speed flips work.
-  // Pure side dodges have no pitch spin, so this is naturally a no-op there.
+  // Flip cancel V7.5 (John: "stagger, not lock") — the flip's pitch spin is
+  // TORQUE-DRIVEN for the whole 0.65 s phase, like RL:
+  //   • opposing pitch input damps the pitch component fast but FINITELY
+  //     (≈ halves per 60 Hz tick at full stick — a visible 3–4 tick stagger);
+  //   • release the cancel inside the phase and the flip torque pulls the spin
+  //     back toward the flip target — RL's cancel/resume, the thing that makes
+  //     half-flips, stalls and speed flips controllable.
+  // Only the PITCH component is touched: a diagonal flip's roll part spins on.
   if (dodge.active && !dodge.isStall) {
-    const wr = body.angVel.x * _right.x + body.angVel.y * _right.y + body.angVel.z * _right.z;
-    const cancel = wr >= 0 ? inPitch : -inPitch; // > 0 ⇔ input opposes the spin
-    if (cancel > 0) {
-      const k = Math.min(1, cancel) * wr;
-      body.angVel.x -= _right.x * k;
-      body.angVel.y -= _right.y * k;
-      body.angVel.z -= _right.z * k;
+    const targetR = (dodge.axis.x * _right.x + dodge.axis.y * _right.y + dodge.axis.z * _right.z) * MOVE.dodgeAngVel;
+    if (Math.abs(targetR) > EPS) {
+      const wr = body.angVel.x * _right.x + body.angVel.y * _right.y + body.angVel.z * _right.z;
+      const cancel = targetR >= 0 ? inPitch : -inPitch; // > 0 ⇔ input opposes the flip's pitch
+      let wrNew;
+      if (cancel > 0) {
+        wrNew = wr * Math.pow(FLIP_CANCEL_KEEP, dt * 60 * Math.min(1, cancel));
+      } else {
+        wrNew = wr + (targetR - wr) * Math.min(1, dt * FLIP_RETORQUE);
+      }
+      const dw = wrNew - wr;
+      body.angVel.x += _right.x * dw;
+      body.angVel.y += _right.y * dw;
+      body.angVel.z += _right.z * dw;
     }
   }
 
@@ -414,9 +437,17 @@ export function stepBoat(state, input, env, dt) {
       _t1.multiplyScalar(1 / fl);
       const vF = body.vel.x * _t1.x + body.vel.y * _t1.y + body.vel.z * _t1.z;
       // Throttle caps at the boat's own maxSpeed; boost may push past (to MOVE.maxSpeed).
+      // V7.5 RL-canon taper: RL's throttle force decays to ~zero approaching top
+      // speed (boost is the only way to gain up there) — full shove below 65% of
+      // maxSpeed, fading linearly to nothing at 100%. This is what makes the
+      // speed flip WORTH doing: its dodge impulse lands where throttle can't push.
       if ((inThrottle > 0 && vF < stats.maxSpeed) ||
           (inThrottle < 0 && vF > -stats.reverseSpeed)) {
-        const a = inThrottle * stats.throttleAccel * dt;
+        let taper = 1;
+        if (inThrottle > 0 && vF > 0) {
+          taper = Math.min(1, Math.max(0, (1 - vF / stats.maxSpeed) / 0.35));
+        }
+        const a = inThrottle * stats.throttleAccel * taper * dt;
         body.vel.x += _t1.x * a; body.vel.y += _t1.y * a; body.vel.z += _t1.z * a;
       }
       // Steering SETS the yaw rate about the surface normal, blended by speed.

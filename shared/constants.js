@@ -131,7 +131,7 @@ export const MOVE = {
   dodgeAngVel: 9.7,        // ~2π over the dodge duration
   dodgeDuration: 0.65,
   dodgeDeadzone: 0.35,
-  flipWindow: 1.5,
+  flipWindow: 1.25,        // V7.5: RL-canon dodge window (was 1.5)
   surfaceGraceTicks: 2,
   angDamp: 3.0,            // air angular damping when no input on an axis (per second)
   wallDriveMinSpeed: 12,

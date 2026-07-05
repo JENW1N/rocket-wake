@@ -330,14 +330,21 @@ describe('no third jump', () => {
 // ---------------------------------------------------------------------------
 
 describe('flip cancel', () => {
-  it('opposite pitch during a front dodge kills the pitch spin; neutral input keeps it', () => {
+  it('V7.5: opposite pitch STAGGERS the pitch spin down (no one-tick lock), and it resumes on release', () => {
     const env = makeEnv(0);
     const st = airborneState({ withFlip: true });
     step(st, env, IN({ jump: true, jumpPressed: true, pitch: -1 })); // front dodge
     expect(st.body.angVel.x).toBeCloseTo(MOVE.dodgeAngVel, 6);
-    step(st, env, IN({ pitch: 1 }));                                  // hold opposite pitch
-    expect(Math.abs(st.body.angVel.x)).toBeLessThan(1e-6);            // pitch rate killed
-    expect(st.dodge.active).toBe(true);                               // dodge itself continues
+    step(st, env, IN({ pitch: 1 }));                     // cancel tick 1
+    const after1 = Math.abs(st.body.angVel.x);
+    expect(after1).toBeGreaterThan(1);                   // NOT an instant lock…
+    expect(after1).toBeLessThan(MOVE.dodgeAngVel * 0.6); // …but clearly braking
+    for (let i = 0; i < 7; i++) step(st, env, IN({ pitch: 1 }));
+    expect(Math.abs(st.body.angVel.x)).toBeLessThan(0.1); // dead after ~8 ticks
+    expect(st.dodge.active).toBe(true);                   // dodge itself continues
+    // RELEASE inside the phase: the flip torque pulls the spin back (RL resume).
+    for (let i = 0; i < 8; i++) step(st, env, IN());
+    expect(st.body.angVel.x).toBeGreaterThan(MOVE.dodgeAngVel * 0.8);
 
     // Control: with no cancel input the dodge spin survives untouched.
     const env2 = makeEnv(0);
@@ -493,12 +500,12 @@ describe('flip cancel — pitch only (RL canon)', () => {
     const rollSpin0 = st.body.angVel.z; // roll part (about body fwd = +Z here)
     expect(st.body.angVel.x).toBeGreaterThan(1);
     expect(rollSpin0).toBeGreaterThan(1);
-    step(st, env, IN({ pitch: 1 })); // hold opposite pitch — canon cancel
+    for (let i = 0; i < 8; i++) step(st, env, IN({ pitch: 1 })); // hold the cancel (V7.5: staggered)
     // Pitch component dead, roll component alive — asserted about the BODY axes
-    // (the frame the canon rule speaks in; the hull rotated a tick meanwhile).
+    // (the frame the canon rule speaks in; the hull rotated meanwhile).
     const w = st.body.angVel;
-    expect(Math.abs(dot3(w, rightOf(st)))).toBeLessThan(1e-9);          // pitch rate gone
-    expect(dot3(w, fwdOf(st))).toBeCloseTo(rollSpin0, 6);               // roll spins on
+    expect(Math.abs(dot3(w, rightOf(st)))).toBeLessThan(0.1);           // pitch rate gone
+    expect(dot3(w, fwdOf(st))).toBeCloseTo(rollSpin0, 1);               // roll spins on
     expect(st.dodge.active).toBe(true); // the dodge itself continues
   });
 });
@@ -514,13 +521,17 @@ describe('half-flip (RL canon technique)', () => {
       let input;
       if (i === 0) {
         input = IN({ jump: true, jumpPressed: true, pitch: 1 }); // back dodge
-      } else if (cancelTicks === 0 && fwdOf(st).z > -0.995) {
-        input = IN(); // riding the backflip to within ~6° of a full 180°
-      } else if (cancelTicks < 3) {
+      } else if (cancelTicks === 0 && fwdOf(st).z > -0.88) {
+        input = IN(); // ride the backflip to ~28° short of 180° — the V7.5
+        // staggered cancel needs lead time, exactly like RL players give it
+      } else if (cancelTicks < 8) {
         cancelTicks += 1;
-        input = IN({ pitch: -1 }); // flip cancel: opposite pitch
+        input = IN({ pitch: -1 }); // flip cancel held: staggered brake
       } else {
-        input = IN({ roll: rollUpright(st) }); // air-roll 180° to upright
+        // V7.5: the cancel must stay HELD while the dodge phase lives, or the
+        // flip torque resumes — exactly how RL players ride a half-flip (stick
+        // held back while air-rolling).
+        input = IN({ pitch: st.dodge.active ? -1 : 0, roll: rollUpright(st) });
       }
       step(st, env, input);
       st.body.pos.y = 15; st.body.vel.y = 0; // pinned aloft (see coastAloft)
