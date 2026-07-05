@@ -279,8 +279,12 @@ export class Simulation {
       for (let i = 0; i < boats.length; i++) {
         const b = boats[i];
         if (b.state.demolished) continue;
-        const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, this._ballParams);
-        if (hit) this.ball.recordTouch(b, tick);
+        const fresh = tick - (b.ballContactTick ?? -9) > 1; // new touch, not a held one
+        const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, this._ballParams, fresh);
+        if (hit) {
+          b.ballContactTick = tick;
+          this.ball.recordTouch(b, tick);
+        }
       }
     }
 

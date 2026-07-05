@@ -308,7 +308,7 @@ function _obbSphereTest(boatBody, hx, hy, hz, bpx, bpy, bpz, spx, spy, spz, ball
 // tunable above is read via `opts.X ?? BALL.X`, extra keys are ignored, and the
 // absent `resolve` key means "resolve" (only an explicit false skips it). Defaults
 // remain the BALL base (beach) for backward compat when opts are omitted.
-export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, opts = _NO_OPTS) {
+export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, opts = _NO_OPTS, fresh = true) {
   const hx = halfExtents.x, hy = halfExtents.y, hz = halfExtents.z;
   const bp = boatBody.pos, sp = ballBody.pos;
   const bv = boatBody.vel, sv = ballBody.vel;
@@ -366,26 +366,27 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
       ballBody.pos.x += _osN.x * sB; ballBody.pos.y += _osN.y * sB; ballBody.pos.z += _osN.z * sB;
     }
 
-    // Dribble fix (John): the powered-touch extras (elasticity boost, velocity
-    // carry, loft) are for HITS, not touches. Gate them on the normal approach
-    // speed — under ~2.5 m/s a contact is a cushion (near-inelastic, no carry,
-    // no loft: the ball rides the deck like RL dribbling), ramping to the full
-    // powered touch by ~9 m/s. Pure deterministic math.
+    // V7.4 RL-canon touch model (research: smish.dev ball_simulation_3 +
+    // RLUtilities). Two parts, exactly like Rocket League:
+    //   1) the ENGINE contact is (near-)inelastic — soccer touchRestitution
+    //      ≈ 0, so the ball never bounces off the hull on its own;
+    //   2) a BALL-ONLY extra impulse m·|Δv|·s(|Δv|)·n̂ supplies the launch,
+    //      where n̂ is boat→ball with its VERTICAL flattened ×0.35 and the
+    //      forward component reduced ×0.35. Soft rolling touches push the
+    //      ball flat and gently (dribbles stay seated); fast closing hits
+    //      still explode off the hull. Newton's 3rd law is intentionally
+    //      violated (the boat feels nothing) — that's canon.
     const _apx = sv.x - bv.x, _apy = sv.y - bv.y, _apz = sv.z - bv.z;
     const approach = -(_apx * _osN.x + _apy * _osN.y + _apz * _osN.z);
-    let powerT = (approach - 3) / (14 - 3);   // full powered touch needs a REAL hit
+    let powerT = (approach - 3) / (14 - 3);   // deck-grip fade only (below)
     if (powerT < 0) powerT = 0; else if (powerT > 1) powerT = 1;
     powerT = powerT * powerT * (3 - 2 * powerT);   // smoothstep
-    const eEff = e * (0.15 + 0.85 * powerT); // V7.3: soft touches cushion dead
-    const elastEff = 1 + (elast - 1) * powerT;
-    const carryEff = carry * powerT;
-    const loftEff = loft * powerT;
 
     const j = _contactImpulse(
       boatBody, ballBody,
       _osN.x, _osN.y, _osN.z,
       _osCp.x, _osCp.y, _osCp.z,
-      eEff, elastEff
+      e, elast
     );
     if (j > 0) {
       // V3 spin pickup (John round 2: "no spin off side hits"): Coulomb friction at
@@ -428,16 +429,48 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
           }
         }
       }
-      // RL-style powered touch: the ball inherits a slice of the boat's velocity.
-      // Gated on an actual impulse (approaching contact) so steady dribble contact
-      // doesn't compound the carry every tick.
-      ballBody.vel.x += boatBody.vel.x * carryEff;
-      ballBody.vel.y += boatBody.vel.y * carryEff;
-      ballBody.vel.z += boatBody.vel.z * carryEff;
-      // V2 loft (DESIGN-V2 §3): upward bias ∝ impulse magnitude, so boat touches
-      // launch the ball skyward like RL. Straight velocity add (no torque), same
-      // gating as the carry — the j > 0 gate keeps dribbles from levitating it.
-      ballBody.vel.y += loftEff * j * ballBody.invMass;
+      // Psyonix-style extra impulse (V7.4): ball-only, flattened, speed-scaled.
+      // RL's s(|Δv|) table converted from uu/s to m/s (÷50):
+      // 0–10 → 0.65, 46 → 0.55, 92 → 0.30.
+      // Fresh contacts only (RL fires this on contact-added, NOT every tick of
+      // a continuous touch — continuous application ejects a riding ball).
+      let psy = fresh ? (opts.psyonix ?? BALL.psyonix) : 0;
+      // Deck cushion: a slow-to-medium landing on TOP of the hull is a catch,
+      // not a shot — soften the pop so the deck actually receives it. Fast
+      // closings (flicks, power hits) keep the full launch.
+      if (psy > 0 && _osN.y > 0.6) {
+        const dvm = Math.sqrt(_apx * _apx + _apy * _apy + _apz * _apz);
+        if (dvm < 12) {
+          const t = Math.max(0, (dvm - 6) / 6); // <6 m/s: a pure catch, zero pop
+          psy *= t * t;                         // 6→12 m/s: ramp to full flick power
+        }
+      }
+      if (psy > 0) {
+        const dvMag = Math.sqrt(_apx * _apx + _apy * _apy + _apz * _apz);
+        if (dvMag > 0.05) {
+          let sc;
+          if (dvMag <= 10) sc = 0.65;
+          else if (dvMag <= 46) sc = 0.65 - 0.10 * ((dvMag - 10) / 36);
+          else if (dvMag <= 92) sc = 0.55 - 0.25 * ((dvMag - 46) / 46);
+          else sc = 0.30;
+          const q = boatBody.quat; // boat forward axis (+z) in world space
+          const fx = 2 * (q.x * q.z + q.w * q.y);
+          const fy = 2 * (q.y * q.z - q.w * q.x);
+          const fz = 1 - 2 * (q.x * q.x + q.y * q.y);
+          let nx = sp.x - bp.x;
+          let ny = (sp.y - bp.y) * 0.35;
+          let nz = sp.z - bp.z;
+          const fd = (nx * fx + ny * fy + nz * fz) * 0.35;
+          nx -= fd * fx; ny -= fd * fy; nz -= fd * fz;
+          const nl = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          if (nl > 1e-6) {
+            const k = (dvMag * sc * psy) / nl;
+            ballBody.vel.x += nx * k;
+            ballBody.vel.y += ny * k;
+            ballBody.vel.z += nz * k;
+          }
+        }
+      }
     }
 
     // V7.3 deck ride (John: "catch the ball on my boat and dribble it"): a soft

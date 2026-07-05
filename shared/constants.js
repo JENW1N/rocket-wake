@@ -84,28 +84,28 @@ export const BUOY = {
 function boat(o) { return Object.freeze(o); }
 export const BOATS = Object.freeze({
   jetski: boat({
-    label: 'Jetski', mass: 90, hitbox: [2.6, 1.1, 1.3], draft: 0.32, wakeFactor: 0.55,
+    label: 'Jetski', mass: 90, hitbox: [2.9, 1.9, 0.95], draft: 0.32, wakeFactor: 0.55, // V7.4: Octane proportions — flat wide roof, dribble platform
     maxSpeed: 33, throttleAccel: 17, reverseSpeed: 12,
     turnRate: 2.9, turnRateHighSpeed: 1.6, grip: 6.5,
     boostAccel: 22, jumpImpulse: 8.5, airTorque: { pitch: 14, yaw: 9.5, roll: 15 },
     buoyPoints: [[-0.45, -0.42, 1.05], [0.45, -0.42, 1.05], [-0.45, -0.42, -1.05], [0.45, -0.42, -1.05], [0, -0.42, 1.24], [0, -0.42, -1.24]]
   }),
   speedboat: boat({
-    label: 'Speedboat', mass: 150, hitbox: [3.6, 1.5, 1.15], draft: 0.38, wakeFactor: 1.15,
+    label: 'Speedboat', mass: 150, hitbox: [3.8, 2.3, 1.0], draft: 0.38, wakeFactor: 1.15, // V7.4: Dominus — long and low
     maxSpeed: 36, throttleAccel: 16, reverseSpeed: 11,
     turnRate: 2.2, turnRateHighSpeed: 1.25, grip: 5.5,
     boostAccel: 23, jumpImpulse: 8.2, airTorque: { pitch: 12, yaw: 8.5, roll: 13 },
     buoyPoints: [[-0.62, -0.38, 1.5], [0.62, -0.38, 1.5], [-0.62, -0.38, -1.5], [0.62, -0.38, -1.5], [0, -0.38, 1.76], [0, -0.38, -1.76]]
   }),
   pontoon: boat({
-    label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.25], draft: 0.34, wakeFactor: 0.85,
+    label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.15], draft: 0.34, wakeFactor: 0.85, // V7.4: Merc — the widest deck in the game
     maxSpeed: 28, throttleAccel: 12, reverseSpeed: 10,
     turnRate: 1.7, turnRateHighSpeed: 1.05, grip: 7.5,
     boostAccel: 18, jumpImpulse: 7.8, airTorque: { pitch: 10, yaw: 7.5, roll: 10.5 },
     buoyPoints: [[-1.15, -0.45, 1.6], [1.15, -0.45, 1.6], [-1.15, -0.45, -1.6], [1.15, -0.45, -1.6], [0, -0.45, 1.86], [0, -0.45, -1.86]]
   }),
   yacht: boat({
-    label: 'Small Yacht', mass: 280, hitbox: [4.8, 2.1, 2.0], draft: 0.55, wakeFactor: 1.5,
+    label: 'Small Yacht', mass: 280, hitbox: [4.8, 2.8, 1.35], draft: 0.55, wakeFactor: 1.5, // V7.4: Plank — long flat slab (was 2.0 tall: dribbles were impossible)
     maxSpeed: 27, throttleAccel: 11, reverseSpeed: 9,
     turnRate: 1.5, turnRateHighSpeed: 0.95, grip: 6.0,
     boostAccel: 17, jumpImpulse: 7.4, airTorque: { pitch: 9, yaw: 7, roll: 9 },
@@ -174,7 +174,8 @@ export const BALL = {
   restitution: 0.72,   // walls/posts
   touchRestitution: 0.3,  // boat contact — RL car-ball touches are barely elastic
   spinPaddle: 0.4,
-  deckGrip: 0.22,      // V7.3 dribble: per-tick horizontal pull toward the hull on soft top contacts        // floating spin swims the ball (ω × up drift — visible, not silly)
+  deckGrip: 0.7,       // V7.4 dribble: per-tick pull toward hull velocity on soft top contacts — the wave-surge absorber (RL has flat ground; we don't)
+  psyonix: 0.55,       // V7.4 ball-only flattened touch impulse scale (RL model; beach = softer pop)        // floating spin swims the ball (ω × up drift — visible, not silly)
   floatSpinDampMul: 0.35, // water keeps spin alive — damp far slower while afloat
   carryFactor: 0.65,   // fraction of boat velocity added on touch (RL-ish powered touches)
   hitElasticity: 1.45, // impulse scale boat→ball
@@ -189,10 +190,10 @@ export const BALL_MODES = Object.freeze({
   soccer: Object.freeze({
     label: 'Soccer — Trionda',   // default: Rocket League feel, FIFA 26 look
     gravityScale: 0.85,          // heavier arc than the beach ball
-    dragQuad: 0.028,             // carries speed like the RL ball
+    dragQuad: 0.004,             // V7.4: RL ball drag is ~nothing (linear 0.03/s) — 0.028 quad parachuted every pop-up and long shot
     magnus: 0,                   // NO curve — launches fly dead straight (RL ball); spin is visual only
-    spinDamp: 0.5, spinPickup: 1.4,
-    restitution: 0.8, touchRestitution: 0.3, hitElasticity: 1.6, carryFactor: 0.55, loftCarry: 0.38,
+    spinDamp: 0.5, spinPickup: 1.65, // V7.4: inelastic contact shrank the Coulomb cap — restore the spinny read
+    restitution: 0.8, touchRestitution: 0.03, hitElasticity: 1.0, carryFactor: 0, loftCarry: 0, psyonix: 1.0,
     buoyDamp: 2.0, restFloatFrac: 0.72, maxPressFrac: 0.22,
     skimRestitution: 0.45, maxSpeed: 50, maxSpin: 8
   }),

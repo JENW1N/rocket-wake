@@ -294,40 +294,40 @@ function halfOf(stats) {
   return { x: stats.hitbox[1] / 2, y: stats.hitbox[2] / 2, z: stats.hitbox[0] / 2 };
 }
 
-describe('physics V2: boat-hit loft', () => {
+describe('physics V7.4: RL-canon touch (psyonix-style ball impulse)', () => {
   const stats = BOATS.speedboat;
   const HALF = halfOf(stats);
 
-  // Boat driving +z into a resting ball dead ahead (contact normal exactly +z, so
-  // the pre-V2 response has ZERO vertical component — any vel.y is pure V2 loft).
-  function hit(boatSpeed, opts) {
+  // Boat driving +z into a resting ball ahead; dy raises the ball so the hull
+  // strikes BELOW its center (the floating ball's normal situation).
+  function hit(boatSpeed, dy = 0, opts) {
     const boat = boatBody(stats);
     boat.vel.z = boatSpeed;
     const ball = ballBody();
-    ball.pos.z = HALF.z + BALL.radius - 0.2; // 0.2 m penetration, centers aligned
+    ball.pos.y = dy;
+    ball.pos.z = HALF.z + BALL.radius - 0.2; // 0.2 m penetration
     const contact = opts === undefined
       ? collideOBBSphere(boat, HALF, ball, BALL.radius)
       : collideOBBSphere(boat, HALF, ball, BALL.radius, opts);
     return { contact, ball };
   }
 
-  it('gains an upward component vs the pre-V2 formula (loftCarry = 0)', () => {
-    const v2 = hit(20);
-    const pre = hit(20, { loftCarry: 0 }); // exactly the pre-V2 response
-    expect(v2.contact).not.toBeNull();
-    expect(pre.contact).not.toBeNull();
-    expect(pre.ball.vel.y).toBeCloseTo(0, 9);       // head-on hit: no vertical, pre-V2
-    expect(v2.ball.vel.y).toBeGreaterThan(5);       // V2: launched skyward
-    // Loft is a pure vertical add — the planar response is untouched.
-    expect(v2.ball.vel.x).toBeCloseTo(pre.ball.vel.x, 9);
-    expect(v2.ball.vel.z).toBeCloseTo(pre.ball.vel.z, 9);
+  it('dead-center hit drives flat; a hit below the ball center lofts it (geometry, not script)', () => {
+    const flat = hit(20, 0);
+    expect(flat.contact).not.toBeNull();
+    expect(Math.abs(flat.ball.vel.y)).toBeLessThan(0.5);  // no scripted vertical add
+    expect(flat.ball.vel.z).toBeGreaterThan(10);          // driven hard downfield
+    const lofted = hit(20, HALF.y + 0.55);                // hull catches it under the waistline
+    expect(lofted.contact).not.toBeNull();
+    expect(lofted.ball.vel.y).toBeGreaterThan(2);         // launched — RL-style geometric loft
+    expect(lofted.ball.vel.y).toBeLessThan(lofted.ball.vel.z); // vertical flattened ×0.35: pop, not moonshot
   });
 
-  it('scales with impulse magnitude', () => {
-    const hard = hit(20);
-    const soft = hit(8);
+  it('pop scales with closing speed (the s(|Δv|) table)', () => {
+    const hard = hit(20, HALF.y + 0.55);
+    const soft = hit(8, HALF.y + 0.55);
     expect(hard.ball.vel.y).toBeGreaterThan(soft.ball.vel.y);
-    expect(soft.ball.vel.y).toBeGreaterThan(0);
+    expect(hard.ball.vel.z).toBeGreaterThan(soft.ball.vel.z);
   });
 
   it('head-on center hit picks up no spin (no slip ⇒ no friction)', () => {

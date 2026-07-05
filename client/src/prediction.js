@@ -616,7 +616,10 @@ export class Predictor {
       // `resolve` means resolve) — the same frozen object simulation.js passes,
       // so touch tuning matches the server bit for bit. Radius/mass are
       // mode-invariant (constants contract): the adapter bodies never change.
-      collideOBBSphere(hb, this._ownHalf, _predBallBody, BALL.radius, this._ballParams);
+      const fresh = this._ballSimTick - (this._ownBallContactTick ?? -9) > 1;
+      if (collideOBBSphere(hb, this._ownHalf, _predBallBody, BALL.radius, this._ballParams, fresh)) {
+        this._ownBallContactTick = this._ballSimTick;
+      }
     }
     stepBall(this._ballSim, env, DT); // params resolve from the mode stamped on the state
     this._ballSimTick++;
