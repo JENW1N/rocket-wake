@@ -152,7 +152,7 @@ export const MOVE = {
 };
 
 export const BALL = {
-  radius: 2.1,
+  radius: 1.89,      // V7.1: John — 10% smaller on the upsized field
   mass: 12,
   spawnHeight: 3.2,
   buoyFactor: 2.2,     // × mass·g at full submersion — beach ball floats high

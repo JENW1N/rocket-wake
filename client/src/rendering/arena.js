@@ -580,31 +580,36 @@ function buildNet(zSign) {
 function buildGoal(group, zSign, teamColorHex, trimRegistry, teamKey) {
   const gw = ARENA.goal.width, gh = ARENA.goal.height, gd = ARENA.goal.depth;
   const hl = ARENA.halfLength;
-  // V5 §1 stray merge: the 9 boxes per goal collapse into 3 merged meshes
-  // (frame / trim / back — one per material). Same dimensions, same centers,
-  // same materials (vertexColors with all-1 colors is a no-op tint); the
-  // colorblind trim swap still works because it retargets the MATERIAL.
-  const frameMat = new MeshPhysicalMaterial({ color: 0xeef0f2, clearcoat: 0.8, clearcoatRoughness: 0.2, roughness: 0.45, metalness: 0.1, vertexColors: true });
+  // V7 REGATTA (John's pick from the 8-design goal lab): round nautical posts
+  // and crossbar in gloss white, team keel-light trim just inside the mouth,
+  // and a floating boom the net tail rides on. Colorblind trim swap still
+  // works because it retargets the trim MATERIAL.
+  const frameMat = new MeshPhysicalMaterial({ color: 0xeef0f2, clearcoat: 0.8, clearcoatRoughness: 0.2, roughness: 0.45, metalness: 0.1 });
   const trimMat = new MeshStandardMaterial({ color: teamColorHex, emissive: teamColorHex, emissiveIntensity: 2.2, roughness: 0.4, vertexColors: true });
-  const backMat = new MeshStandardMaterial({ color: 0x878f98, metalness: 0.8, roughness: 0.45, vertexColors: true });
   trimRegistry[teamKey] = trimMat; // colorblind swap hook
 
   const g = new Group();
-  // thick posts + crossbar (extend below the waterline)
-  const frame = new GeoAcc();
-  for (const s of [1, -1]) frame.box(s * (gw / 2 + 0.25), 2.95, zSign * (hl + 0.3), 0.5, 8.7, 0.6, 1);
-  frame.box(0, gh + 0.3, zSign * (hl + 0.3), gw + 1, 0.6, 0.6, 1);
-  g.add(new Mesh(frame.build(), frameMat));
-  // glowing team trim just inside the mouth
+  // round posts (submerged base → just past the crossbar top), bar ends poke
+  // beyond the posts like boom fittings
+  const postH = gh + 1.75;
+  for (const s of [1, -1]) {
+    const post = new Mesh(new CylinderGeometry(0.62, 0.62, postH, 20), frameMat);
+    post.position.set(s * (gw / 2 + 0.62), postH / 2 - 0.6, zSign * (hl + 0.35));
+    g.add(post);
+  }
+  const bar = new Mesh(new CylinderGeometry(0.55, 0.55, gw + 2.5, 20), frameMat);
+  bar.rotation.z = Math.PI / 2;
+  bar.position.set(0, gh + 0.55, zSign * (hl + 0.35));
+  g.add(bar);
+  const boom = new Mesh(new CylinderGeometry(0.5, 0.5, gw + 1.2, 16), frameMat);
+  boom.rotation.z = Math.PI / 2;
+  boom.position.set(0, 0.1, zSign * (hl + gd - 0.35));
+  g.add(boom);
+  // glowing team keel-light trim just inside the mouth
   const trim = new GeoAcc();
   for (const s of [1, -1]) trim.box(s * (gw / 2 + 0.02), gh / 2, zSign * (hl + 0.05), 0.12, gh, 0.12, 1);
   trim.box(0, gh - 0.06, zSign * (hl + 0.05), gw + 0.2, 0.12, 0.12, 1);
   g.add(new Mesh(trim.build(), trimMat));
-  // light rear frame holding the net
-  const back = new GeoAcc();
-  for (const s of [1, -1]) back.box(s * (gw / 2 + 0.15), 2.9, zSign * (hl + gd - 0.15), 0.25, 7.5, 0.25, 1);
-  back.box(0, gh + 0.15, zSign * (hl + gd - 0.15), gw + 0.6, 0.25, 0.25, 1);
-  g.add(new Mesh(back.build(), backMat));
 
   g.traverse((o) => {
     if (o.isMesh) {
