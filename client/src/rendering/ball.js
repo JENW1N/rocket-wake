@@ -309,6 +309,41 @@ function getModeTexture(mode) {
 // glossier thermally-bonded shell. Both keep clearcoat AND sheen non-zero so
 // a mode swap only updates scalar uniforms — never a shader recompile (the
 // wet-sheen onBeforeCompile program is shared by both looks).
+// Surface micro-detail (John: 'give the ball some texture so it doesn't feel
+// like plastic'): one shared tileable canvas — dimple/grain speckle + faint
+// panel-seam scratches — used as BOTH bump and roughness map, so the surface
+// catches light unevenly like a real scuffed match ball.
+let _detailTex = null;
+function getSurfaceDetailTexture() {
+  if (_detailTex || typeof document === 'undefined') return _detailTex;
+  const cv = document.createElement('canvas');
+  cv.width = 256; cv.height = 256;
+  const cx = cv.getContext('2d');
+  cx.fillStyle = '#8f8f8f';
+  cx.fillRect(0, 0, 256, 256);
+  let seed = 1337;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 2600; i++) {   // grain speckle
+    const g = 110 + Math.floor(rnd() * 90);
+    cx.fillStyle = `rgb(${g},${g},${g})`;
+    cx.fillRect(rnd() * 256, rnd() * 256, 1 + rnd() * 2, 1 + rnd() * 2);
+  }
+  for (let i = 0; i < 26; i++) {     // faint scuffs
+    const g = 120 + Math.floor(rnd() * 50);
+    cx.strokeStyle = `rgba(${g},${g},${g},0.5)`;
+    cx.lineWidth = 0.8 + rnd() * 1.4;
+    cx.beginPath();
+    const x = rnd() * 256, y = rnd() * 256;
+    cx.moveTo(x, y);
+    cx.quadraticCurveTo(x + (rnd() - 0.5) * 60, y + (rnd() - 0.5) * 60, x + (rnd() - 0.5) * 90, y + (rnd() - 0.5) * 90);
+    cx.stroke();
+  }
+  _detailTex = new CanvasTexture(cv);
+  _detailTex.wrapS = _detailTex.wrapT = 1000; // RepeatWrapping
+  _detailTex.repeat.set(3, 2);
+  return _detailTex;
+}
+
 const MODE_LOOK = {
   beach: { roughness: 0.45, clearcoat: 0.55, clearcoatRoughness: 0.32, sheen: 0.35 },
   soccer: { roughness: 0.34, clearcoat: 0.7, clearcoatRoughness: 0.2, sheen: 0.12 }
@@ -333,7 +368,10 @@ export function createBallMesh(mode = DEFAULT_BALL_MODE) {
   const look0 = MODE_LOOK[curMode];
   const material = new MeshPhysicalMaterial({
     map: getModeTexture(curMode),
-    roughness: look0.roughness,
+    bumpMap: getSurfaceDetailTexture(),
+    bumpScale: 0.6,
+    roughnessMap: getSurfaceDetailTexture(),
+    roughness: look0.roughness + 0.18, // roughnessMap multiplies — keep the range alive
     metalness: 0,
     clearcoat: look0.clearcoat, // slight clearcoat — sporting gloss, not showroom lacquer
     clearcoatRoughness: look0.clearcoatRoughness,

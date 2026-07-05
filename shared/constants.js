@@ -167,9 +167,12 @@ export const BALL = {
   // V3 (John round 2): the ball NEVER goes under.
   restFloatFrac: 0.8,     // free-float equilibrium: center at surface + this·radius (rides on top)
   maxPressFrac: 0.334,    // pressed by a boat: center never below surface + this·radius (⅓ ball max)
-  spinPickup: 0.6,        // tangential-friction spin from boat hits (side swipes visibly spin it)
+  spinPickup: 1.1,        // tangential-friction spin cap (rebalanced for the low touch restitution)
   ccdMinSpeed: 8,        // relative boat↔ball speed above which swept collision substeps engage
   restitution: 0.72,   // walls/posts
+  touchRestitution: 0.3,  // boat contact — RL car-ball touches are barely elastic
+  spinPaddle: 0.4,        // floating spin swims the ball (ω × up drift — visible, not silly)
+  floatSpinDampMul: 0.35, // water keeps spin alive — damp far slower while afloat
   carryFactor: 0.65,   // fraction of boat velocity added on touch (RL-ish powered touches)
   hitElasticity: 1.45, // impulse scale boat→ball
   maxSpeed: 46,
@@ -185,8 +188,8 @@ export const BALL_MODES = Object.freeze({
     gravityScale: 0.85,          // heavier arc than the beach ball
     dragQuad: 0.028,             // carries speed like the RL ball
     magnus: 0,                   // NO curve — launches fly dead straight (RL ball); spin is visual only
-    spinDamp: 0.5, spinPickup: 0.75,
-    restitution: 0.8, hitElasticity: 1.6, carryFactor: 0.55, loftCarry: 0.38,
+    spinDamp: 0.5, spinPickup: 1.4,
+    restitution: 0.8, touchRestitution: 0.3, hitElasticity: 1.6, carryFactor: 0.55, loftCarry: 0.38,
     buoyDamp: 2.0, restFloatFrac: 0.72, maxPressFrac: 0.22,
     skimRestitution: 0.45, maxSpeed: 50, maxSpin: 8
   }),

@@ -660,3 +660,16 @@ describe('dribble touches', () => {
     expect(sp).toBeGreaterThan(24);        // carry + elasticity + loft all engaged
   });
 });
+
+describe('spin in water (V4, John)', () => {
+  it('a floating ball keeps most of its spin over 2 s and drifts from sidespin', () => {
+    const st = createBallState('soccer');
+    st.pos.y = 0.72 * 2.1;            // resting on the soccer float line
+    st.spin.y = 4; st.spin.x = 3;     // vertical spin + roll spin (roll paddles along z)
+    const z0 = st.pos.z;
+    for (let i = 0; i < 120; i++) stepBall(st, env(calm, i), 1 / 60);
+    const keep = Math.hypot(st.spin.x, st.spin.y, st.spin.z) / 5;
+    expect(keep).toBeGreaterThan(0.6);              // water didn't kill it
+    expect(Math.abs(st.pos.z - z0)).toBeGreaterThan(0.05);   // the roll spin swims it
+  });
+});

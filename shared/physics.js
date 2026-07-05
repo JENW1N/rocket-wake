@@ -342,7 +342,9 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
   _sphereOut.point.copy(_osCp);
 
   if (opts.resolve !== false) {
-    const e = opts.restitution ?? BALL.restitution;
+    // Boat↔ball contact uses its OWN restitution — the wall bounciness made
+    // every touch a launch (RL car-ball contact is barely elastic).
+    const e = opts.touchRestitution ?? BALL.touchRestitution;
     const elast = opts.hitElasticity ?? BALL.hitElasticity;
     const carry = opts.carryFactor ?? BALL.carryFactor;
     const loft = opts.loftCarry ?? BALL.loftCarry;
@@ -371,7 +373,7 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
     // powered touch by ~9 m/s. Pure deterministic math.
     const _apx = sv.x - bv.x, _apy = sv.y - bv.y, _apz = sv.z - bv.z;
     const approach = -(_apx * _osN.x + _apy * _osN.y + _apz * _osN.z);
-    let powerT = (approach - 2.5) / (9 - 2.5);
+    let powerT = (approach - 3) / (14 - 3);   // full powered touch needs a REAL hit
     if (powerT < 0) powerT = 0; else if (powerT > 1) powerT = 1;
     powerT = powerT * powerT * (3 - 2 * powerT);   // smoothstep
     const eEff = e * (0.3 + 0.7 * powerT);

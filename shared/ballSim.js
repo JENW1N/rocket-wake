@@ -162,11 +162,21 @@ export function stepBall(state, env, dt) {
   p.y += v.y * dt;
   p.z += v.z * dt;
 
-  // Spin decay (exponential — stable for any dt).
-  const sd = Math.exp(-P.spinDamp * dt);
+  // Spin decay (exponential — stable for any dt). V4 (John): water does NOT
+  // kill spin — a floating ball keeps turning (damp far slower while afloat),
+  // and its spin PADDLES it across the surface a little (ω × up drift), the way
+  // a spinning ball genuinely swims.
+  const dampRate = wasAbove ? P.spinDamp : P.spinDamp * (BALL.floatSpinDampMul ?? 0.35);
+  const sd = Math.exp(-dampRate * dt);
   s.x *= sd;
   s.y *= sd;
   s.z *= sd;
+  if (!wasAbove) {
+    const paddle = (BALL.spinPaddle ?? 0) * BALL.radius * dt;
+    // ω × up = (s.z, 0, -s.x): backspin pulls back, sidespin ferries sideways.
+    v.x += s.z * paddle;
+    v.z += -s.x * paddle;
+  }
 
   // --- arena collision (walls/ceiling/corners/goal cavities; water is the floor) ---
   _vPre.set(v.x, v.y, v.z);
