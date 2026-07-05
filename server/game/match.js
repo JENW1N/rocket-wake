@@ -1,4 +1,5 @@
-// Match state machine: lobby → countdown(3s) → play → goal(3.5s freeze) → countdown → …
+// Match state machine: lobby → countdown(3s) → play → goal(celebration, free drive,
+// ball removed) → countdown → …
 // → overtime (golden goal, clock −1, entered via a fresh kickoff countdown) → over.
 // The clock is counted in TICKS and only runs during regulation 'play'. Events surface
 // through the onEvent callback (Simulation wraps them into protocol messages); kickoff
@@ -22,10 +23,14 @@ export class Match {
     this._endAfterGoal = false;    // set for golden goals: goal freeze → over, not countdown
   }
 
-  // Countdown, goal celebration and post-match all freeze the simulation.
+  // Countdown and post-match freeze the simulation. The goal celebration does
+  // NOT (V7.3, John): boats keep driving — the ball is removed instead.
   get gatesMovement() {
-    return this.phase === 'countdown' || this.phase === 'goal' || this.phase === 'over';
+    return this.phase === 'countdown' || this.phase === 'over';
   }
+
+  // V7.3: during the goal celebration the ball is out of play entirely.
+  get ballRemoved() { return this.phase === 'goal'; }
 
   // Snapshot phase enum has no 'lobby' — warmup free play is presented as 'play'.
   get snapPhase() { return this.phase === 'lobby' ? 'play' : this.phase; }
@@ -46,7 +51,7 @@ export class Match {
   }
 
   // One 60 Hz step. Call before physics each tick (phase gating reads the result).
-  tick() {
+  tick(ballOnWater = true) {
     switch (this.phase) {
       case 'countdown':
         if (--this.phaseTimer <= 0) {
@@ -55,8 +60,13 @@ export class Match {
         }
         break;
       case 'play':
-        if (!this.overtime && --this.clockTicks <= 0) {
-          this.clockTicks = 0;
+        if (!this.overtime && this.clockTicks > 0) {
+          if (--this.clockTicks < 0) this.clockTicks = 0;
+        }
+        // RL canon (V7.3, John): at 0:00 the match keeps running while the ball
+        // is off the water — it ends the moment the ball touches down (or a
+        // horn goal resolves it in goalScored).
+        if (!this.overtime && this.clockTicks <= 0 && ballOnWater) {
           if (this.score.blue === this.score.orange) {
             this.overtime = true;      // tied at zero: golden goal, opened by a kickoff
             this._beginCountdown();
@@ -81,7 +91,13 @@ export class Match {
     if (this.phase !== 'play') return;
     this.score[team]++;
     this._emit({ kind: 'goal', team, scorer, pos });
-    this._endAfterGoal = this.overtime;
+    this._endAfterGoal = this.overtime; // golden goal ends after the celebration
+    if (!this.overtime && this.clockTicks <= 0) {
+      // Horn goal (scored during the 0:00 air stoppage): a walk-off winner ends
+      // after the celebration; an equalizer sends the kickoff into overtime.
+      if (this.score.blue === this.score.orange) this.overtime = true;
+      else this._endAfterGoal = true;
+    }
     this.phase = 'goal';
     this.phaseTimer = GOAL_FREEZE_TICKS;
   }

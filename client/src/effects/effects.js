@@ -504,89 +504,66 @@ export function createEffects(scene, quality, opts) {
   // pos: {x,y,z}, Vector3, or [x,y,z]. Returns the camera-shake magnitude.
   // Explosion variants (garage goal-explosion items): flash / fireball / sparks
   // palettes per style. Index or name accepted.
+  // V7.3 (John: "real explosion like bomb style, make them all unique") — each
+  // variant is its own build, not a palette swap:
+  //   0 CLASSIC — depth charge: double thump, billowing fireball, black smoke, ember rain
+  //   1 FROST   — glacier break: ice shatter, hanging crystal twinkle, frost mist
+  //   2 VOLT    — thunderclap: strobing flashes, radiating bolts, arc clusters, ion glow
   const GX_PALETTES = [
-    { flash: 0xfff3d0, fire: 0xff8a2d, spark: 0xffd24d },              // classic
-    { flash: 0xeafcff, fire: 0x35c4e8, spark: 0xbfefff },              // frost
-    { flash: 0xfff7d0, fire: 0x8a6cff, spark: 0xffe14d }               // volt
+    { flash: 0xfff3d0, fire: 0xff8a2d, spark: 0xffd24d, extra: 0x2a2f33 }, // classic (extra = smoke)
+    { flash: 0xeaffff, fire: 0x9fdfff, spark: 0xbfefff, extra: 0xcfe9f5 }, // frost   (extra = mist)
+    { flash: 0xfff7d0, fire: 0x8a6cff, spark: 0xffe14d, extra: 0xb98cff }  // volt    (extra = ion glow)
   ];
 
+  // Delayed sub-detonations (multi-stage bombs). Drained in update().
+  const gxDelayed = [];
+  let gxClock = 0;
+  function gxLater(delay, fn) { gxDelayed.push({ at: gxClock + delay, fn }); }
+
   function goalExplosion(pos, colorHex, variant) {
-    const gxp = GX_PALETTES[typeof variant === 'number' ? variant : 0] ?? GX_PALETTES[0];
+    const v = typeof variant === 'number' ? variant : 0;
+    const gxp = GX_PALETTES[v] ?? GX_PALETTES[0];
     let px = 0, py = 2, pz = 0;
     if (Array.isArray(pos)) { px = pos[0] ?? 0; py = pos[1] ?? 2; pz = pos[2] ?? 0; }
     else if (pos) { px = pos.x ?? 0; py = pos.y ?? 2; pz = pos.z ?? 0; }
-    const cMult = Math.max(0.4, Math.min(1.2, mult)); // burst stays in the 200–400 band
+    const cMult = Math.max(0.4, Math.min(1.2, mult));
     const ey = Math.max(py, 1.2);   // the ACTUAL entry height — top-corner goals explode top-corner
 
-    // 0a) white-hot flash core at the entry point — instant, blinding, gone
+    // -- shared water response: foam ring race + spray column + bubbles ----------
     resetOpts();
-    O.count = Math.round(26 * cMult);
-    O.radial = 4;
-    O.life = 0.16; O.lifeJitter = 0.05;
-    O.size = 2.4; O.sizeJitter = 0.8; O.grow = 9;
-    O.color = gxp.flash; O.alpha = 1;
-    O.gravityMul = 0; O.drag = 2;
-    _tmp.set(px, ey, pz);
-    glow.spawn(_tmp, O);
-
-    // 0b) the fireball — orange-yellow pressure burst from where the ball crossed
-    resetOpts();
-    O.count = Math.round(160 * cMult);
-    O.radial = 13;
-    O.life = 0.55; O.lifeJitter = 0.2;
-    O.size = 1.1; O.sizeJitter = 0.5; O.grow = 3.4;
-    O.color = gxp.fire; O.colorJitter = 0.3; O.alpha = 0.95;
-    O.gravityMul = -0.15; O.drag = 3.6;   // hot gas lifts as it fades
-    _tmp.set(px, ey, pz);
-    glow.spawn(_tmp, O);
-
-    // 0c) sparks — fast streaks thrown from the blast, falling under gravity
-    resetOpts();
-    O.count = Math.round(90 * cMult);
-    O.radial = 26;
-    O.life = 0.95; O.lifeJitter = 0.35;
-    O.size = 0.28; O.sizeJitter = 0.14; O.grow = 0.4;
-    O.color = gxp.spark; O.colorJitter = 0.2; O.alpha = 1;
-    O.gravityMul = 1.6; O.drag = 0.9;
-    O.dieBelowWater = true;
-    _tmp.set(px, ey, pz);
-    glow.spawn(_tmp, O);
-
-    // 1) radial foam ring racing outward across the water
-    resetOpts();
-    O.count = Math.round(140 * cMult);
-    O.radialFlat = true; O.radial = 12;
-    O.vel.y = 2.2;
-    _velJit.x = 1.5; _velJit.y = 2.5; _velJit.z = 1.5;
+    O.count = Math.round(150 * cMult);
+    O.radialFlat = true; O.radial = 14;
+    O.vel.y = 2.4;
+    _velJit.x = 1.6; _velJit.y = 2.6; _velJit.z = 1.6;
     O.velJitter = _velJit;
     O.posJitter = 1.0;
-    O.life = 1.5; O.lifeJitter = 0.5;
-    O.size = 0.7; O.sizeJitter = 0.3; O.grow = 2.0;
+    O.life = 1.6; O.lifeJitter = 0.5;
+    O.size = 0.75; O.sizeJitter = 0.3; O.grow = 2.1;
     O.color = FOAM_COLOR; O.alpha = 0.9;
     O.gravityMul = 0.55; O.drag = 1.1;
     _tmp.set(px, 0.4, pz);
     foam.spawn(_tmp, O);
 
-    // 2) vertical spray column
     resetOpts();
-    O.count = Math.round(110 * cMult);
-    O.vel.y = 15;
-    _velJit.x = 2.6; _velJit.y = 6; _velJit.z = 2.6;
+    O.count = Math.round(120 * cMult);
+    O.vel.y = 17;
+    _velJit.x = 2.8; _velJit.y = 6.5; _velJit.z = 2.8;
     O.velJitter = _velJit;
     _posJit.x = 1.2; _posJit.y = 0.4; _posJit.z = 1.2;
     O.posJitter = _posJit;
-    O.life = 1.3; O.lifeJitter = 0.4;
-    O.size = 0.55; O.sizeJitter = 0.3; O.grow = 0.9;
+    O.life = 1.35; O.lifeJitter = 0.4;
+    O.size = 0.6; O.sizeJitter = 0.3; O.grow = 0.9;
     O.color = FOAM_COLOR; O.alpha = 0.95;
     O.gravityMul = 1; O.drag = 0.5;
     O.dieBelowWater = true;
     _tmp.set(px, 0.6, pz);
     foam.spawn(_tmp, O);
 
-    // 3) team-colored burst: violent launch into heavy drag so the motes hang
-    //    mid-air and drift — the slow-mo feel without touching the clock
+    spawnBubbles(px, pz, Math.round(14 * cMult));
+
+    // -- shared: team-colored motes hang in the blast -----------------------------
     resetOpts();
-    O.count = Math.round(130 * cMult);
+    O.count = Math.round(120 * cMult);
     O.radial = 15;
     O.life = 1.0; O.lifeJitter = 0.4;
     O.size = 0.55; O.sizeJitter = 0.2; O.grow = 1.3;
@@ -596,8 +573,185 @@ export function createEffects(scene, quality, opts) {
     _tmp.set(px, Math.max(py, 2), pz);
     glow.spawn(_tmp, O);
 
-    // 4) lingering foam bubbles around the blast site
-    spawnBubbles(px, pz, Math.round(12 * cMult));
+    // instant white-hot flash at the entry point (all variants open on this)
+    const flash = (x, y, z, size, count) => {
+      resetOpts();
+      O.count = Math.round(count * cMult);
+      O.radial = 4;
+      O.life = 0.15; O.lifeJitter = 0.05;
+      O.size = size; O.sizeJitter = size * 0.35; O.grow = 10;
+      O.color = gxp.flash; O.alpha = 1;
+      O.gravityMul = 0; O.drag = 2;
+      _tmp.set(x, y, z);
+      glow.spawn(_tmp, O);
+    };
+    flash(px, ey, pz, 3.8, 38);
+
+    if (v === 1) {
+      // ---- FROST: GLACIER BREAK -------------------------------------------------
+      // shatter — fast crystal shards thrown hard, falling like hail
+      resetOpts();
+      O.count = Math.round(200 * cMult);
+      O.radial = 38;
+      O.life = 1.0; O.lifeJitter = 0.4;
+      O.size = 0.22; O.sizeJitter = 0.12; O.grow = 0.2;
+      O.color = gxp.fire; O.colorJitter = 0.15; O.alpha = 1;
+      O.gravityMul = 1.3; O.drag = 0.7;
+      O.dieBelowWater = true;
+      _tmp.set(px, ey, pz);
+      glow.spawn(_tmp, O);
+      // hanging crystal twinkle — the air freezes and glitters in place
+      resetOpts();
+      O.count = Math.round(140 * cMult);
+      O.radial = 11;
+      O.life = 2.0; O.lifeJitter = 0.7;
+      O.size = 0.3; O.sizeJitter = 0.18; O.grow = 0.12;
+      O.color = gxp.spark; O.alpha = 0.95;
+      O.gravityMul = 0.02; O.drag = 4.2;
+      _tmp.set(px, ey, pz);
+      glow.spawn(_tmp, O);
+      // frost mist rolling out low over the water
+      resetOpts();
+      O.count = Math.round(90 * cMult);
+      O.radialFlat = true; O.radial = 8;
+      O.life = 2.2; O.lifeJitter = 0.6;
+      O.size = 1.5; O.sizeJitter = 0.6; O.grow = 2.6;
+      O.color = gxp.extra; O.alpha = 0.5;
+      O.gravityMul = 0.02; O.drag = 2.2;
+      _tmp.set(px, 0.7, pz);
+      foam.spawn(_tmp, O);
+      // secondary crack — the sheet gives way a beat later
+      gxLater(0.18, () => {
+        flash(px, ey, pz, 1.6, 14);
+        resetOpts();
+        O.count = Math.round(70 * cMult);
+        O.radial = 20;
+        O.life = 0.8; O.lifeJitter = 0.3;
+        O.size = 0.2; O.sizeJitter = 0.1; O.grow = 0.2;
+        O.color = gxp.spark; O.alpha = 1;
+        O.gravityMul = 1.2; O.drag = 0.8;
+        O.dieBelowWater = true;
+        _tmp.set(px, ey, pz);
+        glow.spawn(_tmp, O);
+      });
+    } else if (v === 2) {
+      // ---- VOLT: THUNDERCLAP ------------------------------------------------------
+      // radiating bolts — violent short-lived streaks straight out of the strike
+      const bolts = () => {
+        resetOpts();
+        O.count = Math.round(150 * cMult);
+        O.radial = 72;
+        O.life = 0.14; O.lifeJitter = 0.06;
+        O.size = 0.18; O.sizeJitter = 0.08; O.grow = 0.4;
+        O.color = gxp.fire; O.colorJitter = 0.2; O.alpha = 1;
+        O.gravityMul = 0; O.drag = 0.2;
+        _tmp.set(px, ey, pz);
+        glow.spawn(_tmp, O);
+      };
+      bolts();
+      // ion afterglow — violet charge hanging in the air
+      resetOpts();
+      O.count = Math.round(120 * cMult);
+      O.radial = 14;
+      O.life = 1.4; O.lifeJitter = 0.5;
+      O.size = 0.7; O.sizeJitter = 0.3; O.grow = 1.8;
+      O.color = gxp.extra; O.colorJitter = 0.2; O.alpha = 0.85;
+      O.gravityMul = -0.05; O.drag = 3.5;
+      _tmp.set(px, ey, pz);
+      glow.spawn(_tmp, O);
+      // spark rain
+      resetOpts();
+      O.count = Math.round(80 * cMult);
+      O.radial = 24;
+      O.life = 0.9; O.lifeJitter = 0.35;
+      O.size = 0.24; O.sizeJitter = 0.1; O.grow = 0.3;
+      O.color = gxp.spark; O.alpha = 1;
+      O.gravityMul = 2.0; O.drag = 0.8;
+      O.dieBelowWater = true;
+      _tmp.set(px, ey, pz);
+      glow.spawn(_tmp, O);
+      // strobe: the sky slams twice more, with arc clusters biting around the strike
+      gxLater(0.09, () => { flash(px, ey, pz, 2.2, 20); bolts(); });
+      gxLater(0.22, () => {
+        flash(px, ey, pz, 1.5, 12);
+        for (let k = 0; k < 3; k++) {
+          const ax = px + (Math.random() - 0.5) * 7;
+          const az = pz + (Math.random() - 0.5) * 7;
+          const ay = ey + (Math.random() - 0.5) * 3;
+          flash(ax, Math.max(1, ay), az, 1.0, 8);
+        }
+      });
+    } else {
+      // ---- CLASSIC: DEPTH CHARGE ---------------------------------------------------
+      // tight hot core, then the billowing fireball
+      resetOpts();
+      O.count = Math.round(60 * cMult);
+      O.radial = 7;
+      O.life = 0.35; O.lifeJitter = 0.1;
+      O.size = 2.0; O.sizeJitter = 0.7; O.grow = 7.0;
+      O.color = 0xffc76a; O.alpha = 1;
+      O.gravityMul = -0.1; O.drag = 2.8;
+      _tmp.set(px, ey, pz);
+      glow.spawn(_tmp, O);
+      resetOpts();
+      O.count = Math.round(210 * cMult);
+      O.radial = 21;
+      O.life = 0.6; O.lifeJitter = 0.22;
+      O.size = 1.5; O.sizeJitter = 0.6; O.grow = 4.8;
+      O.color = gxp.fire; O.colorJitter = 0.3; O.alpha = 0.95;
+      O.gravityMul = -0.15; O.drag = 3.4;
+      _tmp.set(px, ey, pz);
+      glow.spawn(_tmp, O);
+      // black smoke boiling up after the fire (alpha pool — additive can't go dark)
+      resetOpts();
+      O.count = Math.round(150 * cMult);
+      O.radial = 7;
+      O.vel.y = 6.5;
+      _velJit.x = 2.2; _velJit.y = 3.0; _velJit.z = 2.2;
+      O.velJitter = _velJit;
+      O.life = 2.3; O.lifeJitter = 0.8;
+      O.size = 2.0; O.sizeJitter = 0.9; O.grow = 3.4;
+      O.color = gxp.extra; O.alpha = 0.62;
+      O.gravityMul = -0.22; O.drag = 1.9;
+      _tmp.set(px, ey + 0.5, pz);
+      foam.spawn(_tmp, O);
+      // ember rain — glowing debris arcs out and falls sizzling
+      resetOpts();
+      O.count = Math.round(130 * cMult);
+      O.radial = 34;
+      O.life = 1.1; O.lifeJitter = 0.45;
+      O.size = 0.3; O.sizeJitter = 0.15; O.grow = 0.3;
+      O.color = gxp.spark; O.colorJitter = 0.25; O.alpha = 1;
+      O.gravityMul = 1.7; O.drag = 0.85;
+      O.dieBelowWater = true;
+      _tmp.set(px, ey, pz);
+      glow.spawn(_tmp, O);
+      // the second thump — pressure wave re-fires a beat later, then embers spray
+      gxLater(0.14, () => {
+        flash(px, ey, pz, 2.0, 18);
+        resetOpts();
+        O.count = Math.round(80 * cMult);
+        O.radial = 22;
+        O.life = 0.5; O.lifeJitter = 0.15;
+        O.size = 0.9; O.sizeJitter = 0.4; O.grow = 2.6;
+        O.color = gxp.fire; O.colorJitter = 0.25; O.alpha = 0.9;
+        O.gravityMul = -0.1; O.drag = 2.6;
+        _tmp.set(px, ey, pz);
+        glow.spawn(_tmp, O);
+      });
+      gxLater(0.3, () => {
+        resetOpts();
+        O.count = Math.round(50 * cMult);
+        O.radial = 18;
+        O.life = 0.9; O.lifeJitter = 0.3;
+        O.size = 0.26; O.sizeJitter = 0.12; O.grow = 0.3;
+        O.color = gxp.spark; O.alpha = 1;
+        O.gravityMul = 1.8; O.drag = 0.9;
+        O.dieBelowWater = true;
+        _tmp.set(px, ey, pz);
+        glow.spawn(_tmp, O);
+      });
+    }
 
     return GOAL_SHAKE;
   }
@@ -627,7 +781,7 @@ export function createEffects(scene, quality, opts) {
       splashAt(evt.pos, 1.6);
       return 0.5; // camera shake magnitude
     }
-    if (evt.kind === 'goal') {
+    if (evt.kind === 'goal' || evt.kind === 'freeplayGoal') {
       const color = evt.team === 'blue' ? TEAM_COLORS.default.blue
         : evt.team === 'orange' ? TEAM_COLORS.default.orange
         : 0xffffff;
@@ -653,6 +807,14 @@ export function createEffects(scene, quality, opts) {
   function update(dt, renderStates, boatVisuals) {
     if (!(dt > 0)) return;
     frame++;
+    gxClock += dt;
+    for (let i = gxDelayed.length - 1; i >= 0; i--) {
+      if (gxDelayed[i].at <= gxClock) {
+        const d = gxDelayed[i];
+        gxDelayed.splice(i, 1);
+        d.fn();
+      }
+    }
     if (renderStates) {
       if (renderStates.own) processBoat(dt, renderStates.own, boatVisuals, true, OWN_ID);
       const remotes = renderStates.remotes;

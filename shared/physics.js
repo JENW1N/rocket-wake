@@ -376,7 +376,7 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
     let powerT = (approach - 3) / (14 - 3);   // full powered touch needs a REAL hit
     if (powerT < 0) powerT = 0; else if (powerT > 1) powerT = 1;
     powerT = powerT * powerT * (3 - 2 * powerT);   // smoothstep
-    const eEff = e * (0.3 + 0.7 * powerT);
+    const eEff = e * (0.15 + 0.85 * powerT); // V7.3: soft touches cushion dead
     const elastEff = 1 + (elast - 1) * powerT;
     const carryEff = carry * powerT;
     const loftEff = loft * powerT;
@@ -438,6 +438,16 @@ export function collideOBBSphere(boatBody, halfExtents, ballBody, ballRadius, op
       // launch the ball skyward like RL. Straight velocity add (no torque), same
       // gating as the carry — the j > 0 gate keeps dribbles from levitating it.
       ballBody.vel.y += loftEff * j * ballBody.invMass;
+    }
+
+    // V7.3 deck ride (John: "catch the ball on my boat and dribble it"): a soft
+    // TOP-side contact grips — the ball's horizontal velocity blends toward the
+    // hull's each contact tick, so it rides the deck instead of the boat sliding
+    // out from underneath. Fades with powerT: real hits stay pure impulse physics.
+    const grip = (opts.deckGrip ?? BALL.deckGrip) * (1 - powerT);
+    if (grip > 0 && _osN.y > 0.35) {
+      ballBody.vel.x += (boatBody.vel.x - ballBody.vel.x) * grip;
+      ballBody.vel.z += (boatBody.vel.z - ballBody.vel.z) * grip;
     }
 
     if (back > 0) {

@@ -15,7 +15,7 @@ import {
   Scene,
   Vector3
 } from 'three';
-import { BOATS, DT as DT_FIXED, WAVES } from '../../../shared/constants.js';
+import { ARENA, BOATS, DT as DT_FIXED, WAVES } from '../../../shared/constants.js';
 import { createWaveField } from '../../../shared/waves.js';
 import { WakeField } from '../../../shared/wake.js';
 import { createWater } from './water.js';
@@ -132,7 +132,7 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
   let view = 'home';
   const camCur = { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 };
   const CAM_VIEWS = {
-    explosion: { r: 16, h: 3.4, tx: 0, ty: 2.2, tz: -6 },
+    explosion: { r: 34, h: 6.5, tx: 0, ty: 4.2, tz: -10 },
     home:   { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 },
     garage: { r: 4.4,  h: 1.15, tx: 0.15, ty: 0.5, tz: 0 }   // right up next to the hull (John)
   };
@@ -223,31 +223,60 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
   let gxBallVel = new Vector3();
   let gxTimer = 0;
   let gxPhase = 'idle';    // idle | dropping | waiting | flight
-  const GX_GOAL_Z = -12;
+  const GX_GOAL_Z = -20;
 
   function buildGoalFrame() {
+    // V7.3 (John): the preview goal is the REAL thing — REGATTA design at the
+    // arena's exact 28×10×7, so ball and goal read at true scale in the garage.
     const g = new _Group();
-    const postMat = new MeshStandardMaterial({ color: 0xf2f5f7, roughness: 0.4, metalness: 0.25 });
-    const w = 12, h = 5;
-    const mk = (geo, x, y, z, rz = 0) => {
-      const m = new _Mesh(geo, postMat);
-      m.position.set(x, y, z);
-      m.rotation.z = rz;
-      g.add(m);
-    };
-    mk(new CylinderGeometry(0.22, 0.22, h, 10), -w / 2, h / 2, 0);
-    mk(new CylinderGeometry(0.22, 0.22, h, 10), w / 2, h / 2, 0);
-    mk(new CylinderGeometry(0.2, 0.2, w + 0.44, 10), 0, h, 0, Math.PI / 2);
-    // sagging net
+    const gw = ARENA.goal.width, gh = ARENA.goal.height, gd = ARENA.goal.depth;
+    const postMat = new MeshStandardMaterial({ color: 0xeef0f2, roughness: 0.45, metalness: 0.1 });
+    const trimMat = new MeshStandardMaterial({ color: 0x3b82f6, emissive: 0x3b82f6, emissiveIntensity: 2.0, roughness: 0.4 });
+    const postH = gh + 1.75;
+    for (const sx of [-1, 1]) {
+      const post = new _Mesh(new CylinderGeometry(0.62, 0.62, postH, 18), postMat);
+      post.position.set(sx * (gw / 2 + 0.62), postH / 2 - 0.6, 0);
+      g.add(post);
+    }
+    const bar = new _Mesh(new CylinderGeometry(0.55, 0.55, gw + 2.5, 18), postMat);
+    bar.rotation.z = Math.PI / 2;
+    bar.position.set(0, gh + 0.55, 0);
+    g.add(bar);
+    const boom = new _Mesh(new CylinderGeometry(0.5, 0.5, gw + 1.2, 14), postMat);
+    boom.rotation.z = Math.PI / 2;
+    boom.position.set(0, 0.1, -(gd - 0.35));
+    g.add(boom);
+    for (const sx of [-1, 1]) {
+      const strip = new _Mesh(new BoxGeometry(0.12, gh, 0.12), trimMat);
+      strip.position.set(sx * (gw / 2 + 0.02), gh / 2, 0);
+      g.add(strip);
+    }
+    const under = new _Mesh(new BoxGeometry(gw + 0.2, 0.12, 0.12), trimMat);
+    under.position.set(0, gh - 0.06, 0);
+    g.add(under);
+    // droop net (same silhouette family as the arena net, light line version)
     const pts = [];
-    for (let i = 0; i <= 10; i++) {
-      const x = -w / 2 + (w / 10) * i;
-      pts.push(x, h, 0, x, 0.1, -1.6);
-      if (i < 10) { pts.push(x, h * (0.35), -1.0, x + w / 10, h * 0.35, -1.0); }
+    const P = 0.62, z0 = -0.35, zBack = -(gd - 0.2);
+    const prof = (y) => z0 + (zBack - z0) * Math.pow(Math.max(0, 1 - y / gh), P);
+    const nx = 19, ny = 8;
+    for (let i = 0; i < nx; i++) {
+      const x = -gw / 2 + 0.2 + ((gw - 0.4) * i) / (nx - 1);
+      let pyy = gh, pzz = prof(gh);
+      for (let k = 1; k <= ny; k++) {
+        const y = gh - (gh * k) / ny;
+        const z = prof(y);
+        pts.push(x, pyy, pzz, x, y, z);
+        pyy = y; pzz = z;
+      }
+    }
+    for (let k = 0; k <= ny; k += 2) {
+      const y = gh - (gh * k) / ny;
+      const z = prof(y);
+      pts.push(-gw / 2 + 0.2, y, z, gw / 2 - 0.2, y, z);
     }
     const netGeo = new BufferGeometry();
     netGeo.setAttribute('position', new Float32BufferAttribute(pts, 3));
-    g.add(new LineSegments(netGeo, new LineBasicMaterial({ color: 0xd9e6ec, transparent: true, opacity: 0.65 })));
+    g.add(new LineSegments(netGeo, new LineBasicMaterial({ color: 0xd9e6ec, transparent: true, opacity: 0.6 })));
     return g;
   }
 
@@ -298,9 +327,9 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
         if (!gxBall) { gxBall = createBallMesh(); scene.add(gxBall); }
         gxBall.visible = true;
         // serve from behind the camera side, arcing into a varied spot in the mouth
-        const tx = (Math.sin(simT * 3.7) * 0.5) * 4.5;
-        const ty = 1.2 + Math.abs(Math.sin(simT * 2.3)) * 2.6;
-        gxBall.position.set(tx * 0.4, 1.4, 14);
+        const tx = Math.sin(simT * 3.7) * 10;
+        const ty = 1.4 + Math.abs(Math.sin(simT * 2.3)) * 6.5;
+        gxBall.position.set(tx * 0.4, 1.4, 18);
         const T = 0.85;
         gxBallVel.set(
           (tx - gxBall.position.x) / T,

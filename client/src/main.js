@@ -414,6 +414,7 @@ function boot() {
   // V5 .io flow (§3): which room we're in + the menu/queue bookkeeping.
   let roomPlaylist = ''; // welcome.playlist: 'private' | 'freeplay' | PLAYLISTS key
   let roomIsQueue = false; // true for casual-*/ranked-* rooms (no room-lobby UI)
+  let roomIsSolo = false;  // V7.3: freeplay = instant solo practice, no room-lobby UI
   let lastQueuedPlaylist = ''; // PLAY AGAIN re-queues this
   let lastSentName = ''; // name the current socket hello'd with (rename = reconnect)
   let pendingAfterSession = null; // menu action deferred until the session ack lands
@@ -582,7 +583,7 @@ function boot() {
       // rooms fall back to their room lobby overlay (websocket + room keep
       // running); matchmade rooms have no lobby UI — leaving means the menu
       // (the server rates a ranked walk-out as the loss).
-      if (roomIsQueue) leaveRoomToMenu();
+      if (roomIsQueue || roomIsSolo) leaveRoomToMenu(); // solo practice has no room lobby
       else leaveToLobby();
     }
   });
@@ -1013,6 +1014,7 @@ function boot() {
     // room-lobby overlay entirely — matchFound → countdown → game.
     roomPlaylist = typeof w.playlist === 'string' ? w.playlist : 'private';
     roomIsQueue = !!PLAYLISTS[roomPlaylist];
+    roomIsSolo = roomPlaylist === 'freeplay';
     // Fresh room: the previous room's end screens / tallies never bleed in.
     matchOver = false;
     leftMatch = false;
@@ -1028,7 +1030,7 @@ function boot() {
       if (Array.isArray(w.lobby.players)) applyPlayers(w.lobby.players);
       if (typeof w.lobby.phase === 'string') lobbyPhase = w.lobby.phase;
       else if (!lobbyPhase) lobbyPhase = 'lobby';
-      if (!roomIsQueue) lobby.update(w.lobby);
+      if (!roomIsQueue && !roomIsSolo) lobby.update(w.lobby);
     } else if (!lobbyPhase) {
       lobbyPhase = 'lobby';
     }
@@ -1037,7 +1039,7 @@ function boot() {
     // whenever lobby.js's INTERNAL phase still says 'lobby' (stale from an
     // earlier private/freeplay room — queue rooms never push lobby.update).
     // Queue rooms must never show the room-lobby UI: force it back down.
-    if (roomIsQueue) lobby.hide();
+    if (roomIsQueue || roomIsSolo) lobby.hide();
     maybeSetOwnBoat();
     // Menu handoff: queue rooms keep the match-found flash up briefly over the
     // starting countdown (.io beat); freeplay/private cut straight to the room.
@@ -1068,6 +1070,12 @@ function boot() {
     // rebroadcasts (X3 ping refreshes) leave the current mode alone.
     if (msg.settings) ballMesh.setMode(msg.settings.ballMode);
     if (typeof msg.phase === 'string') lobbyPhase = msg.phase;
+    if (roomIsSolo) {
+      // V7.3 freeplay: instant solo practice — roster still applies (rigs/styles),
+      // but the room-lobby overlay never shows.
+      maybeSetOwnBoat();
+      return;
+    }
     if (roomIsQueue) {
       // Queue rooms drive no room-lobby UI, and their post-match auto-return to
       // 'lobby' phase must NOT clear the FINAL board — the user acts on it
@@ -1285,6 +1293,10 @@ function boot() {
           const sp = roster.get(evt.scorer);
           evt.gx = sp && sp.style ? (sp.style.gx ?? 0) : 0;
         }
+        if (evt.kind === 'freeplayGoal' && evt.scorer != null) {
+          const sp = roster.get(evt.scorer);
+          evt.gx = sp && sp.style ? (sp.style.gx ?? 0) : 0;
+        }
         if (evt.kind === 'demo' && evt.victim != null) {
           // the victim's own equipped explosion sends them off
           const vp = roster.get(evt.victim);
@@ -1490,7 +1502,7 @@ function boot() {
   // phase must keep the FINAL board up); private/freeplay keep the V2 split.
   function syncUiMode() {
     const m = !welcomed ? 'menu'
-      : roomIsQueue ? 'game'
+      : roomIsQueue || roomIsSolo ? 'game'
       : leftMatch || lobbyPhase === 'lobby' || lobbyPhase === '' ? 'lobby' : 'game';
     if (m === mode) return;
     mode = m;
@@ -1762,7 +1774,7 @@ function boot() {
     // Boats: create/update/destroy by id — live prediction, the replay
     // timeline, or (menu scope) nothing: stale predictor states never render.
     frameStamp++;
-    ballMesh.visible = welcomed || replayOwns;
+    ballMesh.visible = (welcomed || replayOwns) && (replayOwns || res.hud.phase !== 'goal');
     if (!welcomed && !replayOwns) {
       sweepRigs(); // nothing upserted → every rig retires
       menuStates.ball = res.ball;

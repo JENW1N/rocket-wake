@@ -43,7 +43,8 @@ const IMPACT_INJECT_MIN = 2;                          // m/s — wake splash thr
 // held by a strong overdamped spring while in surface contact (replaces the old
 // submerged-column buoyancy entirely — the ball never has a water column above it).
 const SURFACE_RESTITUTION = 0.45;  // springy surface bounce — a dropped ball skips twice
-const BOUNCE_MIN_SPEED = 2;        // m/s — gentler arrivals hand straight to the spring
+const BOUNCE_MIN_SPEED = 3;        // m/s — gentler arrivals hand straight to the spring (V7.3: was 2 — the 2–3 band micro-bounced at the waterline)
+const BOUNCE_FULL_SPEED = 3.6;     // m/s — short blend band up to the full springy rebound
 const FLOAT_SPRING = 240;          // s⁻² — ride-height spring stiffness (per unit mass)
 const FLOAT_DAMP = 34;             // s⁻¹ — ≥ 2·√FLOAT_SPRING ⇒ overdamped (ζ ≈ 1.1):
 // discrete check at 60 Hz: z² − (2 − C·dt)·z + (1 − C·dt + K·dt²) has real roots
@@ -249,11 +250,17 @@ export function stepBall(state, env, dt) {
       // the ball is set back onto the surface so it never bites the water.
       v.y = down * P.skimRestitution;
       p.y = waterY1 + BALL.radius;
+      // each skip sheds pace into the water — visible drag, no infinite skimming
+      v.x *= 0.93;
+      v.z *= 0.93;
     } else if (down > BOUNCE_MIN_SPEED) {
-      // Springy surface bounce (V3): a dropped beach ball BOUNCES off water a
-      // couple of times before settling. Parked exactly at floatY — >= above
-      // treats that as airborne, so the rebound leaves cleanly next tick.
-      v.y = down * SURFACE_RESTITUTION;
+      // Springy surface bounce (V3), speed-scaled (V7.3): full rebound needs a
+      // real drop; gentle arrivals blend into the float spring instead of
+      // chattering micro-bounces at the waterline — the "glitchy skip" fix.
+      let bt = (down - BOUNCE_MIN_SPEED) / (BOUNCE_FULL_SPEED - BOUNCE_MIN_SPEED);
+      if (bt > 1) bt = 1;
+      bt = bt * bt * (3 - 2 * bt);
+      v.y = down * SURFACE_RESTITUTION * bt;
       p.y = floatY1;
     }
     // Gentler arrivals fall through: the float spring catches them next ticks.

@@ -1189,7 +1189,7 @@ export class RoomManager {
     const room = this._createRoom({ playlist: 'freeplay' });
     const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style });
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
-    s.room = room;   // solo host; bots addable via the existing lobby config
+    s.room = room;   // V7.3: instant solo practice — no lobby UI, no bots (private has those)
   }
 
   _onPrivateCreate(ws, s) {

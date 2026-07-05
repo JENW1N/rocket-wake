@@ -453,15 +453,17 @@ export class Predictor {
       slot.score1 = st.score[1] | 0;
     }
 
-    // Mirror Match.gatesMovement exactly ('countdown' | 'goal' | 'over') — the
-    // server isn't stepping boats in any of these, so predicting rubber-bands.
-    const frozen = slot.phase === 'countdown' || slot.phase === 'goal' || slot.phase === 'over';
+    // Mirror Match.gatesMovement exactly ('countdown' | 'over') — the server
+    // isn't stepping boats in those, so predicting rubber-bands. 'goal' is a
+    // celebration (V7.3): boats predict as normal, only the BALL is out of play.
+    const frozen = slot.phase === 'countdown' || slot.phase === 'over';
     this._frozen = frozen;
+    this._ballDead = slot.phase === 'goal';
 
     // Own boat FIRST, ball second: the ball's re-predicted ticks collide against
     // the own hull, so it must see the freshly corrected boat state.
     this._reconcileOwn(slot, frozen, snap);
-    this._reconcileBall(slot, frozen);
+    this._reconcileBall(slot, frozen || this._ballDead);
   }
 
   // Own-boat rewind/replay/error-fold (extracted verbatim from onSnapshot so the
@@ -734,7 +736,7 @@ export class Predictor {
       // than MAX_BALL_PRED_TICKS falls back to the interpolated path below.
       const br = this._ballRender;
       let ballSet = false;
-      if (this._frozen) {
+      if (this._frozen || this._ballDead) {
         if (newest.hasBall) {
           const nb = newest.ball;
           br.pos.set(nb.pos.x, nb.pos.y, nb.pos.z);

@@ -173,7 +173,8 @@ export const BALL = {
   ccdMinSpeed: 8,        // relative boat↔ball speed above which swept collision substeps engage
   restitution: 0.72,   // walls/posts
   touchRestitution: 0.3,  // boat contact — RL car-ball touches are barely elastic
-  spinPaddle: 0.4,        // floating spin swims the ball (ω × up drift — visible, not silly)
+  spinPaddle: 0.4,
+  deckGrip: 0.22,      // V7.3 dribble: per-tick horizontal pull toward the hull on soft top contacts        // floating spin swims the ball (ω × up drift — visible, not silly)
   floatSpinDampMul: 0.35, // water keeps spin alive — damp far slower while afloat
   carryFactor: 0.65,   // fraction of boat velocity added on touch (RL-ish powered touches)
   hitElasticity: 1.45, // impulse scale boat→ball

@@ -39,6 +39,12 @@ const PAD_VERTICAL_BAND = 2.5;
 
 const PAD_COUNT_MASK = (1 << MOVE.pads.length) - 1;
 
+// Frozen-phase seating input: everything off, hands off the wheel.
+const SEAT_INPUT = Object.freeze({
+  throttle: 0, steer: 0, pitch: 0, yaw: 0, roll: 0,
+  boost: false, jump: false, slide: false, jumpPressed: false
+});
+
 // V7.2 demolitions: contact test runs without resolving so a demo hit explodes
 // the victim instead of bumping it; non-demo contacts resolve normally after.
 const _NO_RESOLVE = { resolve: false };
@@ -154,19 +160,49 @@ export class Simulation {
     if (boat && decodedInput) boat.setInput(decodedInput, seq);
   }
 
+  // RL-canon 0:00 stoppage input: is the ball touching the water right now?
+  _ballOnWater() {
+    const b = this.ball.state;
+    const surf = this.waves.height(b.pos.x, b.pos.z, this._env.t) +
+      (this.wake ? this.wake.sample(b.pos.x, b.pos.z) : 0);
+    return b.pos.y - BALL.radius <= surf + 0.1;
+  }
+
+  // Countdown / post-match: boats are pinned in place but ride the swell (V7.3,
+  // John: no hulls phased into the water at kickoff). One neutral-input shared
+  // step gives real buoyancy bob/roll; x/z and heading stay locked to the spot.
+  _seatFrozenBoats() {
+    const boats = this._boatList;
+    for (let i = 0; i < boats.length; i++) {
+      const b = boats[i];
+      const st = b.state;
+      if (st.demolished) continue;
+      const px = st.body.pos.x, pz = st.body.pos.z;
+      stepBoat(st, SEAT_INPUT, this._env, DT);
+      st.body.pos.x = px;
+      st.body.pos.z = pz;
+      st.body.vel.x = 0;
+      st.body.vel.z = 0;
+      st.body.angVel.y = 0; // heading stays on the kickoff line
+    }
+  }
+
   tick() {
     this._env.t = this._tickCount * DT; // sim seconds for THIS step — never wall clock
-    this.match.tick();                  // may flip phases / trigger kickoff reset
+    this.match.tick(this._ballOnWater()); // may flip phases / trigger kickoff reset
 
     if (this.match.gatesMovement) {
-      // Countdown / goal freeze / post-match: no physics. Positions stay pinned
-      // (kickoff reset zeroed all velocities; nothing below runs to move them).
-      // Wake keeps decaying so water settles — the client steps its wake every
+      // Countdown / post-match: no driving. Boats still ride the swell (above);
+      // wake keeps decaying so water settles — the client steps its wake every
       // frame regardless of phase, so both fields stay in agreement.
+      this._seatFrozenBoats();
       this.wake.step(DT);
       this._tickCount++;
       return;
     }
+    // V7.3: during the goal celebration boats drive on but the ball is out of
+    // play — no touches, no ball step, no goal checks until the kickoff reset.
+    const ballInPlay = !this.match.ballRemoved;
 
     const boats = this._boatList;
     const tick = this._tickCount;
@@ -236,14 +272,16 @@ export class Simulation {
 
     // 4. Boat↔ball touches (resolves impulse + RL carry inside physics).
     const ballState = this.ball.state;
-    _ballBody.pos = ballState.pos;     // re-aliased every tick: ball.reset()
-    _ballBody.vel = ballState.vel;     // swaps in a fresh state object
-    _ballBody.angVel = ballState.spin;
-    for (let i = 0; i < boats.length; i++) {
-      const b = boats[i];
-      if (b.state.demolished) continue;
-      const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, this._ballParams);
-      if (hit) this.ball.recordTouch(b, tick);
+    if (ballInPlay) {
+      _ballBody.pos = ballState.pos;     // re-aliased every tick: ball.reset()
+      _ballBody.vel = ballState.vel;     // swaps in a fresh state object
+      _ballBody.angVel = ballState.spin;
+      for (let i = 0; i < boats.length; i++) {
+        const b = boats[i];
+        if (b.state.demolished) continue;
+        const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, this._ballParams);
+        if (hit) this.ball.recordTouch(b, tick);
+      }
     }
 
     // 5. Wake: deposit behind every stern, then decay+diffuse once.
@@ -253,10 +291,10 @@ export class Simulation {
     this.wake.step(DT);
 
     // 6. Ball physics.
-    stepBall(ballState, this._env, DT);
+    if (ballInPlay) stepBall(ballState, this._env, DT);
 
     // 7. Goals. Warmup (lobby) goals only re-center the ball — no score, no event.
-    const scored = checkGoal(ballState);
+    const scored = ballInPlay ? checkGoal(ballState) : null;
     if (scored) {
       // V2 §4 goal shockwave: a big ring expanding from the scored goal's mouth
       // ('orange' scored ⇒ ball crossed blue's line at z = −halfLength). Fired for
@@ -268,6 +306,13 @@ export class Simulation {
         ARENA.goal.width * 0.5
       );
       if (this.match.phase === 'lobby') {
+        // Warmup/freeplay goals: no score, no banner — but the explosion still
+        // fires client-side (V7.3: freeplay is the solo practice mode).
+        const p = ballState.pos;
+        this.events.push({
+          t: MSG.EVENT, kind: 'freeplayGoal', team: scored,
+          scorer: this.ball.scorerFor(scored), pos: { x: p.x, y: p.y, z: p.z }
+        });
         this._resetBall();
       } else {
         const p = ballState.pos;
@@ -382,6 +427,7 @@ export class Simulation {
     const spots = MATCH.kickoffSpots[Math.min(3, members.length)];
     for (let i = 0; i < members.length; i++) {
       const { pos, yaw } = spotPosition(team, spots[Math.min(i, spots.length - 1)]);
+      pos.y = this.waves.height(pos.x, pos.z, this._env.t); // start ON the swell
       members[i].respawn(pos, yaw);
     }
   }
