@@ -110,6 +110,14 @@ export function createMenu({
   const h1 = el('h1', 'rw-wordmark rw-menu-logo-sm');
   h1.append(el('span', 'rw-wordmark-a', 'Rocket'), el('span', 'rw-wordmark-b', ' Wake'));
   head.appendChild(h1);
+  // John's logo replaces the text wordmark the moment /logo.png exists
+  // (drop-in: client/assets/logo.png; text stays as the fallback).
+  const logoImg = el('img', 'rw-logo-img rw-hidden');
+  logoImg.src = '/logo.png';
+  logoImg.alt = 'Rocket Wake';
+  logoImg.draggable = false;
+  logoImg.addEventListener('load', () => { h1.classList.add('rw-hidden'); logoImg.classList.remove('rw-hidden'); });
+  head.appendChild(logoImg);
   inner.appendChild(head);
 
   const rail = el('nav', 'rw-rail');
