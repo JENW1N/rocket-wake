@@ -15,6 +15,9 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 
 import { AI, BOATS, MATCH, NET, TICK_RATE, WAVES } from '../shared/constants.js';
+
+// RW_PORT env override lets a test instance run beside the live server
+const PORT = Number(process.env.RW_PORT || process.env.PORT) || NET.port;
 import { Simulation } from './game/simulation.js';
 import { RoomManager, startSimMatch } from './net/rooms.js';
 
@@ -201,7 +204,7 @@ function printAddresses() {
       const isV4 = a.family === 'IPv4' || a.family === 4;
       if (!isV4) continue;
       const tag = isTailscale(a.address) ? ' (tailscale)' : '';
-      console.log(`  http://${a.address}:${NET.port}${tag}  [${ifname}]`);
+      console.log(`  http://${a.address}:${PORT}${tag}  [${ifname}]`);
     }
   }
 }
@@ -273,13 +276,13 @@ function startServer() {
   wss.on('error', () => {});
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(`Port ${NET.port} is already in use — is another Rocket Wake server running?`);
+      console.error(`Port ${PORT} is already in use — is another Rocket Wake server running?`);
       process.exit(1);
     }
     throw err;
   });
 
-  server.listen(NET.port, '0.0.0.0', printAddresses);
+  server.listen(PORT, '0.0.0.0', printAddresses);
 
   const shutdown = () => {
     clearInterval(loop);

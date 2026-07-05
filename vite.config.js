@@ -13,7 +13,7 @@ export default defineConfig({
     host: true,
     port: 5173,
     proxy: {
-      '/ws': { target: 'ws://localhost:3000', ws: true }
+      '/ws': { target: process.env.RW_WS_TARGET || 'ws://localhost:3000', ws: true }
     },
     fs: { allow: ['..'] }
   },

@@ -38,7 +38,8 @@ import {
   CylinderGeometry, DoubleSide, Group, InstancedBufferAttribute, InstancedMesh,
   LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial,
   MeshPhysicalMaterial, MeshStandardMaterial, OctahedronGeometry, PlaneGeometry, Quaternion,
-  RepeatWrapping, ShaderMaterial, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3
+  RepeatWrapping, ShaderMaterial, SphereGeometry, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
+  Vector4
 } from 'three';
 import { ARENA, CROWD, MOVE, STADIUM, TEAM_COLORS, WATER } from '../../../shared/constants.js';
 import { mulberry32 } from '../../../shared/waves.js';
@@ -344,12 +345,52 @@ function buildBuoys(group) {
 }
 
 // ---------------------------------------------------------------------------
-// glass walls: additive fresnel — V2 pass: less milky base fill, sharper grazing
-// response and a faint positional sheen so the panels read as GLASS
+// glass walls: hexfield (V7, John's pick) — additive fresnel body with a hex-cell
+// lattice: luminous seams at grazing angles, slow per-cell twinkle, a shimmer band
+// sweeping the perimeter, and impact flares (expanding rings fed by wallImpact).
 
-function makeFresnelMaterial() {
+const WALL_IMPACT_SLOTS = 6;
+
+// plain fresnel glass for the stadium balcony railing — the hex lattice is a
+// field-wall identity; up on the rail it would read as noise
+function makeRailGlassMaterial() {
   return new ShaderMaterial({
     uniforms: { uColor: { value: new Color(0x8fdcff) } },
+    vertexShader: /* glsl */ `
+      varying vec3 vNormalW;
+      varying vec3 vPosW;
+      void main() {
+        vNormalW = normalize(mat3(modelMatrix) * normal);
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vPosW = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      varying vec3 vNormalW;
+      varying vec3 vPosW;
+      void main() {
+        vec3 V = normalize(cameraPosition - vPosW);
+        vec3 N = normalize(vNormalW);
+        float fres = pow(1.0 - abs(dot(N, V)), 4.0);
+        gl_FragColor = vec4(uColor * (fres * 0.45 + 0.005), 1.0);
+      }`,
+    transparent: true,
+    blending: AdditiveBlending,
+    depthWrite: false,
+    side: DoubleSide
+  });
+}
+
+function makeHexfieldMaterial(sharedU) {
+  const impacts = [];
+  for (let i = 0; i < WALL_IMPACT_SLOTS; i++) impacts.push(new Vector4(0, 0, 0, -100));
+  return new ShaderMaterial({
+    uniforms: {
+      uColor: { value: new Color(0x8fdcff) },
+      uTime: sharedU.uTime,
+      uImpacts: { value: impacts }
+    },
     vertexShader: /* glsl */ `
       varying vec3 vNormalW;
       varying vec3 vPosW;
@@ -363,17 +404,52 @@ function makeFresnelMaterial() {
       }`,
     fragmentShader: /* glsl */ `
       uniform vec3 uColor;
+      uniform float uTime;
+      uniform vec4 uImpacts[${WALL_IMPACT_SLOTS}];
       varying vec3 vNormalW;
       varying vec3 vPosW;
       varying vec2 vUv;
+
+      float hexDist(vec2 p) {
+        p = abs(p);
+        return max(dot(p, vec2(0.8660254, 0.5)), p.x);
+      }
       void main() {
         vec3 V = normalize(cameraPosition - vPosW);
         vec3 N = normalize(vNormalW);
         float fres = pow(1.0 - abs(dot(N, V)), 4.0);
-        float edge = smoothstep(0.86, 1.0, vUv.y) * 0.08;   // faint lit top edge
-        // static pseudo-reflection streaks, gated by fresnel — glass, not fog
-        float sheen = pow(max(0.0, sin(vPosW.x * 0.11 + vPosW.y * 0.21 + vPosW.z * 0.07)), 8.0) * fres * 0.30;
-        gl_FragColor = vec4(uColor * (fres * 0.45 + edge + 0.005) + vec3(sheen), 1.0);
+
+        // hex lattice in wall space: x+z walks every wall (axis panels and the
+        // corner shells), y is height; 2.6 m cells, rows offset for honeycomb
+        vec2 huv = vec2(vPosW.x + vPosW.z, vPosW.y * 1.1547) / 2.6;
+        vec2 rr = vec2(1.0, 1.7320508);
+        vec2 ha = mod(huv, rr) - rr * 0.5;
+        vec2 hb = mod(huv - rr * 0.5, rr) - rr * 0.5;
+        vec2 gv = dot(ha, ha) < dot(hb, hb) ? ha : hb;
+        float edgeD = 0.5 - hexDist(gv);               // 0 at seams
+        vec2 cellId = huv - gv;
+        float hash = fract(sin(dot(cellId, vec2(127.1, 311.7))) * 43758.5453);
+
+        float seam = smoothstep(0.075, 0.0, edgeD);
+        float tw = 0.78 + 0.22 * sin(uTime * 0.8 + hash * 6.2832);          // cell twinkle
+        float band = pow(0.5 + 0.5 * sin((vPosW.x + vPosW.z) * 0.045 - uTime * 0.5 + hash * 0.6), 18.0);
+
+        // impact flares — expanding ring lights the lattice around the hit
+        float imp = 0.0;
+        for (int i = 0; i < ${WALL_IMPACT_SLOTS}; i++) {
+          float age = uTime - uImpacts[i].w;
+          float live = step(0.0, age) * step(age, 1.1);
+          float d = distance(vPosW, uImpacts[i].xyz);
+          float ring = smoothstep(2.6, 0.0, abs(d - age * 15.0));
+          imp += ring * live * (1.0 - age * 0.9);
+        }
+
+        float edgeTop = smoothstep(0.86, 1.0, vUv.y) * 0.08;  // faint lit top edge
+        float seamGlow = seam * (0.07 + fres * 0.68) * tw;
+        float sheen = band * (0.05 + fres * 0.22);
+        vec3 col = uColor * (fres * 0.34 + seamGlow + sheen + edgeTop + 0.004)
+                 + uColor * imp * (seam * 1.7 + 0.10);
+        gl_FragColor = vec4(col, 1.0);
       }`,
     transparent: true,
     blending: AdditiveBlending,
@@ -382,8 +458,8 @@ function makeFresnelMaterial() {
   });
 }
 
-function buildGlassWalls(group) {
-  const glass = makeFresnelMaterial();
+function buildGlassWalls(group, sharedU) {
+  const glass = makeHexfieldMaterial(sharedU);
   const hw = ARENA.halfWidth, hl = ARENA.halfLength, ch = ARENA.ceiling, r = ARENA.cornerRadius;
   const gw = ARENA.goal.width, gh = ARENA.goal.height;
 
@@ -431,6 +507,16 @@ function buildGlassWalls(group) {
     mullions.setMatrixAt(i, _trs);
   }
   group.add(mullions);
+
+  // round-robin impact writer for the shimmer flares
+  let slot = 0;
+  return {
+    impact(x, y, z) {
+      const v = glass.uniforms.uImpacts.value[slot];
+      v.set(x, y, z, sharedU.uTime.value);
+      slot = (slot + 1) % WALL_IMPACT_SLOTS;
+    }
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,7 +1128,7 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
   const steelMesh = new Mesh(steel.build(), new MeshStandardMaterial({
     color: 0x353b44, roughness: 0.5, metalness: 0.65, vertexColors: true
   }));
-  const railGlassMesh = new Mesh(glassAcc.build(), makeFresnelMaterial());
+  const railGlassMesh = new Mesh(glassAcc.build(), makeRailGlassMaterial());
   bowl.add(steelMesh, railGlassMesh);
 
   // --- jumbotron screens (one shared canvas texture, two meshes) ---
@@ -1345,13 +1431,14 @@ export function createArena(quality = 'med') {
   const registries = { goalTrims: {} };
 
   const { buoys, pts: buoyPts, n: buoyCount } = buildBuoys(group);
-  buildGlassWalls(group);
+  // crowd/cloth/glass animation clock — shared object, written once per frame
+  const sharedU = { uTime: { value: 0 } };
+  const glassCtl = buildGlassWalls(group, sharedU);
+  group.userData.wallImpact = (x, y, z) => glassCtl.impact(x, y, z);
   buildGoal(group, -1, palette.blue, registries.goalTrims, 'blue');   // blue defends z = −halfLength
   buildGoal(group, 1, palette.orange, registries.goalTrims, 'orange');
   const pads = buildPads(group);
 
-  // crowd/cloth animation uniforms — shared objects, written once per frame
-  const sharedU = { uTime: { value: 0 } };
   const crowdU = {
     uTime: sharedU.uTime,
     uExcite: { value: 0 },
@@ -1532,5 +1619,5 @@ export function createArena(quality = 'med') {
     if (m && (m.score != null || m.clock != null)) jumbo.set(m.score, m.clock);
   }
 
-  return { group, update, setTeamColors, setQuality };
+  return { group, update, setTeamColors, setQuality, wallImpact: group.userData.wallImpact };
 }

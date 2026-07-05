@@ -557,6 +557,7 @@ function boot() {
   let menuScene = null;
   let menuPrOverride = false;
   let ballPrevVy = 0;
+  const ballPrevVh = { x: 0, z: 0 }; // horizontal vel memory for wall-hit flares
   const _ballSplashV = new Vector3();
   function ensureMenuScene() {
     if (menuScene) return menuScene;
@@ -1827,7 +1828,23 @@ function boot() {
         effects.splashAt?.(_ballSplashV.set(bp.x, surfB, bp.z), Math.min(1.8, impact * 0.12));
       }
       ballPrevVy = bv.y;
+
+      // Wall-hit hexfield flare (V7): a horizontal velocity reversal near the
+      // glass means the ball banked off it — light the lattice at the spot.
+      const nearWallX = ARENA.halfWidth - Math.abs(bp.x) < BALL.radius + 1.6;
+      const nearWallZ = ARENA.halfLength - Math.abs(bp.z) < BALL.radius + 1.6;
+      const flippedX = nearWallX && ballPrevVh.x * bv.x < 0 && Math.abs(ballPrevVh.x) > 4;
+      const flippedZ = nearWallZ && ballPrevVh.z * bv.z < 0 && Math.abs(ballPrevVh.z) > 4;
+      if (flippedX || flippedZ) {
+        const wx = flippedX ? Math.sign(bp.x) * ARENA.halfWidth : bp.x;
+        const wz = flippedZ ? Math.sign(bp.z) * ARENA.halfLength : bp.z;
+        arena.wallImpact?.(wx, Math.max(bp.y, 1), wz);
+      }
+      ballPrevVh.x = bv.x;
+      ballPrevVh.z = bv.z;
     }
+    // debug handle for visual verification (screenshot tooling stages flares)
+    if (!window.rwDbg) window.rwDbg = { wallImpact: (x, y, z) => arena.wallImpact?.(x, y, z) };
 
     if (!welcomed) {
       // Menu scope renders the garage scene (V6 §1); the arena scene idles.

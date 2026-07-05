@@ -53,19 +53,21 @@ describe('WakeField — 2D wave equation (V2 §4)', () => {
 
   it('injection near a wall reflects a signal back toward the interior', () => {
     const wake = new WakeField();
-    // Source 8 m off the x = −40 wall; two probes equidistant from the source:
-    // one hugging the wall (incident + reflected superpose under Neumann), one
-    // mirrored on the open-water side (incident only).
-    wake.inject(-32, 0, 1, 2.5);
+    // Source 8 m off the −x wall (position derived from ARENA so field resizes
+    // don't strand the probes in open water); two probes equidistant from the
+    // source: one hugging the wall (incident + reflected superpose under
+    // Neumann), one mirrored on the open-water side (incident only).
+    const hw = ARENA.halfWidth;
+    wake.inject(-(hw - 8), 0, 1, 2.5);
     let maxNear = 0;
     let maxFree = 0;
     const srcSeries = [0]; // |h| at the source point, index = tick
     const ticks = Math.round(3.0 / DT);
     for (let s = 1; s <= ticks; s++) {
       wake.step(DT);
-      maxNear = Math.max(maxNear, Math.abs(wake.sample(-39.5, 0)));
-      maxFree = Math.max(maxFree, Math.abs(wake.sample(-24.5, 0)));
-      srcSeries.push(Math.abs(wake.sample(-32, 0)));
+      maxNear = Math.max(maxNear, Math.abs(wake.sample(-(hw - 0.5), 0)));
+      maxFree = Math.max(maxFree, Math.abs(wake.sample(-(hw - 15.5), 0)));
+      srcSeries.push(Math.abs(wake.sample(-(hw - 8), 0)));
     }
 
     // Reflective wall ⇒ constructive superposition at the wall. An absorbing or

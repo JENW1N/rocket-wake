@@ -8,15 +8,17 @@ export const SNAPSHOT_RATE = 30;
 export const GRAVITY = 16; // m/s² — floatier than Earth, RL-feel at boat scale
 
 export const ARENA = {
-  halfWidth: 40,   // x extent  (field is 80 m wide)
-  halfLength: 60,  // z extent  (field is 120 m long; blue goal at z=-60, orange at z=+60)
-  ceiling: 24,
-  cornerRadius: 8,   // vertical quarter-cylinder ramps at the four wall-wall corners
+  // V7 full upsize (John): +25% field, goals scaled past RL-proportional so they
+  // finally read right against boat lengths.
+  halfWidth: 50,   // x extent  (field is 100 m wide)
+  halfLength: 75,  // z extent  (field is 150 m long; blue goal at z=-75, orange at z=+75)
+  ceiling: 30,
+  cornerRadius: 10,  // vertical quarter-cylinder ramps at the four wall-wall corners
   wallRestitution: 0.45,   // boats
   goal: {
-    width: 18,   // opening in the end wall, centered on x=0
-    height: 7,
-    depth: 5     // cavity behind the goal line
+    width: 28,   // opening in the end wall, centered on x=0
+    height: 10,
+    depth: 7     // cavity behind the goal line
   }
 };
 
@@ -37,8 +39,8 @@ export const WAVES = {
 // V2: the wake field is a true 2D wave-equation sim (ripples travel, REFLECT off walls,
 // interfere, disperse). CFL: waveSpeed·DT/cellSize = 7/(60·0.625) ≈ 0.19 — safely < 0.7.
 export const WAKE = {
-  gridW: 128,           // 80 m / 128 = 0.625 m cells
-  gridH: 192,           // 120 m / 192 = 0.625 m cells
+  gridW: 160,           // 100 m / 160 = 0.625 m cells (V7 upsize keeps ripple fidelity)
+  gridH: 240,           // 150 m / 240 = 0.625 m cells
   cellSize: 0.625,
   waveSpeed: 7,         // wave-equation c (m/s) — ripple travel speed
   dampingHalfLife: 1.6, // seconds for ripple amplitude to halve
@@ -83,28 +85,28 @@ function boat(o) { return Object.freeze(o); }
 export const BOATS = Object.freeze({
   jetski: boat({
     label: 'Jetski', mass: 90, hitbox: [2.6, 1.1, 1.3], draft: 0.32, wakeFactor: 0.55,
-    maxSpeed: 30, throttleAccel: 16, reverseSpeed: 12,
+    maxSpeed: 33, throttleAccel: 17, reverseSpeed: 12,
     turnRate: 2.9, turnRateHighSpeed: 1.6, grip: 6.5,
     boostAccel: 22, jumpImpulse: 8.5, airTorque: { pitch: 14, yaw: 9.5, roll: 15 },
     buoyPoints: [[-0.45, -0.42, 1.05], [0.45, -0.42, 1.05], [-0.45, -0.42, -1.05], [0.45, -0.42, -1.05], [0, -0.42, 1.24], [0, -0.42, -1.24]]
   }),
   speedboat: boat({
     label: 'Speedboat', mass: 150, hitbox: [3.6, 1.5, 1.15], draft: 0.38, wakeFactor: 1.15,
-    maxSpeed: 33, throttleAccel: 15, reverseSpeed: 11,
+    maxSpeed: 36, throttleAccel: 16, reverseSpeed: 11,
     turnRate: 2.2, turnRateHighSpeed: 1.25, grip: 5.5,
     boostAccel: 23, jumpImpulse: 8.2, airTorque: { pitch: 12, yaw: 8.5, roll: 13 },
     buoyPoints: [[-0.62, -0.38, 1.5], [0.62, -0.38, 1.5], [-0.62, -0.38, -1.5], [0.62, -0.38, -1.5], [0, -0.38, 1.76], [0, -0.38, -1.76]]
   }),
   pontoon: boat({
     label: 'Pontoon', mass: 200, hitbox: [3.8, 2.7, 1.25], draft: 0.34, wakeFactor: 0.85,
-    maxSpeed: 26, throttleAccel: 11, reverseSpeed: 10,
+    maxSpeed: 28, throttleAccel: 12, reverseSpeed: 10,
     turnRate: 1.7, turnRateHighSpeed: 1.05, grip: 7.5,
     boostAccel: 18, jumpImpulse: 7.8, airTorque: { pitch: 10, yaw: 7.5, roll: 10.5 },
     buoyPoints: [[-1.15, -0.45, 1.6], [1.15, -0.45, 1.6], [-1.15, -0.45, -1.6], [1.15, -0.45, -1.6], [0, -0.45, 1.86], [0, -0.45, -1.86]]
   }),
   yacht: boat({
     label: 'Small Yacht', mass: 280, hitbox: [4.8, 2.1, 2.0], draft: 0.55, wakeFactor: 1.5,
-    maxSpeed: 25, throttleAccel: 10, reverseSpeed: 9,
+    maxSpeed: 27, throttleAccel: 11, reverseSpeed: 9,
     turnRate: 1.5, turnRateHighSpeed: 0.95, grip: 6.0,
     boostAccel: 17, jumpImpulse: 7.4, airTorque: { pitch: 9, yaw: 7, roll: 9 },
     buoyPoints: [[-0.85, -0.7, 2.0], [0.85, -0.7, 2.0], [-0.85, -0.7, -2.0], [0.85, -0.7, -2.0], [0, -0.7, 2.3], [0, -0.7, -2.3]]
@@ -112,8 +114,8 @@ export const BOATS = Object.freeze({
 });
 
 export const MOVE = {
-  maxSpeed: 46,            // absolute cap (boosting) — this IS supersonic-cap territory
-  supersonicSpeed: 42,
+  maxSpeed: 50,            // V7: +8% pace for the upsized field
+  supersonicSpeed: 46,
   supersonicHysteresis: 2,
   maxAngVel: 5.5,
   boostStart: 34,
@@ -138,9 +140,9 @@ export const MOVE = {
   slideGrip: 1.2,          // lateral grip while powersliding (vs BOATS.grip)
   // Floating boost rings: [x, z, big?]. Small +12 (4 s respawn), big +100 (10 s respawn).
   pads: [
-    [-30, 0, 1], [30, 0, 1],
-    [-15, -30, 0], [15, -30, 0], [-15, 30, 0], [15, 30, 0],
-    [0, -42, 0], [0, 42, 0]
+    [-37.5, 0, 1], [37.5, 0, 1],
+    [-19, -37.5, 0], [19, -37.5, 0], [-19, 37.5, 0], [19, 37.5, 0],
+    [0, -52.5, 0], [0, 52.5, 0]
   ],
   padSmallAmount: 12,
   padBigAmount: 100,
@@ -205,9 +207,9 @@ export const MATCH = {
   // Kickoff spots per team size, for the team defending z<0 (blue); mirror z (and yaw) for orange.
   // [x, z, yawFacingCenter] — yaw 0 faces +z.
   kickoffSpots: {
-    1: [[0, -43, 0]],
-    2: [[-13, -38, 0.32], [13, -38, -0.32]],
-    3: [[-13, -38, 0.32], [13, -38, -0.32], [0, -47, 0]]
+    1: [[0, -54, 0]],
+    2: [[-16, -47.5, 0.32], [16, -47.5, -0.32]],
+    3: [[-16, -47.5, 0.32], [16, -47.5, -0.32], [0, -59, 0]]
   }
 };
 
@@ -239,8 +241,8 @@ export const REPLAY = {
 };
 
 export const STADIUM = {
-  innerRx: 58,        // bowl inner half-width  (arena halfWidth 40 + moat)
-  innerRz: 78,        // bowl inner half-length (arena halfLength 60 + moat)
+  innerRx: 68,        // bowl inner half-width  (arena halfWidth 50 + moat)
+  innerRz: 93,        // bowl inner half-length (arena halfLength 75 + moat)
   tiers: 4,
   tierRise: 3.2,
   tierDepth: 4.5,
