@@ -507,6 +507,41 @@ export function createEffects(scene, quality, opts) {
     if (Array.isArray(pos)) { px = pos[0] ?? 0; py = pos[1] ?? 2; pz = pos[2] ?? 0; }
     else if (pos) { px = pos.x ?? 0; py = pos.y ?? 2; pz = pos.z ?? 0; }
     const cMult = Math.max(0.4, Math.min(1.2, mult)); // burst stays in the 200–400 band
+    const ey = Math.max(py, 1.2);   // the ACTUAL entry height — top-corner goals explode top-corner
+
+    // 0a) white-hot flash core at the entry point — instant, blinding, gone
+    resetOpts();
+    O.count = Math.round(26 * cMult);
+    O.radial = 4;
+    O.life = 0.16; O.lifeJitter = 0.05;
+    O.size = 2.4; O.sizeJitter = 0.8; O.grow = 9;
+    O.color = 0xfff3d0; O.alpha = 1;
+    O.gravityMul = 0; O.drag = 2;
+    _tmp.set(px, ey, pz);
+    glow.spawn(_tmp, O);
+
+    // 0b) the fireball — orange-yellow pressure burst from where the ball crossed
+    resetOpts();
+    O.count = Math.round(160 * cMult);
+    O.radial = 13;
+    O.life = 0.55; O.lifeJitter = 0.2;
+    O.size = 1.1; O.sizeJitter = 0.5; O.grow = 3.4;
+    O.color = 0xff8a2d; O.colorJitter = 0.3; O.alpha = 0.95;
+    O.gravityMul = -0.15; O.drag = 3.6;   // hot gas lifts as it fades
+    _tmp.set(px, ey, pz);
+    glow.spawn(_tmp, O);
+
+    // 0c) sparks — fast streaks thrown from the blast, falling under gravity
+    resetOpts();
+    O.count = Math.round(90 * cMult);
+    O.radial = 26;
+    O.life = 0.95; O.lifeJitter = 0.35;
+    O.size = 0.28; O.sizeJitter = 0.14; O.grow = 0.4;
+    O.color = 0xffd24d; O.colorJitter = 0.2; O.alpha = 1;
+    O.gravityMul = 1.6; O.drag = 0.9;
+    O.dieBelowWater = true;
+    _tmp.set(px, ey, pz);
+    glow.spawn(_tmp, O);
 
     // 1) radial foam ring racing outward across the water
     resetOpts();
