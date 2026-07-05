@@ -187,7 +187,7 @@ function copyDecodedBoat(dst, src) {
   dst.flags = src.flags | 0;
 }
 
-export function createReplay({ hud, wake, boatTypeFor } = {}) {
+export function createReplay({ hud, wake, boatTypeFor, onGoalMoment } = {}) {
   // --- snapshot ring -------------------------------------------------------
   const slots = [];
   for (let i = 0; i < CAP; i++) slots.push(makeSlot());
@@ -500,12 +500,16 @@ export function createReplay({ hud, wake, boatTypeFor } = {}) {
 
   let pendingEvt = null;
   let pendingDelay = 0;
+  let goalEvt = null;     // V7.7: the buffered goal event — re-fires its explosion in-replay
+  let goalFxFired = false;
   function startFromGoal(evt) {
 
     // The goal event lands right after the goal-tick snapshot: the newest
     // buffered slot IS the goal moment (±one snapshot interval).
     const newest = slots[(head - 1 + CAP) % CAP];
     const oldest = slots[(head - count + CAP) % CAP];
+    goalEvt = evt;
+    goalFxFired = false;
     goalTime = newest.time;
     startTime = goalTime - REPLAY.leadInSeconds;
     if (startTime < oldest.time) startTime = oldest.time; // sparse buffer: shorter lead-in
@@ -706,6 +710,15 @@ export function createReplay({ hud, wake, boatTypeFor } = {}) {
     // DT sub-steps) BEFORE the render sample below refills `frame` for drawing.
     if (wakeReplayOn) advanceWake(playhead);
     sampleFrame(playhead);
+    // V7.7 (John): from the goal moment on, the ball is GONE from the replay —
+    // the detonation is the star of the aftermath, not a ball parked in the net.
+    if (playhead >= goalTime) {
+      frame.hasBall = false;
+      if (!goalFxFired) {
+        goalFxFired = true;
+        if (onGoalMoment && goalEvt) onGoalMoment(goalEvt); // re-fires the explosion in-replay
+      }
+    }
     if (camera) placeCamera(dt, camera);
     return true;
   }

@@ -493,7 +493,11 @@ function boot() {
     boatTypeFor: (id) => {
       const e = roster.get(id);
       return e ? e.boat : id === net.id ? ownType : null;
-    }
+    },
+    // V7.7: the goal explosion re-detonates INSIDE the replay at the goal
+    // moment (often mid slow-mo — the cinematic beat). Visuals only: the horn
+    // and banner already played live before the cut.
+    onGoalMoment: (evt) => effects.onEvent(evt)
   });
   // Reused wrapper so effects can track boats/splashes during replay playback
   // (renderStates shape: effects only reads own/remotes).
@@ -1801,6 +1805,7 @@ function boot() {
         replayRemotes.push(b); // effects track replayed hulls (spray/trails/splashes)
       }
       sweepRigs();
+      ballMesh.visible = rf.hasBall; // V7.7: post-goal replay frames have no ball
       if (rf.hasBall) {
         ballMesh.update(rf.ball, dt); // verbatim state y — update() never smooths it
         ballSquashLift(t);
