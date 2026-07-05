@@ -46,7 +46,9 @@ const SQUASH_OMEGA = Math.PI / BALL.squashTime;  // negative (stretch) lobe peak
 const SQUASH_DECAY = 1.2 / BALL.squashTime;      // envelope ≈ 0.30 at t = squashTime ⇒ ~6% overshoot
 const SQUASH_MIN_ENV = 0.03;                     // below this the wobble is invisible — snap to identity
 const SQUASH_RETRIGGER_T = 0.05;                 // ignore new impacts for the first 50 ms of a squash
-const IMPACT_DV = 6;                             // m/s velocity discontinuity that counts as an impact
+const IMPACT_DV = 9.5; // V7.6.1 (John: skips read laggy): shallow water skims land
+// a ~6 m/s velocity kink — squashing on each one strobed the ball's shape at skip
+// frequency. Only REAL hits (hull touches, hard landings) deform the ball now.
 const TELEPORT_DIST = 6;                         // m per frame ⇒ kickoff/goal reset, not motion
 
 // ---- wet sheen tuning ----

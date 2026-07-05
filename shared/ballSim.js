@@ -35,6 +35,7 @@ const WALL_FRICTION = 0.4;
 
 // Water-response shape parameters (DESIGN-V2 §3 + V3 fix round). Local like
 // WALL_FRICTION — the tunable feel lives in BALL.* constants; these fix the curve:
+const PLANE_MAX_DOWN = 1.2;        // m/s — under this the skim becomes a planing glide (V7.6.1)
 const SKIM_MIN_SPEED = 12;                            // m/s — slower impacts just plop on
 const SKIM_MAX_SIN = Math.sin((20 * Math.PI) / 180);  // incidence < ~20° counts as a skim
 const IMPACT_INJECT_MIN = 2;                          // m/s — wake splash threshold
@@ -244,7 +245,16 @@ export function stepBall(state, env, dt) {
     const down = -v.y;
     const sp = Math.hypot(v.x, v.y, v.z);
     splash = down;
-    if (sp > SKIM_MIN_SPEED && down < sp * SKIM_MAX_SIN) {
+    if (sp > SKIM_MIN_SPEED && down < PLANE_MAX_DOWN) {
+      // V7.6.1 planing (John: the rapid micro-skip tail read as lag): once the
+      // vertical component is tiny, a fast ball stops hopping and RIDES the
+      // surface — a clean glide that sheds pace into the water until the float
+      // spring takes over. No more 8–10 Hz strobe at the end of a skip run.
+      v.y = 0;
+      p.y = waterY1 + BALL.radius;
+      v.x *= 0.985;
+      v.z *= 0.985;
+    } else if (sp > SKIM_MIN_SPEED && down < sp * SKIM_MAX_SIN) {
       // Crest skim (V2 rule; V7.6 sub-tick reflection — John: skips looked
       // laggy). The old code parked the ball ON the surface at the end of the
       // tick: a one-tick vertical teleport of up to half a radius that read as
