@@ -119,6 +119,17 @@ export class InputManager {
       target.addEventListener('keydown', this._onKeyDown, true);
       target.addEventListener('keyup', this._onKeyUp, true);
       target.addEventListener('blur', this._onBlur);
+      // V6 (John): mouse buttons are bindable — Mouse1/Mouse2/Mouse3 behave as
+      // key codes. UI clicks never reach gameplay (guarded in the handler), and
+      // the context menu is suppressed only while Mouse2 is actually bound.
+      this._onMouseDown = (e) => this._handleMouse(e, true);
+      this._onMouseUp = (e) => this._handleMouse(e, false);
+      this._onCtx = (e) => {
+        if (this._codeToActions.has('Mouse2') || this._rebind) e.preventDefault();
+      };
+      target.addEventListener('mousedown', this._onMouseDown, true);
+      target.addEventListener('mouseup', this._onMouseUp, true);
+      target.addEventListener('contextmenu', this._onCtx);
     }
   }
 
@@ -127,6 +138,11 @@ export class InputManager {
     if (t) {
       t.removeEventListener('keydown', this._onKeyDown, true);
       t.removeEventListener('keyup', this._onKeyUp, true);
+      if (this._onMouseDown) {
+        t.removeEventListener('mousedown', this._onMouseDown, true);
+        t.removeEventListener('mouseup', this._onMouseUp, true);
+        t.removeEventListener('contextmenu', this._onCtx);
+      }
       t.removeEventListener('blur', this._onBlur);
     }
     this._target = null;
@@ -214,6 +230,39 @@ export class InputManager {
       if (a === 'jump') this._latch.jump = true;
       else if (a === 'ballcam') this._latch.ballcam = true;
       else if (a === 'menu') this._latch.menu = true;
+    }
+  }
+
+  _handleMouse(e, down) {
+    const code = 'Mouse' + (e.button + 1);   // 0→Mouse1 (left), 1→Mouse2? no: standardize below
+    // DOM: button 0 = left, 1 = middle, 2 = right. Display codes: Mouse1 left,
+    // Mouse2 right, Mouse3 middle (gamer convention).
+    const mapped = e.button === 0 ? 'Mouse1' : e.button === 2 ? 'Mouse2' : e.button === 1 ? 'Mouse3' : code;
+    if (down && this._rebind) {
+      const { action, cb } = this._rebind;
+      this._rebind = null;
+      e.preventDefault();
+      this.setBinding(action, mapped);
+      if (cb) cb(mapped);
+      return;
+    }
+    // Clicks on the UI layer stay UI clicks — only canvas/world input drives boats.
+    if (e.target && e.target.closest && e.target.closest('#ui')) return;
+    const actions = this._codeToActions.get(mapped);
+    if (!actions) return;
+    e.preventDefault();
+    if (down) {
+      const fresh = !this._downCodes.has(mapped);
+      this._downCodes.add(mapped);
+      if (!fresh) return;
+      for (let i = 0; i < actions.length; i++) {
+        const a = actions[i];
+        if (a === 'jump') this._latch.jump = true;
+        else if (a === 'ballcam') this._latch.ballcam = true;
+        else if (a === 'menu') this._latch.menu = true;
+      }
+    } else {
+      this._downCodes.delete(mapped);
     }
   }
 

@@ -2256,32 +2256,50 @@
 .rw-rail.rw-hidden { display: none; }
 
 .rw-rail-btn {
-  background: rgba(3, 20, 34, .66);
-  backdrop-filter: blur(8px);
-  border: 2.5px solid rgba(127, 231, 255, .35);
-  border-radius: 14px;
-  box-shadow: 5px 5px 0 rgba(3, 20, 34, .55);
+  /* Angled-cut identity (John): raked bow edge + hull notch, no rounded glass. */
+  background:
+    repeating-linear-gradient(115deg, rgba(127, 231, 255, .04) 0 2px, transparent 2px 10px),
+    linear-gradient(165deg, #1c3547, #0d2130 65%, #081826);
+  border: none;
+  border-radius: 0;
+  clip-path: polygon(14px 0, 100% 0, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0 100%, 0 14px);
+  box-shadow: 5px 5px 0 rgba(3, 14, 22, .55);
   color: #eafcff;
   font-size: 15px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  font-style: italic;
+  letter-spacing: 2px;
   text-align: left;
-  padding: 13px 18px;
+  padding: 13px 20px;
   cursor: pointer;
-  transition: transform .15s cubic-bezier(.34, 1.56, .64, 1), border-color .15s, box-shadow .15s;
+  position: relative;
+  transition: transform .15s cubic-bezier(.34, 1.56, .64, 1), box-shadow .15s, color .15s;
 }
-.rw-rail-btn:hover { transform: translateX(7px) scale(1.02); border-color: var(--rw-cyan, #00d4ff); }
-.rw-rail-btn:active { transform: translateX(7px) scale(.96); box-shadow: 2px 2px 0 rgba(3, 20, 34, .55); }
+.rw-rail-btn::before {   /* keel stripe wakes up on hover */
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 0;
+  width: 5px;
+  background: rgba(0, 212, 255, .25);
+  transition: background .15s;
+}
+.rw-rail-btn:hover { transform: translateX(8px); color: #7fe7ff; }
+.rw-rail-btn:hover::before { background: #00d4ff; }
+.rw-rail-btn:active { transform: translateX(8px) scale(.96); box-shadow: 2px 2px 0 rgba(3, 14, 22, .55); }
 
 .rw-rail-play {
   background: linear-gradient(135deg, #ff9f52, #ff7722);
-  border-color: rgba(61, 27, 2, .55);
   box-shadow: 6px 6px 0 rgba(120, 48, 5, .5), inset 0 2px 0 rgba(255, 255, 255, .35);
   display: flex;
   flex-direction: column;
   gap: 1px;
-  padding: 15px 18px;
+  padding: 16px 20px;
 }
+.rw-rail-play::before { background: rgba(61, 27, 2, .4); }
+.rw-rail-play:hover { color: inherit; }
+.rw-rail-play:hover::before { background: #3d1b02; }
 .rw-rail-big { font-size: 21px; font-weight: 900; font-style: italic; letter-spacing: 2.5px; color: #3d1b02; }
 .rw-rail-sub { font-size: 9px; font-weight: 800; letter-spacing: 2px; color: rgba(61, 27, 2, .7); text-transform: uppercase; }
 
