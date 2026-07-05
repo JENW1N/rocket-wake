@@ -592,8 +592,16 @@ function boot() {
   // landing page reaches the server (rename = reconnect; hello carries it).
   const menu = createMenu({
     garageState: { boat: playerBoat, style: playerStyle },
-    onGarageView: (open) => ensureMenuScene().setView(open ? 'garage' : 'home'),
+    onGarageView: (open) => {
+      const ms = ensureMenuScene();
+      if (!open) ms.setPreview('boat');   // closing the garage always restores the boat
+      ms.setView(open ? 'garage' : 'home');
+    },
     onGarageTeam: (team) => ensureMenuScene().setStyle(playerStyle, team),
+    onGarageTab: (tab) => ensureMenuScene().setPreview(
+      tab === 'explosion' ? 'explosion' : 'boat',
+      { variant: playerStyle.gx ?? 0 }
+    ),
     onOptions: () => pauseMenu.toggle(),
     onGarage: (patch) => {
       // V6 §2: garage changes — live splash-preview + persist + ride the wire.
@@ -1266,7 +1274,13 @@ function boot() {
   }
 
   net.on('event', (evt) => {
-    const mag = effects.onEvent(evt) || 0;
+    const mag = (() => {
+        if (evt.kind === 'goal' && evt.scorer != null) {
+          const sp = roster.get(evt.scorer);
+          evt.gx = sp && sp.style ? (sp.style.gx ?? 0) : 0;
+        }
+        return effects.onEvent(evt);
+      })() || 0;
     if (cfg.shake && mag > shakeMag) shakeMag = mag;
     audio.onEvent(evt); // horn/eruption/kickoff whoosh etc. (§8)
     if (evt.kind === 'goal') {

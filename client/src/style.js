@@ -28,7 +28,8 @@ export function sanitizeStyle(raw) {
     orange: legacy ? { ...asTeam } : teamPart(src.orange, 'orange'),
     r: idx(src.r, STYLE.trails.length),
     pen: idx(src.pen, STYLE.pennants.length),
-    eng: idx(src.eng, STYLE.engines.length)
+    eng: idx(src.eng, STYLE.engines.length),
+    gx: idx(src.gx, STYLE.explosions.length)
   };
 }
 

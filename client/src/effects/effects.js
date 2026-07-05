@@ -502,7 +502,16 @@ export function createEffects(scene, quality, opts) {
   }
 
   // pos: {x,y,z}, Vector3, or [x,y,z]. Returns the camera-shake magnitude.
-  function goalExplosion(pos, colorHex) {
+  // Explosion variants (garage goal-explosion items): flash / fireball / sparks
+  // palettes per style. Index or name accepted.
+  const GX_PALETTES = [
+    { flash: 0xfff3d0, fire: 0xff8a2d, spark: 0xffd24d },              // classic
+    { flash: 0xeafcff, fire: 0x35c4e8, spark: 0xbfefff },              // frost
+    { flash: 0xfff7d0, fire: 0x8a6cff, spark: 0xffe14d }               // volt
+  ];
+
+  function goalExplosion(pos, colorHex, variant) {
+    const gxp = GX_PALETTES[typeof variant === 'number' ? variant : 0] ?? GX_PALETTES[0];
     let px = 0, py = 2, pz = 0;
     if (Array.isArray(pos)) { px = pos[0] ?? 0; py = pos[1] ?? 2; pz = pos[2] ?? 0; }
     else if (pos) { px = pos.x ?? 0; py = pos.y ?? 2; pz = pos.z ?? 0; }
@@ -515,7 +524,7 @@ export function createEffects(scene, quality, opts) {
     O.radial = 4;
     O.life = 0.16; O.lifeJitter = 0.05;
     O.size = 2.4; O.sizeJitter = 0.8; O.grow = 9;
-    O.color = 0xfff3d0; O.alpha = 1;
+    O.color = gxp.flash; O.alpha = 1;
     O.gravityMul = 0; O.drag = 2;
     _tmp.set(px, ey, pz);
     glow.spawn(_tmp, O);
@@ -526,7 +535,7 @@ export function createEffects(scene, quality, opts) {
     O.radial = 13;
     O.life = 0.55; O.lifeJitter = 0.2;
     O.size = 1.1; O.sizeJitter = 0.5; O.grow = 3.4;
-    O.color = 0xff8a2d; O.colorJitter = 0.3; O.alpha = 0.95;
+    O.color = gxp.fire; O.colorJitter = 0.3; O.alpha = 0.95;
     O.gravityMul = -0.15; O.drag = 3.6;   // hot gas lifts as it fades
     _tmp.set(px, ey, pz);
     glow.spawn(_tmp, O);
@@ -537,7 +546,7 @@ export function createEffects(scene, quality, opts) {
     O.radial = 26;
     O.life = 0.95; O.lifeJitter = 0.35;
     O.size = 0.28; O.sizeJitter = 0.14; O.grow = 0.4;
-    O.color = 0xffd24d; O.colorJitter = 0.2; O.alpha = 1;
+    O.color = gxp.spark; O.colorJitter = 0.2; O.alpha = 1;
     O.gravityMul = 1.6; O.drag = 0.9;
     O.dieBelowWater = true;
     _tmp.set(px, ey, pz);
@@ -624,7 +633,7 @@ export function createEffects(scene, quality, opts) {
         mouthZ = pz < 0 ? -ARENA.halfLength : ARENA.halfLength;
       }
       startShockwave(0, mouthZ);
-      return goalExplosion(evt.pos, color);
+      return goalExplosion(evt.pos, color, typeof evt.gx === 'number' ? evt.gx : 0);
     }
     if (evt.kind === 'kickoff') kickoffRipple();
     return 0;

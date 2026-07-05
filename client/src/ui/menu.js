@@ -73,6 +73,7 @@ export function createMenu({
   onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
   onGarageView,      // V6 §1: (open: bool) — garage screen toggled (camera dolly)
   onGarageTeam,      // (team) — garage preview flipped blue/orange
+  onGarageTab,       // (tabId) — garage tab switched (explosion preview stage)
   onOptions,         // opens the settings overlay
   garageState = null // { boat, style } initial selection
 } = {}) {
@@ -392,6 +393,7 @@ export function createMenu({
     return pane;
   }
   function selectTab(id) {
+    onGarageTab?.(id);
     tabPanes.forEach((p2, k) => p2.classList.toggle('rw-hidden', k !== id));
     tabBtns.forEach((b, k) => b.classList.toggle('rw-on', k === id));
   }
@@ -498,6 +500,41 @@ export function createMenu({
     onPick: () => { g.style.pen = i; syncGarage(); emitStyle(); }
   }));
 
+  // EXPLOSION tab — goal explosion styles, previewed live on the water stage.
+  function burstThumb(i) {
+    if (typeof document === 'undefined') return '';
+    const cols = [['#fff3d0', '#ff8a2d', '#ffd24d'], ['#eafcff', '#35c4e8', '#bfefff'], ['#fff7d0', '#8a6cff', '#ffe14d']][i] ?? [];
+    const cv = doc.createElement('canvas');
+    cv.width = 120; cv.height = 76;
+    const cx = cv.getContext('2d');
+    const cxx = 60, cy = 40;
+    cx.strokeStyle = cols[2]; cx.lineWidth = 3; cx.lineCap = 'round';
+    let sd = 7 + i;
+    const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+    for (let k = 0; k < 12; k++) {
+      const a = (k / 12) * Math.PI * 2 + rnd() * 0.3;
+      const r1 = 10 + rnd() * 4, r2 = 24 + rnd() * 10;
+      cx.beginPath();
+      cx.moveTo(cxx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      cx.lineTo(cxx + Math.cos(a) * r2, cy + Math.sin(a) * r2);
+      cx.stroke();
+    }
+    const grad = cx.createRadialGradient(cxx, cy, 1, cxx, cy, 15);
+    grad.addColorStop(0, cols[0]); grad.addColorStop(0.55, cols[1]); grad.addColorStop(1, 'rgba(0,0,0,0)');
+    cx.fillStyle = grad;
+    cx.beginPath(); cx.arc(cxx, cy, 15, 0, Math.PI * 2); cx.fill();
+    return cv.toDataURL('image/png');
+  }
+  const gxPane = addTab('explosion', 'EXPLOSION');
+  const gxGrid = el('div', 'rw-gcards');
+  gxPane.appendChild(gxGrid);
+  const gxCards = STYLE.explosions.map((nm, i) => itemCard(gxGrid, {
+    name: STYLE.explosionNames[i] ?? nm,
+    img: burstThumb(i),
+    selected: (g.style.gx ?? 0) === i,
+    onPick: () => { g.style.gx = i; syncGarage(); emitStyle(); onGarageTab?.('explosion'); }
+  }));
+
   // ENGINE tab — sound picks as cards.
   const enginePane = addTab('engine', 'ENGINE');
   const engineGrid = el('div', 'rw-gcards');
@@ -522,6 +559,7 @@ export function createMenu({
     trailCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.r));
     flagCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.pen));
     engineCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.eng));
+    gxCards.forEach((c, i) => c.classList.toggle('rw-on', i === (g.style.gx ?? 0)));
   }
   rebuildPaintRows();
   gBody.classList.remove('rw-hidden');

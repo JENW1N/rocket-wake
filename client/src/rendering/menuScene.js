@@ -22,6 +22,11 @@ import { createWater } from './water.js';
 import { createSky } from './sky.js';
 import { createAmbient } from './ambient.js';
 import { applyBoatStyle, createBoatMesh } from './boats.js';
+import { createBallMesh } from './ball.js';
+import {
+  BoxGeometry, CylinderGeometry, LineSegments, LineBasicMaterial, BufferGeometry,
+  Float32BufferAttribute, MeshStandardMaterial, Mesh as _Mesh, Group as _Group
+} from 'three';
 import { createEffects } from '../effects/effects.js';
 import { TEAM_COLORS } from '../../../shared/constants.js';
 
@@ -127,6 +132,7 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
   let view = 'home';
   const camCur = { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 };
   const CAM_VIEWS = {
+    explosion: { r: 16, h: 3.4, tx: 0, ty: 2.2, tz: -6 },
     home:   { r: 11.5, h: 2.6, tx: 1.6, ty: 0.7, tz: 0 },
     garage: { r: 4.4,  h: 1.15, tx: 0.15, ty: 0.5, tz: 0 }   // right up next to the hull (John)
   };
@@ -138,6 +144,7 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
     camCur.h += (tgt.h - camCur.h) * k;
     camCur.tx += (tgt.tx - camCur.tx) * k;
     camCur.ty += (tgt.ty - camCur.ty) * k;
+    camCur.tz += ((tgt.tz ?? 0) - camCur.tz) * k;
     const sway = view === 'garage' ? 0.12 : 0.28;
     const a = Math.PI * 0.15 + Math.sin(camT * 0.05) * sway;
     camera.position.set(Math.sin(a) * camCur.r, camCur.h + Math.sin(camT * 0.11) * 0.3, Math.cos(a) * camCur.r);
@@ -188,6 +195,7 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
       }
     }
 
+    updatePreview(dt);
     water.update(simT, wake, sky.sunDir);
     effects.update?.(dt, null, null);
     placeCamera(dt);
@@ -205,5 +213,118 @@ export function createMenuScene({ renderer, quality = 'med' } = {}) {
     ambient?.dispose?.();
   }
 
-  return { scene, camera, setBoat, setStyle, setParty, setView, onResize, update, dispose };
+  // --- goal-explosion preview stage (garage EXPLOSION tab) ----------------------
+  // Boat clears out, a goal drops in with a splash, and a ball is served into the
+  // net every few seconds — the picked explosion style detonates at the entry.
+  let gxOn = false;
+  let gxVariant = 0;
+  let gxGoal = null;       // { group, drop } — goal frame dropping in
+  let gxBall = null;       // ball mesh while a serve is in flight
+  let gxBallVel = new Vector3();
+  let gxTimer = 0;
+  let gxPhase = 'idle';    // idle | dropping | waiting | flight
+  const GX_GOAL_Z = -12;
+
+  function buildGoalFrame() {
+    const g = new _Group();
+    const postMat = new MeshStandardMaterial({ color: 0xf2f5f7, roughness: 0.4, metalness: 0.25 });
+    const w = 12, h = 5;
+    const mk = (geo, x, y, z, rz = 0) => {
+      const m = new _Mesh(geo, postMat);
+      m.position.set(x, y, z);
+      m.rotation.z = rz;
+      g.add(m);
+    };
+    mk(new CylinderGeometry(0.22, 0.22, h, 10), -w / 2, h / 2, 0);
+    mk(new CylinderGeometry(0.22, 0.22, h, 10), w / 2, h / 2, 0);
+    mk(new CylinderGeometry(0.2, 0.2, w + 0.44, 10), 0, h, 0, Math.PI / 2);
+    // sagging net
+    const pts = [];
+    for (let i = 0; i <= 10; i++) {
+      const x = -w / 2 + (w / 10) * i;
+      pts.push(x, h, 0, x, 0.1, -1.6);
+      if (i < 10) { pts.push(x, h * (0.35), -1.0, x + w / 10, h * 0.35, -1.0); }
+    }
+    const netGeo = new BufferGeometry();
+    netGeo.setAttribute('position', new Float32BufferAttribute(pts, 3));
+    g.add(new LineSegments(netGeo, new LineBasicMaterial({ color: 0xd9e6ec, transparent: true, opacity: 0.65 })));
+    return g;
+  }
+
+  function setPreview(mode, opts = {}) {
+    gxVariant = typeof opts.variant === 'number' ? opts.variant : gxVariant;
+    const want = mode === 'explosion';
+    if (want && !gxOn) {
+      gxOn = true;
+      if (slots[0]) slots[0].group.visible = false;   // boat clears the stage
+      gxGoal = { group: buildGoalFrame(), drop: { vy: 0 } };
+      gxGoal.group.position.set(0, DROP_HEIGHT + 2, GX_GOAL_Z);
+      scene.add(gxGoal.group);
+      gxPhase = 'dropping';
+      setView('explosion');
+    } else if (!want && gxOn) {
+      gxOn = false;
+      if (gxGoal) { scene.remove(gxGoal.group); gxGoal = null; }
+      if (gxBall) { scene.remove(gxBall); gxBall = null; }
+      gxPhase = 'idle';
+      if (slots[0]) slots[0].group.visible = true;
+      setView('garage');
+    }
+  }
+
+  function updatePreview(dt) {
+    if (!gxOn) return;
+    if (gxPhase === 'dropping' && gxGoal) {
+      gxGoal.drop.vy -= DROP_G * dt;
+      gxGoal.group.position.y += gxGoal.drop.vy * dt;
+      const rest = waves.height(0, GX_GOAL_Z, simT) + 0.15;
+      if (gxGoal.group.position.y <= rest) {
+        gxGoal.group.position.y = rest;
+        wake.inject(0, GX_GOAL_Z, 0.9, 5);
+        effects.splashAt?.(new Vector3(0, rest, GX_GOAL_Z), 1.4);
+        gxPhase = 'waiting';
+        gxTimer = 0.8;
+      }
+      return;
+    }
+    if (gxGoal) {
+      // goal rides the swell gently
+      const rest = waves.height(0, GX_GOAL_Z, simT) + wake.sample(0, GX_GOAL_Z) + 0.15;
+      gxGoal.group.position.y += (rest - gxGoal.group.position.y) * Math.min(1, dt * 6);
+    }
+    if (gxPhase === 'waiting') {
+      gxTimer -= dt;
+      if (gxTimer <= 0) {
+        if (!gxBall) { gxBall = createBallMesh(); scene.add(gxBall); }
+        gxBall.visible = true;
+        // serve from behind the camera side, arcing into a varied spot in the mouth
+        const tx = (Math.sin(simT * 3.7) * 0.5) * 4.5;
+        const ty = 1.2 + Math.abs(Math.sin(simT * 2.3)) * 2.6;
+        gxBall.position.set(tx * 0.4, 1.4, 14);
+        const T = 0.85;
+        gxBallVel.set(
+          (tx - gxBall.position.x) / T,
+          (ty - gxBall.position.y) / T + 0.5 * 9 * T,
+          (GX_GOAL_Z + 0.4 - gxBall.position.z) / T
+        );
+        gxPhase = 'flight';
+      }
+      return;
+    }
+    if (gxPhase === 'flight' && gxBall) {
+      gxBallVel.y -= 9 * dt;
+      gxBall.position.addScaledVector(gxBallVel, dt);
+      if (gxBall.position.z <= GX_GOAL_Z + 0.4) {
+        const p = gxBall.position;
+        effects.goalExplosion?.(p, 0x2277ff, gxVariant);
+        wake.inject(p.x, p.z, 0.8, 4);
+        gxBall.visible = false;
+        gxPhase = 'waiting';
+        gxTimer = 2.6;
+      }
+      return;
+    }
+  }
+
+  return { scene, camera, setBoat, setStyle, setParty, setView, setPreview, onResize, update, dispose };
 }

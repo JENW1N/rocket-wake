@@ -296,12 +296,14 @@ export const STYLE = Object.freeze({
   finishes: Object.freeze(['gloss', 'matte', 'flake']),
   trails: Object.freeze([0xffffff, 0x00d4ff, 0xff8a3d, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x2277ff]),
   pennants: Object.freeze(['stripes', 'shark', 'wave', 'skull', 'bolt', 'anchor']),
+  explosions: Object.freeze(['classic', 'frost', 'volt']),
+  explosionNames: Object.freeze(['Classic Blast', 'Deep Freeze', 'Voltage']),
   engines: Object.freeze(['sport', 'deep', 'classic'])
 });
 export const DEFAULT_STYLE = Object.freeze({
   blue: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
   orange: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
-  r: 0, pen: 0, eng: 0
+  r: 0, pen: 0, eng: 0, gx: 0
 });
 
 export const TEAMS = Object.freeze({ blue: 0, orange: 1 });
