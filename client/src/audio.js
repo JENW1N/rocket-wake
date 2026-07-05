@@ -646,6 +646,10 @@ export function createAudio(settingsStore) {
           if (evt.pos) boom(distAtt(evt.pos.x || 0, evt.pos.y || 0, evt.pos.z || 0));
         }
         break;
+      case 'demo':
+        excite = Math.max(excite, 0.5); // crowd stirs for a wreck
+        if (ready() && evt.pos) boom(distAtt(evt.pos.x || 0, evt.pos.y || 0, evt.pos.z || 0) * 0.8);
+        break;
       case 'kickoff':
         excite = Math.max(excite, 0.25);
         if (goCd <= 0) {

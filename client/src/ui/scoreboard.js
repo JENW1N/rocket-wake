@@ -106,6 +106,31 @@ const CSS = `
 #rw-scoreboard .rw-sb-mmr.show { display: block; }
 #rw-scoreboard .rw-sb-mmr.pos { color: #6dff9c; text-shadow: 0 0 12px rgba(109, 255, 156, 0.45); }
 #rw-scoreboard .rw-sb-mmr.neg { color: #ff5d5d; text-shadow: 0 0 12px rgba(255, 93, 93, 0.4); }
+/* --- V7.2 angled-cut identity (John): hull-notch board, no soft glass ------- */
+#rw-scoreboard {
+  border-radius: 0;
+  border: none;
+  clip-path: polygon(0 0, calc(100% - 22px) 0, 100% 22px, 100% 100%, 22px 100%, 0 calc(100% - 22px));
+  background:
+    repeating-linear-gradient(115deg, rgba(127, 231, 255, .04) 0 2px, transparent 2px 10px),
+    linear-gradient(165deg, rgba(28, 53, 71, .94), rgba(13, 33, 48, .94) 62%, rgba(8, 24, 38, .96));
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 8px 8px 0 rgba(3, 14, 22, .55);
+}
+#rw-scoreboard .rw-sb-title {
+  font-style: italic; font-weight: 900; color: #7fd8f5; letter-spacing: 5px;
+}
+#rw-scoreboard .rw-sb-team {
+  border-radius: 0;
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
+}
+#rw-scoreboard .rw-sb-teamhead { font-weight: 900; letter-spacing: 3.5px; }
+#rw-scoreboard .rw-sb-btn {
+  border-radius: 0 !important;
+  clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
+  font-style: italic; font-weight: 900; letter-spacing: 2px; text-transform: uppercase;
+}
 #rw-scoreboard .rw-sb-actions {
   display: none; justify-content: center; gap: 12px; padding: 8px 0 4px;
 }

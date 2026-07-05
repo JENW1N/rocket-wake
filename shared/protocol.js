@@ -67,7 +67,8 @@ export const BOAT_FLAGS = Object.freeze({
   HAS_FLIP: 8,
   DODGING: 16,
   BOOSTING: 32,
-  JUMP_HELD: 64
+  JUMP_HELD: 64,
+  DEMOLISHED: 128
 });
 
 // Input buttons bitfield (packInput/unpackInput).
@@ -103,6 +104,7 @@ export function encodeBoat(state, id) {
   if (state.dodge && state.dodge.active) flags |= BOAT_FLAGS.DODGING;
   if (state.boosting) flags |= BOAT_FLAGS.BOOSTING; // transient, set by stepBoat while boost fires
   if (state.jumpHeld) flags |= BOAT_FLAGS.JUMP_HELD;
+  if (state.demolished) flags |= BOAT_FLAGS.DEMOLISHED;
   return [
     id,
     r3(p.x), r3(p.y), r3(p.z),

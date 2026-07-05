@@ -185,6 +185,7 @@ function setBall(dst, src) {
 // dodge axis/timer aren't on the wire, so an active local dodge is kept unless the
 // server says the dodge ended.
 function applyFlags(state, flags) {
+  state.demolished = (flags & BOAT_FLAGS.DEMOLISHED) !== 0;
   state.supersonic = (flags & BOAT_FLAGS.SUPERSONIC) !== 0;
   state.hasFlip = (flags & BOAT_FLAGS.HAS_FLIP) !== 0;
   state.jumpHeld = (flags & BOAT_FLAGS.JUMP_HELD) !== 0;
@@ -214,6 +215,7 @@ function flagsFor(state) {
   if (state.dodge && state.dodge.active) f |= BOAT_FLAGS.DODGING;
   if (state.boosting) f |= BOAT_FLAGS.BOOSTING;
   if (state.jumpHeld) f |= BOAT_FLAGS.JUMP_HELD;
+  if (state.demolished) f |= BOAT_FLAGS.DEMOLISHED;
   return f;
 }
 
@@ -388,7 +390,7 @@ export class Predictor {
     const own = this._own;
     // Phase gate: countdown/goal freeze mirrors simulation.js — the server isn't
     // stepping boats either, so predicting here only manufactures rubber-banding.
-    if (own && this._latest && !this._frozen) {
+    if (own && this._latest && !this._frozen && !own.state.demolished) {
       const e = this._latest;
       this._env.t = e.tick / TICK_RATE; // sim time = tick/TICK_RATE, never wall clock
       stepBoat(own.state, e.input, this._env, dt);
@@ -472,9 +474,10 @@ export class Predictor {
     const state = own.state;
     const body = state.body;
 
-    if (frozen) {
+    if (frozen || (d.flags & BOAT_FLAGS.DEMOLISHED) !== 0) {
       // Pin to server state exactly: kickoff/goal resets teleport the boat and the
       // server ignores movement inputs, so buffered inputs are meaningless now.
+      // Demolished is the same deal — the wreck is frozen until the server revives it.
       setBody(body, d);
       state.boost = d.boost;
       applyFlags(state, d.flags);

@@ -619,6 +619,14 @@ export function createEffects(scene, quality, opts) {
   // Server event (protocol §7). Returns the camera-shake magnitude (0 when none).
   function onEvent(evt) {
     if (!evt) return 0;
+    if (evt.kind === 'demo' && evt.pos) {
+      // V7.2: the victim detonates with their own equipped explosion, colored by
+      // their team; reuses the goal-explosion pipeline at the death point.
+      const color = evt.victimTeam === 'orange' ? TEAM_COLORS.default.orange : TEAM_COLORS.default.blue;
+      goalExplosion(evt.pos, color, evt.gx ?? 0);
+      splashAt(evt.pos, 1.6);
+      return 0.5; // camera shake magnitude
+    }
     if (evt.kind === 'goal') {
       const color = evt.team === 'blue' ? TEAM_COLORS.default.blue
         : evt.team === 'orange' ? TEAM_COLORS.default.orange

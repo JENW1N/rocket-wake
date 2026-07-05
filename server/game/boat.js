@@ -33,6 +33,18 @@ export class Boat {
     };
     this.inputSeq = 0;   // newest seq received from the client
     this.ackSeq = 0;     // newest seq actually applied in a tick (snapshot ack)
+    this.demoUntilTick = 0; // >0 while demolished — sim revives at this tick
+  }
+
+  // Demolition (DEMO): boat freezes at the death point, leaves every hot loop
+  // (physics/ball/wake/pads/bots) via state.demolished, revives at untilTick.
+  demolish(untilTick) {
+    this.demoUntilTick = untilTick;
+    this.state.demolished = true;
+    const v = this.state.body.vel;
+    v.x = 0; v.y = 0; v.z = 0;
+    const w = this.state.body.angVel;
+    w.x = 0; w.y = 0; w.z = 0;
   }
 
   // Store the latest input; stale/duplicate seqs are dropped (out-of-order UDP-ish WS bursts).
@@ -70,5 +82,6 @@ export class Boat {
     this.state = createBoatState(this.type, pos, yaw, this.team);
     if (this.bot) this.state.botSeed = this.botSeed;
     this.input.jumpPressed = false; // stale edges never survive a reset
+    this.demoUntilTick = 0;         // kickoff resets revive the demolished
   }
 }

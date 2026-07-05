@@ -6,7 +6,7 @@
 // tracking) → wake deposit + step → stepBall → checkGoal → boost pads. Passive boost
 // regen lives inside stepBoat (boatSim contract); only pad pickups happen here.
 
-import { ARENA, DT, TICK_RATE, MATCH, MOVE, BALL, WAKE, WAVES } from '../../shared/constants.js';
+import { ARENA, DT, TICK_RATE, MATCH, MOVE, BALL, DEMO, WAKE, WAVES } from '../../shared/constants.js';
 import { createWaveField } from '../../shared/waves.js';
 import { WakeField } from '../../shared/wake.js';
 import { stepBoat } from '../../shared/boatSim.js';
@@ -38,6 +38,12 @@ const _ballBody = {
 const PAD_VERTICAL_BAND = 2.5;
 
 const PAD_COUNT_MASK = (1 << MOVE.pads.length) - 1;
+
+// V7.2 demolitions: contact test runs without resolving so a demo hit explodes
+// the victim instead of bumping it; non-demo contacts resolve normally after.
+const _NO_RESOLVE = { resolve: false };
+const DEMO_MIN_SPEED_SQ = DEMO.minSpeed * DEMO.minSpeed;
+const DEMO_RESPAWN_TICKS = Math.round(DEMO.respawnSeconds * TICK_RATE);
 
 // V2 §4 "everything injects" — surface-transition gates. Planing hulls flicker
 // on/off the contact band with near-zero vertical speed; only real launches
@@ -165,12 +171,18 @@ export class Simulation {
     const boats = this._boatList;
     const tick = this._tickCount;
 
+    // 0. Demo revives (kickoff resets revive everyone earlier via respawn()).
+    for (let i = 0; i < boats.length; i++) {
+      const b = boats[i];
+      if (b.state.demolished && tick >= b.demoUntilTick) this._respawnFromDemo(b);
+    }
+
     // 1. Bot inputs — all computed BEFORE any boat steps so bots read a coherent
     // world state regardless of insertion order. Copied into the boat's own input
     // object (ai.js may legally reuse one scratch object across calls).
     for (let i = 0; i < boats.length; i++) {
       const b = boats[i];
-      if (!b.bot) continue;
+      if (!b.bot || b.state.demolished) continue;
       const inp = botInput(this, b.state, this.ball.state, this.botSkill, tick);
       if (inp) b.applyInput(inp);
     }
@@ -182,6 +194,7 @@ export class Simulation {
     for (let i = 0; i < boats.length; i++) {
       const b = boats[i];
       const st = b.state;
+      if (st.demolished) continue;
       const prevSurface = st.surface;
       const vyBefore = st.body.vel.y; // impact speed BEFORE buoyancy absorbs it
       stepBoat(st, b.input, this._env, DT);
@@ -196,11 +209,28 @@ export class Simulation {
       }
     }
 
-    // 3. Boat↔boat bumps (SAT OBB pairs, resolved inside physics).
+    // 3. Boat↔boat contacts. Cross-team supersonic contact DEMOLISHES the victim
+    // (RL rule, DEMO constants) — no bump resolve on a demo hit, the victim just
+    // explodes. Everything else resolves as before. Head-on double-supersonic
+    // demolishes both. Teammates only ever bump.
     for (let i = 0; i < boats.length; i++) {
+      const a = boats[i];
+      if (a.state.demolished) continue;
       for (let j = i + 1; j < boats.length; j++) {
-        collideOBBOBB(boats[i].state.body, boats[i].halfExtents,
-          boats[j].state.body, boats[j].halfExtents);
+        const c = boats[j];
+        if (c.state.demolished) continue;
+        const hit = collideOBBOBB(a.state.body, a.halfExtents, c.state.body, c.halfExtents, _NO_RESOLVE);
+        if (!hit) continue;
+        let demoC = false, demoA = false;
+        if (a.team !== c.team) {
+          demoC = this._isDemoHit(a.state.body, c.state.body);
+          demoA = this._isDemoHit(c.state.body, a.state.body);
+        }
+        if (demoC) this._demolish(c, a);
+        if (demoA) this._demolish(a, c);
+        if (!demoC && !demoA) {
+          collideOBBOBB(a.state.body, a.halfExtents, c.state.body, c.halfExtents);
+        }
       }
     }
 
@@ -211,12 +241,15 @@ export class Simulation {
     _ballBody.angVel = ballState.spin;
     for (let i = 0; i < boats.length; i++) {
       const b = boats[i];
+      if (b.state.demolished) continue;
       const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, this._ballParams);
       if (hit) this.ball.recordTouch(b, tick);
     }
 
     // 5. Wake: deposit behind every stern, then decay+diffuse once.
-    for (let i = 0; i < boats.length; i++) this.wake.depositBoatWake(boats[i].state, DT);
+    for (let i = 0; i < boats.length; i++) {
+      if (!boats[i].state.demolished) this.wake.depositBoatWake(boats[i].state, DT);
+    }
     this.wake.step(DT);
 
     // 6. Ball physics.
@@ -248,6 +281,45 @@ export class Simulation {
     this._tickCount++;
   }
 
+  // attacker body → victim body: supersonic AND closing on the victim.
+  _isDemoHit(attacker, victim) {
+    const v = attacker.vel;
+    if (v.x * v.x + v.y * v.y + v.z * v.z < DEMO_MIN_SPEED_SQ) return false;
+    const dx = victim.pos.x - attacker.pos.x;
+    const dy = victim.pos.y - attacker.pos.y;
+    const dz = victim.pos.z - attacker.pos.z;
+    return v.x * dx + v.y * dy + v.z * dz > 0;
+  }
+
+  _demolish(victim, attacker) {
+    victim.demolish(this._tickCount + DEMO_RESPAWN_TICKS);
+    const p = victim.state.body.pos;
+    // the water erupts where the hull came apart
+    this.wake.inject(p.x, p.z, WAKE.injectLandPerSpeed * 10,
+      victim.halfExtents.x * 2 * WAKE.radiusScale);
+    this.events.push({
+      t: MSG.EVENT, kind: 'demo', tick: this._tickCount,
+      victim: victim.id, attacker: attacker.id,
+      victimTeam: victim.team,
+      pos: { x: p.x, y: p.y, z: p.z }
+    });
+  }
+
+  // Revive on the team back line, at the spot farther from the ball (deterministic).
+  _respawnFromDemo(boat) {
+    const spots = DEMO.respawnSpots;
+    const bp = this.ball.state.pos;
+    let best = 0, bestD = -1;
+    for (let i = 0; i < spots.length; i++) {
+      const { pos } = spotPosition(boat.team, spots[i]);
+      const dx = pos.x - bp.x, dz = pos.z - bp.z;
+      const d = dx * dx + dz * dz;
+      if (d > bestD) { bestD = d; best = i; }
+    }
+    const { pos, yaw } = spotPosition(boat.team, spots[best]);
+    boat.respawn(pos, yaw);
+  }
+
   _updatePads() {
     const pads = this._pads;
     const boats = this._boatList;
@@ -259,6 +331,7 @@ export class Simulation {
       if (pad.active) {
         let padY = null; // surface height computed lazily, once per pad per tick
         for (let j = 0; j < boats.length; j++) {
+          if (boats[j].state.demolished) continue;
           const p = boats[j].state.body.pos;
           const dx = p.x - pad.x;
           const dz = p.z - pad.z;

@@ -219,6 +219,15 @@ export const AI = {
   hard:   { reactionTicks: 7,  aimNoise: 0.05, boostUse: 0.95, dodgeSkill: 0.9 }
 };
 
+// V7.2 demolitions (RL rule): supersonic contact with an opponent explodes them.
+export const DEMO = {
+  minSpeed: 46,          // = MOVE.supersonicSpeed at contact
+  respawnSeconds: 3,
+  // blue-authored back-line respawn spots [x, z, yaw]; orange mirrors like kickoffs.
+  // The spot farther from the ball is chosen (deterministic).
+  respawnSpots: [[-18, -65, 0], [18, -65, 0]]
+};
+
 export const NET = {
   port: 3000,
   wsPath: '/ws',

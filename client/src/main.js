@@ -23,7 +23,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { STYLE, ARENA, BALL, BOATS, BUOY, DT, TEAMS, TEAM_COLORS, TICK_RATE } from '../../shared/constants.js';
+import { STYLE, ARENA, BALL, BOATS, BUOY, DEMO, DT, TEAMS, TEAM_COLORS, TICK_RATE } from '../../shared/constants.js';
 import { BOAT_FLAGS, MSG, PLAYLISTS } from '../../shared/protocol.js';
 import { NetClient } from './net.js';
 import { Predictor } from './prediction.js';
@@ -766,6 +766,11 @@ function boot() {
       rig.styleRef = rosterStyle;
     }
     rig.stamp = frameStamp;
+    // V7.2 demolitions: the wreck vanishes (explosion covers the cut); the frozen
+    // server state keeps arriving, so skip motion/waterline work while hidden.
+    const demolished = ((r.flags | 0) & BOAT_FLAGS.DEMOLISHED) !== 0;
+    if (rig.group.visible !== !demolished) rig.group.visible = !demolished;
+    if (demolished) return;
     rig.group.position.copy(r.pos);
     rig.group.quaternion.copy(r.quat);
     // V2 §2 waterline lock (V3 retune): while the sim says onWater, pin the
@@ -1280,6 +1285,12 @@ function boot() {
           const sp = roster.get(evt.scorer);
           evt.gx = sp && sp.style ? (sp.style.gx ?? 0) : 0;
         }
+        if (evt.kind === 'demo' && evt.victim != null) {
+          // the victim's own equipped explosion sends them off
+          const vp = roster.get(evt.victim);
+          evt.gx = vp && vp.style ? (vp.style.gx ?? 0) : 0;
+          if (evt.victim === net.id) demoRespawnUntil = performance.now() / 1000 + DEMO.respawnSeconds;
+        }
         return effects.onEvent(evt);
       })() || 0;
     if (cfg.shake && mag > shakeMag) shakeMag = mag;
@@ -1489,7 +1500,13 @@ function boot() {
     // overlay is driven by the session/welcome handlers.
   }
 
+  let demoRespawnUntil = 0; // wall-clock end of own demo respawn (chip countdown)
+
   function updateChip(now) {
+    if (demoRespawnUntil > now) {
+      setChip(`DEMOLISHED — respawn in ${Math.ceil(demoRespawnUntil - now)}`);
+      return;
+    }
     if (menuNoticeText && now < menuNoticeUntil) {
       setChip(menuNoticeText); // server menu denial (bad code, server full…)
     } else if (!net.connected) {
@@ -1844,7 +1861,10 @@ function boot() {
       ballPrevVh.z = bv.z;
     }
     // debug handle for visual verification (screenshot tooling stages flares)
-    if (!window.rwDbg) window.rwDbg = { wallImpact: (x, y, z) => arena.wallImpact?.(x, y, z) };
+    if (!window.rwDbg) window.rwDbg = {
+      wallImpact: (x, y, z) => arena.wallImpact?.(x, y, z),
+      demoFx: (x, y, z) => effects.onEvent({ kind: 'demo', pos: { x, y, z }, victimTeam: 'orange', gx: 0, victim: '-' })
+    };
 
     if (!welcomed) {
       // Menu scope renders the garage scene (V6 §1); the arena scene idles.
