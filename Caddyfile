@@ -1,0 +1,7 @@
+# Replace play.example.com with your real domain (its DNS A record must point
+# at this server). Caddy fetches + renews the TLS certificate automatically and
+# proxies WebSockets without extra config.
+play.example.com {
+	encode gzip
+	reverse_proxy game:3000
+}

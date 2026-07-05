@@ -293,7 +293,9 @@ export const STYLE = Object.freeze({
       0xffe14d, 0xff5d3d, 0xd83a2a, 0xa03415, 0x7a2c0c, 0xf7e3cf])
   }),
   accents: Object.freeze([0xffffff, 0x22303a, 0xdfe6ea, 0xffe14d, 0x59d6a8, 0x35c4e8,
-    0xff5d8a, 0x8a6cff, 0x00d4ff, 0xff8a3d, 0x123a8c, 0x4a1b0c]),
+    0xff5d8a, 0x8a6cff, 0x00d4ff, 0xff8a3d, 0x123a8c, 0x4a1b0c,
+    // V8 premium (shop.js owns rarity/price; indices ≥ SHOP.freeMax.accent)
+    0xffd75e, 0xf7b2a0, 0xccff33, 0xdff6ff, 0x8f1122, 0x6a00ff, 0x39ff8c, 0x11151b]),
   // Display names (garage item cards; RL-style). EVERYTHING ships as COMMON
   // rarity for now (John: future items won't be, so tag the baseline).
   teamPaintNames: Object.freeze({
@@ -303,12 +305,16 @@ export const STYLE = Object.freeze({
       'Solar', 'Coral Flare', 'Crimson Tide', 'Clay', 'Mahogany', 'Sandbar'])
   }),
   accentNames: Object.freeze(['White', 'Ink', 'Silver', 'Gold', 'Seafoam', 'Lagoon',
-    'Pink Buoy', 'Violet', 'Cyan', 'Sunset', 'Navy', 'Driftwood']),
+    'Pink Buoy', 'Violet', 'Cyan', 'Sunset', 'Navy', 'Driftwood',
+    'Gold Chrome', 'Rose Gold', 'Neon Volt', 'Glacier Ice', 'Blood Tide', 'Ultraviolet', 'Toxic Reef', 'Midnight Chrome']),
   trailNames: Object.freeze(['Whitewash', 'Cyan Jet', 'Sunset Spray', 'Gold Rush', 'Sea Glow',
-    'Pink Wake', 'Violet Stream', 'Blue Streak']),
+    'Pink Wake', 'Violet Stream', 'Blue Streak',
+    'Molten', 'Emerald Wake', 'Royal Flush', 'Blacklight', 'Solar Flare', 'Ghost Wake']),
   finishes: Object.freeze(['gloss', 'matte', 'flake']),
-  trails: Object.freeze([0xffffff, 0x00d4ff, 0xff8a3d, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x2277ff]),
-  pennants: Object.freeze(['stripes', 'shark', 'wave', 'skull', 'bolt', 'anchor']),
+  trails: Object.freeze([0xffffff, 0x00d4ff, 0xff8a3d, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x2277ff,
+    0xff4400, 0x00ff88, 0xb15bff, 0x3300ff, 0xffaa00, 0xeeffff]),
+  pennants: Object.freeze(['stripes', 'shark', 'wave', 'skull', 'bolt', 'anchor',
+    'kraken', 'compass', 'chevrons', 'sunburst']),
   explosions: Object.freeze(['classic', 'frost', 'volt']),
   explosionNames: Object.freeze(['Classic Blast', 'Deep Freeze', 'Voltage']),
   engines: Object.freeze(['sport', 'deep', 'classic'])

@@ -15,6 +15,7 @@
 import crypto from 'node:crypto';
 import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, DEFAULT_STYLE, MATCH, NET, STYLE, TICK_RATE, WAVES } from '../../shared/constants.js';
 import { MSG, PLAYLISTS, r3, safeParse, unpackInput } from '../../shared/protocol.js';
+import { SHOP, lockedIndex } from '../../shared/shop.js';
 import { Simulation } from '../game/simulation.js';
 import { AccountStore } from './accounts.js';
 
@@ -62,23 +63,41 @@ function cleanName(raw, fallback) {
   return s.length > 0 ? s : fallback;
 }
 
+// V8: Google Sign-In (feature-flagged by env). No client id → password flow
+// only, exactly as before; with one, verified Google identities can sign in
+// and NEW password registrations are retired (roadmap: Google-only signups).
+const GOOGLE_CLIENT_ID = process.env.GOOGLE_CLIENT_ID || null;
+let _googleVerifier = null;
+async function verifyGoogleToken(idToken) {
+  if (!GOOGLE_CLIENT_ID) return null;
+  if (!_googleVerifier) {
+    const { OAuth2Client } = await import('google-auth-library');
+    _googleVerifier = new OAuth2Client(GOOGLE_CLIENT_ID);
+  }
+  const ticket = await _googleVerifier.verifyIdToken({ idToken, audience: GOOGLE_CLIENT_ID });
+  return ticket.getPayload(); // { sub, name, given_name, email, ... }
+}
+
 // V6 §2: style loadout — compact catalog indices, clamped here (trust boundary).
-function sanitizeStyle(raw) {
+// V8: premium indices (SHOP) clamp to 0 unless the inventory owns them — the
+// server is the trust boundary for equips, not the garage UI.
+function sanitizeStyle(raw, inventory = []) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const idx = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : 0);
+  const own = (kind, v) => (lockedIndex(kind, v, inventory) ? 0 : v);
   const teamPart = (part, team) => {
     const t = part && typeof part === 'object' ? part : {};
     return {
       pri: idx(t.pri, STYLE.teamPaints[team].length),
-      acc: idx(t.acc, STYLE.accents.length),
+      acc: own('accent', idx(t.acc, STYLE.accents.length)),
       fin: idx(t.fin, STYLE.finishes.length)
     };
   };
   return {
     blue: teamPart(src.blue, 'blue'),
     orange: teamPart(src.orange, 'orange'),
-    r: idx(src.r, STYLE.trails.length),
-    pen: idx(src.pen, STYLE.pennants.length),
+    r: own('trail', idx(src.r, STYLE.trails.length)),
+    pen: own('pennant', idx(src.pen, STYLE.pennants.length)),
     eng: idx(src.eng, STYLE.engines.length),
     gx: idx(src.gx, STYLE.explosions.length)
   };
@@ -126,6 +145,8 @@ export class Room {
   constructor({ waveSeed = WAVES.defaultSeed, id = 'room', playlist = 'private', code = null, teamSize = 2 } = {}) {
     this.id = id;                 // manager-assigned; rides matchFound as roomId
     this.playlist = playlist;     // 'private' | 'freeplay' | a PLAYLISTS key
+    this.tallyGoals = new Map();  // V8: playerId → goals this match
+    this.tallyDemos = new Map();  // V8: playerId → demolitions this match
     this.code = code;             // 4-letter join code (private rooms only)
     this.onEmpty = null;          // manager hook: last human seat gone → destroy
     this.onMatchEnd = null;       // manager hook: ranked Elo application
@@ -166,6 +187,13 @@ export class Room {
     if (Array.isArray(evts) && evts.length > 0) {
       for (const e of evts.splice(0)) {
         if (!e || typeof e !== 'object') continue;
+        // V8 lifetime stats: per-match tallies by player id (bots have no account
+        // and simply never get credited).
+        if (e.kind === 'goal' && e.scorer != null) {
+          this.tallyGoals.set(e.scorer, (this.tallyGoals.get(e.scorer) ?? 0) + 1);
+        } else if (e.kind === 'demo' && e.attacker != null) {
+          this.tallyDemos.set(e.attacker, (this.tallyDemos.get(e.attacker) ?? 0) + 1);
+        }
         this.broadcast(typeof e.t === 'string' ? e : { t: MSG.EVENT, ...e });
         // Match over: after the end screen has had its moment, return the room to
         // the lobby (fresh sim in warmup) so the host can start a rematch — the
@@ -255,7 +283,7 @@ export class Room {
   // Fresh seat (manager-directed: queue match, freeplay, private join). Returns
   // the player record, or null when the room can't take them — the manager
   // answers the client (the pre-V5 code closed the socket; menus get errors now).
-  addPlayer(ws, { name, boat, team = null, style = null } = {}) {
+  addPlayer(ws, { name, boat, team = null, style = null, inventory = [] } = {}) {
     const { teamSize } = this.settings;
     const forcedTeam = TEAM_NAMES.includes(team) ? team : null;
     if (forcedTeam) {
@@ -271,7 +299,8 @@ export class Room {
       token: crypto.randomUUID(),
       name: cleanName(name, `Captain ${id}`),
       boat: validBoatType(boat) ?? 'jetski',
-      style: style ? sanitizeStyle(style) : { ...DEFAULT_STYLE },   // V6 §2
+      style: style ? sanitizeStyle(style, inventory) : { ...DEFAULT_STYLE },   // V6 §2
+      inventory,            // V8: owned shop items (equips re-clamped in-room)
       team: forcedTeam ?? this._balancedTeam(),
       boatId: undefined,
       host: false,
@@ -433,7 +462,7 @@ export class Room {
 
   _onConfig(p, msg) {
     if (msg.style && typeof msg.style === 'object') {
-      p.style = sanitizeStyle(msg.style);
+      p.style = sanitizeStyle(msg.style, p.inventory);
       this.broadcastLobby();
     }
     if (simPhase(this.sim) !== 'lobby') return;   // config is a lobby-warmup affair
@@ -826,6 +855,7 @@ export class RoomManager {
       switch (msg.t) {
         case MSG.LEAVE_ROOM: this._onLeaveRoom(ws, s); return;
         case MSG.AUTH: this._onAuth(ws, s, msg); return;   // sign-in works anywhere
+        case MSG.GOOGLE: this._onGoogle(ws, s, msg); return;
         case MSG.FRIEND_REQUEST: this._onFriendRequest(ws, s, msg); return; // friends work anywhere
         case MSG.FRIEND_ACCEPT: this._onFriendAccept(ws, s, msg); return;
         case MSG.FRIEND_REMOVE: this._onFriendRemove(ws, s, msg); return;
@@ -858,13 +888,15 @@ export class RoomManager {
         // (V6 §2). The boat pick is what the queue seats you in (John: yacht in
         // the garage must be the yacht at kickoff).
         if (s.hello && msg.style && typeof msg.style === 'object') {
-          s.style = sanitizeStyle(msg.style);
+          s.style = sanitizeStyle(msg.style, s.account?.inventory ?? []);
           if (s.account) { s.account.style = s.style; this.accounts._save(); }
         }
         if (s.hello && validBoatType(msg.boat)) s.boat = msg.boat;
         return;
       case MSG.HELLO: this._onHello(ws, s, msg); return;
       case MSG.AUTH: this._onAuth(ws, s, msg); return;
+      case MSG.GOOGLE: this._onGoogle(ws, s, msg); return;
+      case MSG.BUY: this._onBuy(ws, s, msg); return;
       case MSG.QUEUE: if (s.hello) this._onQueue(ws, s, msg); return;
       case MSG.DEQUEUE: this._dequeue(s); return;
       case MSG.FREEPLAY: if (s.hello) this._onFreeplay(ws, s); return;
@@ -929,7 +961,8 @@ export class RoomManager {
     s.name = cleanName(msg.name, s.account ? s.account.name : 'Captain');
     s.boat = validBoatType(msg.boat) ?? 'jetski';
     // Style rides hello; a signed-in account's saved loadout wins over the wire copy.
-    s.style = s.account && s.account.style ? sanitizeStyle(s.account.style) : sanitizeStyle(msg.style);
+    const inv0 = s.account?.inventory ?? [];
+    s.style = s.account && s.account.style ? sanitizeStyle(s.account.style, inv0) : sanitizeStyle(msg.style, inv0);
     this._sendSession(ws, s);
   }
 
@@ -938,7 +971,8 @@ export class RoomManager {
       t: MSG.SESSION,
       name: s.name,
       guest: !s.account,
-      profile: s.account ? this.accounts.profileOf(s.account) : null
+      profile: s.account ? this.accounts.profileOf(s.account) : null,
+      googleClientId: GOOGLE_CLIENT_ID   // null → client hides the Google button
     });
   }
 
@@ -955,6 +989,11 @@ export class RoomManager {
     }
     s.authTimes.push(now);
 
+    if (msg.register === true && GOOGLE_CLIENT_ID) {
+      // Roadmap (V6 §7): registration is Google-only once Sign-In is configured.
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: 'new accounts sign up with Google now' });
+      return;
+    }
     const res = msg.register === true
       ? await this.accounts.register(msg.name, msg.pass)
       : await this.accounts.signIn(msg.name, msg.pass);
@@ -968,6 +1007,63 @@ export class RoomManager {
     const token = this.accounts.issueToken(res.account);
     this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(res.account) });
     this._cameOnline(s);
+  }
+
+  // V8: Google Sign-In — the client sends the GIS ID token, we verify signature
+  // + audience server-side and find-or-create the account on the Google sub.
+  async _onGoogle(ws, s, msg) {
+    if (!GOOGLE_CLIENT_ID) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: 'Google Sign-In is not configured on this server' });
+      return;
+    }
+    const now = this.now();
+    s.authTimes = s.authTimes.filter((t) => now - t < AUTH_RATE_WINDOW_MS);
+    if (s.authTimes.length >= AUTH_RATE_LIMIT) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: 'too many attempts — wait a minute' });
+      return;
+    }
+    s.authTimes.push(now);
+    let payload;
+    try {
+      payload = await verifyGoogleToken(msg.idToken);
+    } catch {
+      payload = null;
+    }
+    if (!this.sessions.has(ws)) return; // socket died during verification
+    if (!payload || !payload.sub) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: 'Google sign-in failed — try again' });
+      return;
+    }
+    const res = this.accounts.googleSignIn(payload.sub, payload.given_name || payload.name || 'Captain');
+    if (!res.ok) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: res.reason });
+      return;
+    }
+    s.account = res.account;
+    s.name = res.account.name;
+    const token = this.accounts.issueToken(res.account);
+    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(res.account) });
+    this._cameOnline(s);
+  }
+
+  // V8 shop: server-authoritative purchase (menu scope, signed-in only).
+  _onBuy(ws, s, msg) {
+    if (!s.account) {
+      this._sendTo(ws, { t: MSG.BUY_ERR, reason: 'sign in to buy items' });
+      return;
+    }
+    const res = this.accounts.buyItem(s.account, typeof msg.item === 'string' ? msg.item : '');
+    if (!res.ok) {
+      this._sendTo(ws, { t: MSG.BUY_ERR, reason: res.reason });
+      return;
+    }
+    this._sendTo(ws, {
+      t: MSG.BUY_OK,
+      item: msg.item,
+      wallet: res.wallet,
+      inventory: res.inventory,
+      profile: this.accounts.profileOf(s.account)
+    });
   }
 
   // Signed-in session became addressable: index it, hand it its friends list,
@@ -1156,7 +1252,7 @@ export class RoomManager {
       });
     }
     for (const { s, team } of seats) {
-      const p = room.addPlayer(s.ws, { name: s.name, boat: s.boat, team, style: s.style });
+      const p = room.addPlayer(s.ws, { name: s.name, boat: s.boat, team, style: s.style, inventory: s.account?.inventory ?? [] });
       if (!p) continue;   // can't happen (seats == capacity) — but never crash the loop
       p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
       s.room = room;
@@ -1187,7 +1283,7 @@ export class RoomManager {
     if (this.rooms.size >= this.maxRooms) return this._sendErr(ws, MSG.FREEPLAY, 'server full — try again soon');
     this._dequeue(s);
     const room = this._createRoom({ playlist: 'freeplay' });
-    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style });
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style, inventory: s.account?.inventory ?? [] });
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
     s.room = room;   // V7.3: instant solo practice — no lobby UI, no bots (private has those)
   }
@@ -1198,7 +1294,7 @@ export class RoomManager {
     const code = this._genCode();
     const room = this._createRoom({ playlist: 'private', code });
     this._sendTo(ws, { t: MSG.ROOM_CODE, code });   // before welcome: menu shows the code
-    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style });
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style, inventory: s.account?.inventory ?? [] });
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
     s.room = room;
   }
@@ -1208,7 +1304,7 @@ export class RoomManager {
     const room = this.roomsByCode.get(code);
     if (!room) return this._sendErr(ws, MSG.PRIVATE_JOIN, 'no room with that code');
     this._dequeue(s);
-    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style });
+    const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style, inventory: s.account?.inventory ?? [] });
     if (!p) return this._sendErr(ws, MSG.PRIVATE_JOIN, 'room is full');
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
     s.room = room;   // existing lobby flow takes over inside the room
@@ -1254,6 +1350,36 @@ export class RoomManager {
   // --- ranked results --------------------------------------------------------------------
 
   _onMatchEnd(room, e) {
+    // V8 lifetime stats + doubloons — every signed-in human finisher, both
+    // playlists (John: stats save when you're on an account). Bots/guests skip.
+    const winnerV8 = e.winner === 'blue' || e.winner === 'orange' ? e.winner : null;
+    for (const p of room.players.values()) {
+      if (!p.accountKey) continue;
+      const account = this.accounts.byKey(p.accountKey);
+      if (!account) continue;
+      const goals = room.tallyGoals.get(p.id) ?? 0;
+      const demos = room.tallyDemos.get(p.id) ?? 0;
+      const won = winnerV8 === null ? null : p.team === winnerV8;
+      this.accounts.creditMatch(account, {
+        matches: 1,
+        wins: won === true ? 1 : 0,
+        losses: won === false ? 1 : 0,
+        goals,
+        demos,
+        doubloons: SHOP.earn.match + (won === true ? SHOP.earn.win : 0) +
+          goals * SHOP.earn.goal + demos * SHOP.earn.demo
+      });
+      if (p.connected && p.ws) {
+        this._sendTo(p.ws, {
+          t: MSG.PROFILE,
+          playlist: room.playlist,
+          profile: this.accounts.profileOf(account)
+        });
+      }
+    }
+    room.tallyGoals.clear();
+    room.tallyDemos.clear();
+
     const teams = room.rankedTeams;
     if (!teams || !PLAYLISTS[room.playlist]?.ranked) return;
     const winner = e.winner === 'blue' || e.winner === 'orange' ? e.winner : null;

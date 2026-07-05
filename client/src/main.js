@@ -653,7 +653,26 @@ function boot() {
     onCancelQueue: () => {
       net.sendDequeue(); // no reply on the wire — clearing locally IS the ack
       menu.update({ queueState: null });
-    }
+    },
+    // V8: Google Sign-In credential → server-side verification.
+    onGoogle: (idToken) => {
+      if (!net.connected) {
+        menu.update({ authError: 'not connected yet — try again in a second', authPending: false });
+        return;
+      }
+      menu.update({ authPending: true, authError: '' });
+      net.sendGoogle(idToken);
+    },
+    // V8 shop: server-authoritative purchase; buyOk/buyErr answer below.
+    onBuy: (item) => { if (net.connected) net.sendBuy(item); }
+  });
+
+  net.on('buyOk', (m) => {
+    audio.uiTick('confirm');
+    menu.update({ profile: m.profile || net.profile || null, shopError: '' });
+  });
+  net.on('buyErr', (m) => {
+    menu.update({ shopError: String((m && m.reason) || 'purchase failed') });
   });
 
   // (Re)connect carrying the current name; tracks what the hello said so
@@ -1112,7 +1131,11 @@ function boot() {
   });
 
   // --- V5 pre-room flow (menu ⇄ queue ⇄ account) -------------------------------------
-  net.on('profile', (m) => adoptProfileStyle(m.profile));
+  net.on('profile', (m) => {
+    adoptProfileStyle(m.profile);
+    // V8: stats/wallet/inventory ride every profile push — keep the menu live.
+    if (m.profile) menu.update({ profile: m.profile });
+  });
   net.on('msg', (m) => {
     if (!m) return;
     if (m.t === 'partyState') { menuPartyUpdate(m); social.updateParty(m); }
@@ -1258,7 +1281,8 @@ function boot() {
         session: { connected: true, authed: !m.guest, name: m.name || '' },
         profile: m.profile || net.profile || null,
         queueState: null,
-        authPending: false
+        authPending: false,
+        googleClientId: m.googleClientId || null   // V8: null hides the Google button
       });
     } else {
       menu.update({ queueState: null });

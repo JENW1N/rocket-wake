@@ -12,7 +12,9 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "better-sqlite3": "^12.11.1",
     "express": "^4.21.2",
+    "google-auth-library": "^10.9.0",
     "three": "^0.182.0",
     "ws": "^8.18.3"
   },

@@ -1,0 +1,31 @@
+# Rocket Wake — go-live stack: the game server + Caddy for the domain + TLS.
+# 1. cp .env.example .env and fill it in
+# 2. put your domain in Caddyfile
+# 3. docker compose up -d
+services:
+  game:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - rw-data:/data
+    expose:
+      - "3000"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - game
+
+volumes:
+  rw-data:
+  caddy-data:
+  caddy-config:

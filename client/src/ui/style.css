@@ -2612,3 +2612,68 @@
   border-radius: 0;
   clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
 }
+
+/* --- V8 shop + locks + Google + profile stats -------------------------------- */
+
+.rw-shop-wallet {
+  font-family: var(--rw-font-display);
+  font-style: italic;
+  font-weight: 900;
+  font-size: 18px;
+  letter-spacing: 2px;
+  color: #ffd75e;
+  margin: 2px 0 6px;
+}
+
+.rw-shop-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+.rw-shop-card { position: relative; }
+.rw-shop-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: var(--rw-rarity, #9fb2bd);
+  clip-path: polygon(0 0, 100% 0, 96% 100%, 0 100%);
+}
+.rw-shop-rarity {
+  font-size: 9px;
+  font-weight: 900;
+  letter-spacing: 2.5px;
+  color: var(--rw-rarity, #9fb2bd);
+}
+.rw-shop-price {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  color: #ffd75e;
+}
+.rw-shop-card.rw-owned { opacity: 0.55; }
+.rw-shop-card.rw-owned .rw-shop-price { color: #59d6a8; }
+
+/* locked garage entries: dimmed with an amber keel ring — click routes to SHOP */
+.rw-gcard.rw-locked, .rw-swatch.rw-locked {
+  opacity: 0.45;
+  box-shadow: 0 0 0 2px #ffb84d inset;
+}
+.rw-gcard.rw-locked:hover, .rw-swatch.rw-locked:hover { opacity: 0.7; }
+
+.rw-gsi { display: flex; justify-content: center; margin: 6px 0 2px; min-height: 40px; }
+.rw-auth-div {
+  text-align: center;
+  font-size: 11px;
+  letter-spacing: 1.5px;
+  color: var(--rw-ink-dim);
+  margin: 8px 0 2px;
+}
+
+.rw-pstats { display: grid; gap: 4px; margin: 10px 0; }
+.rw-pstat {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: rgba(255, 255, 255, .04);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+}
+.rw-pstat-k { font-size: 12px; letter-spacing: 1.5px; color: var(--rw-ink-dim); text-transform: uppercase; }
+.rw-pstat-v { font-family: var(--rw-font-display); font-weight: 900; font-style: italic; }

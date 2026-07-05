@@ -13,12 +13,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { PLAYLISTS } from '../../shared/protocol.js';
+import { SHOP } from '../../shared/shop.js';
+import { openAccountDb, makeUpsert, rowToRecord, migrateJsonIfPresent } from './store.js';
 
 const scrypt = promisify(crypto.scrypt);
 
-const DEFAULT_FILE = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'accounts.json'
-);
+const DATA_DIR = process.env.RW_DATA_DIR ||
+  path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data');
+const DEFAULT_FILE = path.join(DATA_DIR, 'accounts.json');   // legacy V5 store (migrated)
+const DEFAULT_DB = path.join(DATA_DIR, 'rocketwake.db');     // V8 SQLite store
 
 const SCRYPT_KEYLEN = 32;
 const SALT_BYTES = 16;
@@ -44,53 +47,53 @@ function freshStats() {
   return { mmr: START_MMR, wins: 0, losses: 0 };
 }
 
+// Lifetime stats — saved for signed-in captains (V8, John: "stats save on a
+// Google login"). Casual and ranked both count.
+function freshLifetime() {
+  return { matches: 0, wins: 0, losses: 0, goals: 0, demos: 0 };
+}
+
 export class AccountStore {
-  // filePath: null → memory-only (tests); undefined → server/data/accounts.json.
-  constructor({ filePath = DEFAULT_FILE } = {}) {
-    this.filePath = filePath;
+  // dbPath: null → memory-only (tests, ':memory:'); undefined → data/rocketwake.db.
+  // V8: SQLite is the durable copy (store.js); the in-memory Map stays the read
+  // path, exactly like the V5 JSON design. accounts.json auto-migrates once.
+  constructor({ filePath = DEFAULT_FILE, dbPath } = {}) {
+    // V5 tests pass filePath:null for a memory-only store — preserve that
+    // contract: no explicit dbPath + null filePath ⇒ no persistence at all.
+    if (dbPath === undefined) dbPath = filePath === null ? null : DEFAULT_DB;
     this.accounts = new Map();   // key (lowercased name) → record
     this._tokens = new Map();    // session token → key
-    this._load();
+    this._db = null;
+    this._upsert = null;
+    if (dbPath !== null) {
+      this._db = openAccountDb(dbPath);
+      this._upsert = makeUpsert(this._db);
+      const migrated = migrateJsonIfPresent(this._db, filePath);
+      if (migrated > 0) console.log(`[accounts] migrated ${migrated} account(s) from accounts.json → SQLite`);
+      this._load();
+    }
   }
 
   // --- persistence -----------------------------------------------------------
 
   _load() {
-    if (!this.filePath || !fs.existsSync(this.filePath)) return;
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-      for (const [key, rec] of Object.entries(raw.accounts ?? {})) {
-        if (rec && typeof rec.name === 'string' && typeof rec.salt === 'string' &&
-            typeof rec.hash === 'string') {
-          this.accounts.set(key, {
-            name: rec.name,
-            salt: rec.salt,
-            hash: rec.hash,
-            createdAt: rec.createdAt ?? 0,
-            playlists: rec.playlists && typeof rec.playlists === 'object' ? rec.playlists : {},
-            style: rec.style && typeof rec.style === 'object' ? rec.style : null,
-            friends: Array.isArray(rec.friends) ? rec.friends.filter((k) => typeof k === 'string') : [],
-            pendingIn: Array.isArray(rec.pendingIn) ? rec.pendingIn.filter((k) => typeof k === 'string') : []
-          });
-        }
-      }
-    } catch (e) {
-      // Never clobber a file we couldn't read — move it aside and start empty.
-      const bad = `${this.filePath}.corrupt-${Date.now()}`;
-      try { fs.renameSync(this.filePath, bad); } catch { /* keep going */ }
-      console.error(`[accounts] failed to parse ${this.filePath} (${e.message}); moved to ${bad}`);
+    for (const row of this._db.prepare('SELECT * FROM accounts').all()) {
+      const rec = rowToRecord(row);
+      if (!rec.stats || typeof rec.stats.matches !== 'number') rec.stats = { ...freshLifetime(), ...rec.stats };
+      this.accounts.set(row.key, rec);
     }
   }
 
+  // Write one record through to SQLite (V5 wrote the whole file; V8 writes rows).
+  _saveOne(key) {
+    if (!this._upsert) return;
+    const rec = this.accounts.get(key);
+    if (rec) this._upsert(key, rec);
+  }
+
   _save() {
-    if (!this.filePath) return;
-    const dir = path.dirname(this.filePath);
-    fs.mkdirSync(dir, { recursive: true });
-    const out = { version: 1, accounts: {} };
-    for (const [key, rec] of this.accounts) out.accounts[key] = rec;
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(out, null, 2));
-    fs.renameSync(tmp, this.filePath);   // atomic on the same filesystem
+    if (!this._upsert) return;
+    for (const [key, rec] of this.accounts) this._upsert(key, rec);
   }
 
   // --- register / sign-in ------------------------------------------------------
@@ -113,13 +116,17 @@ export class AccountStore {
       name: display,
       salt: salt.toString('hex'),
       hash: hash.toString('hex'),
+      googleSub: null,
       createdAt: Date.now(),
       playlists: {},
       friends: [],      // mutual, account keys (V6 §3)
-      pendingIn: []     // friend requests TO this account, account keys
+      pendingIn: [],    // friend requests TO this account, account keys
+      stats: freshLifetime(),
+      wallet: 0,
+      inventory: []
     };
     this.accounts.set(key, account);
-    this._save();
+    this._saveOne(key);
     return { ok: true, account };
   }
 
@@ -174,7 +181,81 @@ export class AccountStore {
     for (const [pl, s] of Object.entries(account.playlists)) {
       playlists[pl] = { mmr: s.mmr, wins: s.wins, losses: s.losses };
     }
-    return { name: account.name, playlists, style: account.style ?? null };
+    return {
+      name: account.name,
+      playlists,
+      style: account.style ?? null,
+      stats: { ...freshLifetime(), ...(account.stats ?? {}) },
+      wallet: account.wallet ?? 0,
+      inventory: Array.isArray(account.inventory) ? account.inventory : [],
+      google: !!account.googleSub
+    };
+  }
+
+  // --- Google identities (V8 phase 2) -----------------------------------------
+
+  byGoogleSub(sub) {
+    if (typeof sub !== 'string' || !sub) return null;
+    for (const rec of this.accounts.values()) if (rec.googleSub === sub) return rec;
+    return null;
+  }
+
+  // Find-or-create for a verified Google identity. Display name comes from the
+  // Google profile, deduped ("John", "John 2", …). No password — Google only.
+  googleSignIn(sub, suggestedName) {
+    const existing = this.byGoogleSub(sub);
+    if (existing) return { ok: true, account: existing, created: false };
+    let base = cleanAccountName(suggestedName) ?? 'Captain';
+    let display = base;
+    for (let i = 2; this.accounts.has(display.toLowerCase()); i++) {
+      display = `${base} ${i}`.slice(0, NAME_MAX);
+      if (i > 999) return { ok: false, reason: 'could not allocate a name' };
+    }
+    const key = display.toLowerCase();
+    const account = {
+      name: display,
+      salt: null,
+      hash: null,
+      googleSub: sub,
+      createdAt: Date.now(),
+      playlists: {},
+      friends: [],
+      pendingIn: [],
+      stats: freshLifetime(),
+      wallet: 0,
+      inventory: []
+    };
+    this.accounts.set(key, account);
+    this._saveOne(key);
+    return { ok: true, account, created: true };
+  }
+
+  // --- lifetime stats + wallet (V8 phase 1/3) -----------------------------------
+
+  // deltas: { matches?, wins?, losses?, goals?, demos?, doubloons? }
+  creditMatch(account, deltas) {
+    const st = account.stats ?? (account.stats = freshLifetime());
+    for (const k of ['matches', 'wins', 'losses', 'goals', 'demos']) {
+      if (typeof deltas[k] === 'number') st[k] = (st[k] ?? 0) + deltas[k];
+    }
+    if (typeof deltas.doubloons === 'number') {
+      account.wallet = Math.max(0, (account.wallet ?? 0) + Math.round(deltas.doubloons));
+    }
+    this._saveOne(this.keyOf(account));
+  }
+
+  // Server-authoritative purchase. → { ok, wallet?, inventory?, reason? }
+  buyItem(account, itemId) {
+    const item = SHOP.items[itemId];
+    if (!item) return { ok: false, reason: 'no such item' };
+    const inv = Array.isArray(account.inventory) ? account.inventory : (account.inventory = []);
+    if (inv.includes(itemId)) return { ok: false, reason: 'already owned' };
+    const wallet = account.wallet ?? 0;
+    if (wallet < item.price) return { ok: false, reason: 'not enough doubloons' };
+    account.wallet = wallet - item.price;
+    inv.push(itemId);
+    this._saveOne(this.keyOf(account));
+    return { ok: true, wallet: account.wallet, inventory: inv.slice() };
   }
 
   // --- friends (DESIGN-V6 §3) — mutual, by exact display name ---------------------
@@ -195,7 +276,7 @@ export class AccountStore {
       return { ok: true, accepted: true, targetKey };
     }
     target.pendingIn.push(me);
-    this._save();
+    this._saveOne(targetKey);
     return { ok: true, accepted: false, targetKey };
   }
 
@@ -207,7 +288,7 @@ export class AccountStore {
     if (!account.pendingIn.includes(fromKey)) return { ok: false, reason: 'no pending request from them' };
     if (!this.accounts.has(fromKey)) {
       account.pendingIn = account.pendingIn.filter((k) => k !== fromKey);
-      this._save();
+      this._saveOne(me);
       return { ok: false, reason: 'no captain by that name' };
     }
     this._befriend(me, fromKey);

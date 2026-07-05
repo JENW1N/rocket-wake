@@ -40,6 +40,7 @@
 import { settings, applyTheme } from './settings.js';
 import { BOATS, STYLE } from '../../../shared/constants.js';
 import { getBoatThumbnail, getPennantThumbnail } from '../rendering/boats.js';
+import { SHOP, RARITY_COLORS, itemIdFor, lockedIndex } from '../../../shared/shop.js';
 
 const NAME_MAX = 24;
 const CODE_LEN = 4;
@@ -69,6 +70,8 @@ export function createMenu({
   onPrivateCreate,
   onPrivateJoin,
   onAuth,
+  onGoogle,   // V8: (idToken) — GIS credential for server-side verification
+  onBuy,      // V8: (itemId) — shop purchase
   onCancelQueue,
   onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
   onGarageView,      // V6 §1: (open: bool) — garage screen toggled (camera dolly)
@@ -91,6 +94,8 @@ export function createMenu({
   const state = {
     session: { connected: false, authed: false, name: '' },
     profile: null,
+    googleClientId: null,   // V8: set by the server session — null hides the button
+    shopError: '',
     queueState: null, // null = idle
     authError: '',
     authPending: false
@@ -134,20 +139,24 @@ export function createMenu({
   railPlay.append(el('span', 'rw-rail-big', 'PLAY'), el('span', 'rw-rail-sub', 'hit the water'));
   const railGarage = el('button', 'rw-rail-btn', 'GARAGE');
   railGarage.type = 'button';
+  const railShop = el('button', 'rw-rail-btn', 'SHOP');
+  railShop.type = 'button';
   const railProfile = el('button', 'rw-rail-btn', 'PROFILE');
   railProfile.type = 'button';
   const railOptions = el('button', 'rw-rail-btn', 'OPTIONS');
   railOptions.type = 'button';
-  rail.append(railPlay, railGarage, railProfile, railOptions);
+  rail.append(railPlay, railGarage, railShop, railProfile, railOptions);
 
   const garageScreen = el('div', 'rw-screen rw-hidden');
+  const shopScreen = el('div', 'rw-screen rw-shop rw-hidden');
   const profileScreen = el('div', 'rw-screen rw-hidden');
-  inner.append(garageScreen, profileScreen);
+  inner.append(garageScreen, shopScreen, profileScreen);
   const identity = el('div', 'rw-identity');
   inner.appendChild(identity);
 
   function closeScreens() {
     garageScreen.classList.add('rw-hidden');
+    shopScreen.classList.add('rw-hidden');
     profileScreen.classList.add('rw-hidden');
     rail.classList.remove('rw-hidden');
     onGarageView?.(false);
@@ -165,6 +174,12 @@ export function createMenu({
     garageScreen.classList.remove('rw-hidden');
     onGarageView?.(true);
   });
+  railShop.addEventListener('click', () => {
+    closeScreens();
+    rail.classList.add('rw-hidden');
+    shopScreen.classList.remove('rw-hidden');
+    renderShop();
+  });
   railProfile.addEventListener('click', () => {
     closeScreens();
     rail.classList.add('rw-hidden');
@@ -172,8 +187,10 @@ export function createMenu({
   });
   railOptions.addEventListener('click', () => onOptions?.());
   screenBack(garageScreen, 'BACK');
+  screenBack(shopScreen, 'BACK');
   screenBack(profileScreen, 'BACK');
   garageScreen.appendChild(el('div', 'rw-social-title', 'GARAGE'));
+  shopScreen.appendChild(el('div', 'rw-social-title', 'SHOP'));
   profileScreen.appendChild(el('div', 'rw-social-title', 'PROFILE'));
 
   // ---- captain name -----------------------------------------------------------
@@ -317,14 +334,17 @@ export function createMenu({
   gBody.append(priRow, accRow, finRow);
   let priBtns = [], accBtns = [], finBtns = [];
 
-  function buildSwatches(row, label, colors, get, set) {
+  function buildSwatches(row, label, colors, get, set, lockKind = null) {
     row.textContent = '';
     row.appendChild(el('span', 'rw-garage-label', label));
     return colors.map((hex, i) => {
       const sw = el('button', 'rw-swatch');
       sw.type = 'button';
       sw.style.background = '#' + hex.toString(16).padStart(6, '0');
-      sw.addEventListener('click', () => { set(i); syncGarage(); emitStyle(); });
+      sw.addEventListener('click', () => {
+        if (lockKind && lockedIndex(lockKind, i, invNow())) { openShopFromLock(); return; }
+        set(i); syncGarage(); emitStyle();
+      });
       sw.classList.toggle('rw-on', get() === i);
       row.appendChild(sw);
       return sw;
@@ -334,7 +354,7 @@ export function createMenu({
   function rebuildPaintRows() {
     const part = g.style[g.team];
     priBtns = buildSwatches(priRow, 'primary', STYLE.teamPaints[g.team], () => part.pri, (i) => { part.pri = i; });
-    accBtns = buildSwatches(accRow, 'accent', STYLE.accents, () => part.acc, (i) => { part.acc = i; });
+    accBtns = buildSwatches(accRow, 'accent', STYLE.accents, () => part.acc, (i) => { part.acc = i; }, 'accent');
     finRow.textContent = '';
     finRow.appendChild(el('span', 'rw-garage-label', 'finish'));
     finBtns = STYLE.finishes.map((n, i) => {
@@ -345,6 +365,7 @@ export function createMenu({
       return b;
     });
     syncGarage();
+    refreshLocks(); // V8: team-switch rebuilds the accent row — re-dim locked swatches
   }
 
   const swatchRow = (label, colors, key) => {
@@ -430,7 +451,7 @@ export function createMenu({
     return cv.toDataURL('image/png');
   }
 
-  function itemCard(pane, { name, img, color, selected, onPick }) {
+  function itemCard(pane, { name, img, color, rarity, selected, onPick }) {
     const card = el('button', 'rw-gcard');
     card.type = 'button';
     const cell = el('div', 'rw-gcard-cell');
@@ -446,7 +467,11 @@ export function createMenu({
       cell.appendChild(chip);
     }
     const tip = el('div', 'rw-gcard-tip');
-    tip.append(el('span', 'rw-gcard-tipname', name), el('span', 'rw-gcard-rarity', 'COMMON'));
+    const rar = el('span', 'rw-gcard-rarity', (rarity ?? 'common').toUpperCase());
+    if (rarity && rarity !== 'common') {
+      rar.style.color = '#' + (RARITY_COLORS[rarity] ?? RARITY_COLORS.common).toString(16).padStart(6, '0');
+    }
+    tip.append(el('span', 'rw-gcard-tipname', name), rar);
     card.append(cell, el('span', 'rw-gcard-name', name), tip);
     card.classList.toggle('rw-on', !!selected);
     card.addEventListener('click', onPick);
@@ -485,8 +510,12 @@ export function createMenu({
   const trailCards = STYLE.trails.map((hex, i) => itemCard(trailGrid, {
     name: STYLE.trailNames[i] ?? 'Trail',
     color: hex,
+    rarity: SHOP.items[itemIdFor('trail', i)]?.rarity,
     selected: g.style.r === i,
-    onPick: () => { g.style.r = i; syncGarage(); emitStyle(); }
+    onPick: () => {
+      if (lockedIndex('trail', i, invNow())) { openShopFromLock(); return; }
+      g.style.r = i; syncGarage(); emitStyle();
+    }
   }));
 
   // FLAG tab — pennant designs rendered as card images.
@@ -496,8 +525,12 @@ export function createMenu({
   const flagCards = STYLE.pennants.map((nm, i) => itemCard(flagGrid, {
     name: nm[0].toUpperCase() + nm.slice(1),
     img: getPennantThumbnail(i),
+    rarity: SHOP.items[itemIdFor('pennant', i)]?.rarity,
     selected: g.style.pen === i,
-    onPick: () => { g.style.pen = i; syncGarage(); emitStyle(); }
+    onPick: () => {
+      if (lockedIndex('pennant', i, invNow())) { openShopFromLock(); return; }
+      g.style.pen = i; syncGarage(); emitStyle();
+    }
   }));
 
   // EXPLOSION tab — goal explosion styles, previewed live on the water stage.
@@ -545,6 +578,77 @@ export function createMenu({
     selected: g.style.eng === i,
     onPick: () => { g.style.eng = i; syncGarage(); emitStyle(); }
   }));
+
+  // ---- V8 SHOP — the earned-doubloon store -----------------------------------
+  const invNow = () => (state.profile && Array.isArray(state.profile.inventory) ? state.profile.inventory : []);
+  const walletNow = () => (state.profile ? state.profile.wallet | 0 : 0);
+  const rarityCss = (r) => '#' + (RARITY_COLORS[r] ?? RARITY_COLORS.common).toString(16).padStart(6, '0');
+
+  const shopWallet = el('div', 'rw-shop-wallet');
+  const shopHintLine = el('p', 'rw-hint', 'earn doubloons by playing — every match pays out; wins, goals and demos pay more');
+  const shopErr = el('p', 'rw-auth-error rw-hidden');
+  const shopGrid = el('div', 'rw-gcards rw-shop-grid');
+  shopScreen.append(shopWallet, shopHintLine, shopErr, shopGrid);
+  const shopCards = new Map();
+  for (const [id, item] of Object.entries(SHOP.items)) {
+    const card = el('button', 'rw-gcard rw-shop-card');
+    card.type = 'button';
+    const cell = el('div', 'rw-gcard-cell');
+    if (item.kind === 'pennant') {
+      const im = el('img', 'rw-gcard-img');
+      im.src = getPennantThumbnail(item.index);
+      im.alt = item.name;
+      im.draggable = false;
+      cell.appendChild(im);
+    } else {
+      const hex = item.kind === 'trail' ? STYLE.trails[item.index] : STYLE.accents[item.index];
+      const chip = el('div', 'rw-gcard-chip');
+      chip.style.background = '#' + (hex ?? 0xffffff).toString(16).padStart(6, '0');
+      cell.appendChild(chip);
+    }
+    card.style.setProperty('--rw-rarity', rarityCss(item.rarity));
+    const priceTag = el('span', 'rw-shop-price', String(item.price));
+    card.append(cell, el('span', 'rw-gcard-name', item.name),
+      el('span', 'rw-shop-rarity', item.rarity.toUpperCase()), priceTag);
+    card.addEventListener('click', () => {
+      if (invNow().includes(id)) return;
+      if (!state.session.authed) { state.shopError = 'sign in to buy items'; renderShop(); return; }
+      if (walletNow() < item.price) { state.shopError = 'not enough doubloons yet — go score some goals'; renderShop(); return; }
+      state.shopError = '';
+      onBuy?.(id);
+    });
+    shopCards.set(id, { card, priceTag, item });
+    shopGrid.appendChild(card);
+  }
+  function renderShop() {
+    shopWallet.textContent = state.session.authed
+      ? `${walletNow()} DOUBLOONS`
+      : 'sign in — doubloons and items live on your account';
+    shopErr.textContent = state.shopError;
+    shopErr.classList.toggle('rw-hidden', !state.shopError);
+    const inv = invNow();
+    for (const { card, priceTag, item } of shopCards.values()) {
+      const owned = inv.includes(itemIdFor(item.kind, item.index));
+      card.classList.toggle('rw-owned', owned);
+      priceTag.textContent = owned ? 'OWNED' : `${item.price} dbl`;
+    }
+  }
+
+  // Locked garage picks route to the shop (that's where they unlock).
+  function openShopFromLock() {
+    closeScreens();
+    rail.classList.add('rw-hidden');
+    shopScreen.classList.remove('rw-hidden');
+    renderShop();
+  }
+
+  // V8: dim + amber-ring premium garage entries the account doesn't own yet.
+  function refreshLocks() {
+    const inv = invNow();
+    trailCards.forEach((c, i) => c.classList.toggle('rw-locked', lockedIndex('trail', i, inv)));
+    flagCards.forEach((c, i) => c.classList.toggle('rw-locked', lockedIndex('pennant', i, inv)));
+    accBtns.forEach((b, i) => b.classList.toggle('rw-locked', lockedIndex('accent', i, inv)));
+  }
 
   selectTab('body');
 
@@ -625,6 +729,28 @@ export function createMenu({
   sessionBtn.type = 'button';
   sessionBtn.addEventListener('click', () => openAuth());
   sessionRow.append(sessionText, sessionBtn);
+  // V8: lifetime stats — saved on the account, shown on the PROFILE screen.
+  const statsWrap = el('div', 'rw-pstats');
+  profileScreen.appendChild(statsWrap);
+  function renderProfileStats() {
+    statsWrap.textContent = '';
+    const p = state.profile;
+    if (!state.session.authed || !p) {
+      statsWrap.appendChild(el('p', 'rw-hint', 'sign in — lifetime stats save to your account'));
+      return;
+    }
+    const st = p.stats ?? {};
+    const rows = [
+      ['Matches', st.matches], ['Wins', st.wins], ['Losses', st.losses],
+      ['Goals', st.goals], ['Demolitions', st.demos], ['Doubloons', p.wallet]
+    ];
+    for (const [k, v] of rows) {
+      const row = el('div', 'rw-pstat');
+      row.append(el('span', 'rw-pstat-k', k), el('span', 'rw-pstat-v', String(v | 0)));
+      statsWrap.appendChild(row);
+    }
+  }
+
   profileScreen.appendChild(sessionRow);
 
   // ---- sign-in modal ------------------------------------------------------------------
@@ -634,6 +760,33 @@ export function createMenu({
   authPanel.appendChild(el('h2', 'rw-title', 'Sign in'));
   authPanel.appendChild(el('p', 'rw-hint rw-auth-hint',
     'name + password, stored on this server only — no email, ever'));
+
+  // V8: Google Sign-In (feature-flagged — the server advertises a client id).
+  const gsiWrap = el('div', 'rw-gsi rw-hidden');
+  const gsiDivider = el('div', 'rw-auth-div rw-hidden', 'or an existing name + password');
+  authPanel.append(gsiWrap, gsiDivider);
+  let gsiLoaded = false;
+  function mountGoogle() {
+    const cid = state.googleClientId;
+    gsiWrap.classList.toggle('rw-hidden', !cid);
+    gsiDivider.classList.toggle('rw-hidden', !cid);
+    regRow.classList.toggle('rw-hidden', !!cid); // registration is Google-only once configured
+    if (!cid || gsiLoaded) return;
+    gsiLoaded = true;
+    const scr = doc.createElement('script');
+    scr.src = 'https://accounts.google.com/gsi/client';
+    scr.async = true;
+    scr.onload = () => {
+      const gApi = doc.defaultView.google;
+      if (!gApi?.accounts?.id) return;
+      gApi.accounts.id.initialize({
+        client_id: cid,
+        callback: (resp) => { if (resp?.credential) onGoogle?.(resp.credential); }
+      });
+      gApi.accounts.id.renderButton(gsiWrap, { theme: 'filled_black', shape: 'pill', text: 'signin_with', width: 280 });
+    };
+    doc.head.appendChild(scr);
+  }
 
   const authName = el('input', 'rw-input');
   authName.type = 'text';
@@ -819,11 +972,17 @@ export function createMenu({
     if ('queueState' in next) state.queueState = next.queueState;
     if ('authError' in next) state.authError = String(next.authError || '');
     if ('authPending' in next) state.authPending = !!next.authPending;
+    if ('googleClientId' in next) { state.googleClientId = next.googleClientId || null; mountGoogle(); }
+    if ('shopError' in next) state.shopError = String(next.shopError || '');
     renderAll();
+    renderProfileStats();
+    renderShop();
+    refreshLocks();
   }
 
   function openAuth() {
     state.authError = '';
+    mountGoogle();
     renderAuth();
     authOverlay.classList.remove('rw-hidden');
     authName.value = authName.value || settings.get('name');

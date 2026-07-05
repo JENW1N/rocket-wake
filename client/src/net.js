@@ -26,6 +26,10 @@ const V5 = Object.freeze({
   MATCH_FOUND: MSG.MATCH_FOUND ?? 'matchFound',
   ROOM_CODE: MSG.ROOM_CODE ?? 'roomCode',
   PROFILE: MSG.PROFILE ?? 'profile',
+  GOOGLE: MSG.GOOGLE ?? 'google',
+  BUY: MSG.BUY ?? 'buy',
+  BUY_OK: MSG.BUY_OK ?? 'buyOk',
+  BUY_ERR: MSG.BUY_ERR ?? 'buyErr',
   ERROR: MSG.ERROR ?? 'error'
 });
 
@@ -156,6 +160,16 @@ export class NetClient {
     const m = { t: V5.AUTH, name, pass };
     if (register) m.register = true;
     this._send(m);
+  }
+
+  // V8: Google Sign-In — GIS credential (ID token) verified server-side.
+  sendGoogle(idToken) {
+    this._send({ t: V5.GOOGLE, idToken });
+  }
+
+  // V8 shop purchase (menu scope). Reply: buyOk {wallet, inventory, profile} / buyErr.
+  sendBuy(item) {
+    this._send({ t: V5.BUY, item });
   }
 
   sendQueue(playlist) {
@@ -298,6 +312,13 @@ export class NetClient {
         break;
       case V5.AUTH_ERR:
         this._emit('authErr', msg);
+        break;
+      case V5.BUY_OK:
+        if (msg.profile) this.profile = msg.profile;
+        this._emit('buyOk', msg);
+        break;
+      case V5.BUY_ERR:
+        this._emit('buyErr', msg);
         break;
       case V5.QUEUED:
         this._emit('queued', msg);

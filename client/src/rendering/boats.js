@@ -984,6 +984,45 @@ function drawPennantDesign(cx, design, col) {
       cx.fillRect(45, 24, 6, 26);
       cx.beginPath(); cx.arc(48, 46, 14, Math.PI * 0.15, Math.PI * 0.85); cx.stroke();
       break;
+    // --- V8 premium designs (shop.js) --------------------------------------
+    case 'kraken': // curling tentacles rising from the hoist
+      for (let i = 0; i < 4; i++) {
+        const x0 = 16 + i * 20;
+        cx.beginPath();
+        cx.moveTo(x0, 58);
+        cx.quadraticCurveTo(x0 - 8, 34 - i * 3, x0 + 6, 22 - i * 2);
+        cx.quadraticCurveTo(x0 + 14, 16 - i * 2, x0 + 8, 12 - i);
+        cx.stroke();
+      }
+      cx.beginPath(); cx.arc(30, 14, 4, 0, Math.PI * 2); cx.arc(58, 10, 3, 0, Math.PI * 2); cx.fill();
+      break;
+    case 'compass': // rose with cardinal points
+      cx.beginPath(); cx.arc(48, 32, 20, 0, Math.PI * 2); cx.stroke();
+      cx.beginPath();
+      cx.moveTo(48, 6);  cx.lineTo(54, 28); cx.lineTo(48, 32); cx.lineTo(42, 28); cx.closePath(); cx.fill();
+      cx.beginPath();
+      cx.moveTo(48, 58); cx.lineTo(42, 36); cx.lineTo(48, 32); cx.lineTo(54, 36); cx.closePath(); cx.fill();
+      cx.fillRect(24, 30, 12, 4); cx.fillRect(60, 30, 12, 4);
+      break;
+    case 'chevrons': // raked racing chevrons
+      for (let i = 0; i < 3; i++) {
+        const x0 = 12 + i * 24;
+        cx.beginPath();
+        cx.moveTo(x0, 10); cx.lineTo(x0 + 14, 32); cx.lineTo(x0, 54);
+        cx.lineTo(x0 + 8, 54); cx.lineTo(x0 + 22, 32); cx.lineTo(x0 + 8, 10);
+        cx.closePath(); cx.fill();
+      }
+      break;
+    case 'sunburst': // rays from the hoist corner
+      for (let i = 0; i < 7; i++) {
+        const a = -0.15 - (i / 6) * (Math.PI / 2 - 0.3);
+        cx.beginPath();
+        cx.moveTo(4, 60);
+        cx.lineTo(4 + Math.cos(a) * 96, 60 + Math.sin(a) * 96);
+        cx.stroke();
+      }
+      cx.beginPath(); cx.arc(4, 60, 12, 0, Math.PI * 2); cx.fill();
+      break;
   }
 }
 
