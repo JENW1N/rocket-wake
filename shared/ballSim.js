@@ -245,14 +245,19 @@ export function stepBall(state, env, dt) {
     const sp = Math.hypot(v.x, v.y, v.z);
     splash = down;
     if (sp > SKIM_MIN_SPEED && down < sp * SKIM_MAX_SIN) {
-      // Crest skim (V2 rule, unchanged): shallow and fast ⇒ skip off the surface.
-      // Vertical component reflects with skimRestitution (< 1: energy lost), and
-      // the ball is set back onto the surface so it never bites the water.
+      // Crest skim (V2 rule; V7.6 sub-tick reflection — John: skips looked
+      // laggy). The old code parked the ball ON the surface at the end of the
+      // tick: a one-tick vertical teleport of up to half a radius that read as
+      // a hitch at 60 Hz. Now the crossing point inside the tick is found and
+      // the REFLECTED velocity carries the ball for the remainder — the arc
+      // kinks exactly at the water, no snap.
+      const overshoot = (waterY1 + BALL.radius) - p.y; // how far past the surface
+      const tRem = down > 1e-6 ? Math.min(dt, overshoot / down) : 0;
       v.y = down * P.skimRestitution;
-      p.y = waterY1 + BALL.radius;
       // each skip sheds pace into the water — visible drag, no infinite skimming
       v.x *= 0.93;
       v.z *= 0.93;
+      p.y = waterY1 + BALL.radius + v.y * tRem;
     } else if (down > BOUNCE_MIN_SPEED) {
       // Springy surface bounce (V3), speed-scaled (V7.3): full rebound needs a
       // real drop; gentle arrivals blend into the float spring instead of
@@ -260,8 +265,10 @@ export function stepBall(state, env, dt) {
       let bt = (down - BOUNCE_MIN_SPEED) / (BOUNCE_FULL_SPEED - BOUNCE_MIN_SPEED);
       if (bt > 1) bt = 1;
       bt = bt * bt * (3 - 2 * bt);
+      const overshoot = floatY1 - p.y;          // V7.6 sub-tick reflection (as above)
+      const tRem = down > 1e-6 ? Math.min(dt, overshoot / down) : 0;
       v.y = down * SURFACE_RESTITUTION * bt;
-      p.y = floatY1;
+      p.y = floatY1 + v.y * tRem;
     }
     // Gentler arrivals fall through: the float spring catches them next ticks.
   }

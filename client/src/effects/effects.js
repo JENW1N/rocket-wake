@@ -527,6 +527,9 @@ export function createEffects(scene, quality, opts) {
     if (Array.isArray(pos)) { px = pos[0] ?? 0; py = pos[1] ?? 2; pz = pos[2] ?? 0; }
     else if (pos) { px = pos.x ?? 0; py = pos.y ?? 2; pz = pos.z ?? 0; }
     const cMult = Math.max(0.4, Math.min(1.2, mult));
+    // V7.6 fill-rate: big soft sprites cost size², not count — scale the LARGE
+    // layers down below high so a blast can't spike weaker GPUs.
+    const gMult = mult >= 1.2 ? 1 : mult >= 1 ? 0.85 : 0.7;
     const ey = Math.max(py, 1.2);   // the ACTUAL entry height — top-corner goals explode top-corner
 
     // -- shared water response: foam ring race + spray column + bubbles ----------
@@ -615,7 +618,7 @@ export function createEffects(scene, quality, opts) {
       O.count = Math.round(90 * cMult);
       O.radialFlat = true; O.radial = 8;
       O.life = 2.2; O.lifeJitter = 0.6;
-      O.size = 1.5; O.sizeJitter = 0.6; O.grow = 2.6;
+      O.size = 1.5 * gMult; O.sizeJitter = 0.6; O.grow = 2.6 * gMult;
       O.color = gxp.extra; O.alpha = 0.5;
       O.gravityMul = 0.02; O.drag = 2.2;
       _tmp.set(px, 0.7, pz);
@@ -654,7 +657,7 @@ export function createEffects(scene, quality, opts) {
       O.count = Math.round(120 * cMult);
       O.radial = 14;
       O.life = 1.4; O.lifeJitter = 0.5;
-      O.size = 0.7; O.sizeJitter = 0.3; O.grow = 1.8;
+      O.size = 0.7 * gMult; O.sizeJitter = 0.3; O.grow = 1.8 * gMult;
       O.color = gxp.extra; O.colorJitter = 0.2; O.alpha = 0.85;
       O.gravityMul = -0.05; O.drag = 3.5;
       _tmp.set(px, ey, pz);
@@ -688,7 +691,7 @@ export function createEffects(scene, quality, opts) {
       O.count = Math.round(60 * cMult);
       O.radial = 7;
       O.life = 0.35; O.lifeJitter = 0.1;
-      O.size = 2.0; O.sizeJitter = 0.7; O.grow = 7.0;
+      O.size = 2.0 * gMult; O.sizeJitter = 0.7; O.grow = 7.0 * gMult;
       O.color = 0xffc76a; O.alpha = 1;
       O.gravityMul = -0.1; O.drag = 2.8;
       _tmp.set(px, ey, pz);
@@ -697,7 +700,7 @@ export function createEffects(scene, quality, opts) {
       O.count = Math.round(210 * cMult);
       O.radial = 21;
       O.life = 0.6; O.lifeJitter = 0.22;
-      O.size = 1.5; O.sizeJitter = 0.6; O.grow = 4.8;
+      O.size = 1.5 * gMult; O.sizeJitter = 0.6; O.grow = 4.8 * gMult;
       O.color = gxp.fire; O.colorJitter = 0.3; O.alpha = 0.95;
       O.gravityMul = -0.15; O.drag = 3.4;
       _tmp.set(px, ey, pz);
@@ -710,7 +713,7 @@ export function createEffects(scene, quality, opts) {
       _velJit.x = 2.2; _velJit.y = 3.0; _velJit.z = 2.2;
       O.velJitter = _velJit;
       O.life = 2.3; O.lifeJitter = 0.8;
-      O.size = 2.0; O.sizeJitter = 0.9; O.grow = 3.4;
+      O.size = 2.0 * gMult; O.sizeJitter = 0.9; O.grow = 3.4 * gMult;
       O.color = gxp.extra; O.alpha = 0.62;
       O.gravityMul = -0.22; O.drag = 1.9;
       _tmp.set(px, ey + 0.5, pz);

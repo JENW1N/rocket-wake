@@ -140,7 +140,7 @@ describe('ballSim V3: springy surface bounce', () => {
       stepBall(ball, env(calm, i), DT);
       expect(ball.pos.y).toBeGreaterThanOrEqual(pressY(0) - 1e-6);
       if (prevVy < -2 && ball.vel.y > 0.3) {
-        bounces.push({ ratio: ball.vel.y / -prevVy, y: ball.pos.y });
+        bounces.push({ ratio: ball.vel.y / -prevVy, y: ball.pos.y, vy: ball.vel.y });
       }
     }
     expect(bounces.length).toBeGreaterThanOrEqual(2); // "bounces a couple times"
@@ -150,7 +150,10 @@ describe('ballSim V3: springy surface bounce', () => {
       // the signature of a surface bounce rather than a dig-in-and-pop.
       expect(b.ratio).toBeGreaterThan(0.35);
       expect(b.ratio).toBeLessThan(0.55);
-      expect(b.y).toBeCloseTo(floatY(0), 6);
+      // V7.6 sub-tick reflection: the rebound leaves FROM the ride height and
+      // carries for the tick remainder — at the plane, plus at most vy·DT.
+      expect(b.y).toBeGreaterThanOrEqual(floatY(0) - 1e-6);
+      expect(b.y).toBeLessThanOrEqual(floatY(0) + b.vy * DT + 1e-6);
     }
     // …and after the bounces die out it parks at the float height.
     expect(Math.abs(ball.pos.y - floatY(0))).toBeLessThan(0.1 * BALL.radius);
@@ -203,7 +206,8 @@ describe('ballSim V2: crest skim (rule unchanged)', () => {
   it('shallow + fast impact skips off the surface with skimRestitution', () => {
     const hit = impact({ x: 0, y: -2, z: 24 }); // ~5° incidence at ~24 m/s
     expect(hit.vyAfter).toBeGreaterThan(0);                    // skipped, not caught
-    expect(hit.y).toBeCloseTo(BALL.radius, 6);                 // set back ONTO the surface
+    expect(hit.y).toBeGreaterThanOrEqual(BALL.radius - 1e-6);        // V7.6: on the surface…
+    expect(hit.y).toBeLessThanOrEqual(BALL.radius + hit.vyAfter * DT + 1e-6); // …plus the sub-tick carry
     expect(hit.vyAfter).toBeLessThan(-hit.vyBefore);           // no energy gain
     expect(hit.vyAfter).toBeGreaterThan(-hit.vyBefore * 0.3);  // meaningful skip (e ≈ 0.55)
     // Horizontal motion survives the skim (air drag bleeds some speed pre-impact,
@@ -214,13 +218,15 @@ describe('ballSim V2: crest skim (rule unchanged)', () => {
   it('steep impact does not skim — it takes the springy surface bounce instead', () => {
     const hit = impact({ x: 0, y: -14, z: 2 }); // fast but ~82° incidence
     expect(hit.vyAfter).toBeGreaterThan(0);
-    expect(hit.y).toBeCloseTo(floatY(0), 6);      // bounce signature: parked at floatY
+    expect(hit.y).toBeGreaterThanOrEqual(floatY(0) - 1e-6);          // V7.6 sub-tick carry
+    expect(hit.y).toBeLessThanOrEqual(floatY(0) + hit.vyAfter * DT + 1e-6);
     expect(hit.vyAfter).toBeLessThan(-hit.vyBefore * 0.55); // 0.45 surface e, not 0.55 skim
   });
 
   it('slow shallow impact does not skim — bounce height marks it as a surface bounce', () => {
     const hit = impact({ x: 0, y: -2, z: 8 }); // shallow but ~9 m/s < the 12 m/s skim gate
-    expect(hit.y).toBeCloseTo(floatY(0), 6);   // caught at the surface, never set to r
+    expect(hit.y).toBeGreaterThanOrEqual(floatY(0) - 1e-6);          // V7.6 sub-tick carry
+    expect(hit.y).toBeLessThanOrEqual(floatY(0) + hit.vyAfter * DT + 1e-6);
     expect(hit.vyAfter).toBeLessThan(-hit.vyBefore * 0.55);
   });
 });

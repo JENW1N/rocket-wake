@@ -9,7 +9,7 @@ import {
   ACESFilmicToneMapping,
   Color,
   HalfFloatType,
-  PCFSoftShadowMap,
+  PCFShadowMap, PCFSoftShadowMap,
   PerspectiveCamera,
   Scene,
   SRGBColorSpace,
@@ -287,7 +287,8 @@ function boot() {
   renderer.toneMapping = ACESFilmicToneMapping;
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.shadowMap.enabled = bootQ.shadowMapSize > 0;
-  renderer.shadowMap.type = PCFSoftShadowMap;
+  // V7.6: soft PCF only at high — med runs plain PCF (visibly close, much cheaper)
+  renderer.shadowMap.type = bootQ.shadowMapSize >= 2048 ? PCFSoftShadowMap : PCFShadowMap;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, bootQ.pixelRatioCap));
   renderer.setSize(window.innerWidth, window.innerHeight);
   appEl.appendChild(renderer.domElement);
@@ -817,7 +818,9 @@ function boot() {
     }
     if (!QUALITY[tier].bloom) return; // bloom only ≥ med (V5 §1)
     renderer.getSize(_size2);
-    const pr = renderer.getPixelRatio();
+    // V7.6 fill-rate: the post chain (bloom mips especially) never needs retina
+    // density — cap it at 1.5× while the main pass keeps the tier's full DPR.
+    const pr = Math.min(renderer.getPixelRatio(), 1.5);
     // EffectComposer's default target is single-sampled, which silently drops MSAA
     // on exactly the presets that advertise antialiasing — hand it a multisampled
     // HalfFloat target instead (canvas AA only smooths the final blit).
@@ -881,6 +884,7 @@ function boot() {
     const q = QUALITY[tier];
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pixelRatioCap));
     const wantShadows = q.shadowMapSize > 0;
+    renderer.shadowMap.type = q.shadowMapSize >= 2048 ? PCFSoftShadowMap : PCFShadowMap;
     if (renderer.shadowMap.enabled !== wantShadows) {
       renderer.shadowMap.enabled = wantShadows;
       markMaterialsDirty(); // shadow toggle requires a program recompile
@@ -1041,6 +1045,9 @@ function boot() {
     // Queue rooms must never show the room-lobby UI: force it back down.
     if (roomIsQueue || roomIsSolo) lobby.hide();
     maybeSetOwnBoat();
+    // V7.6: pre-compile every scene material (particle pools included) so the
+    // FIRST explosion/splash doesn't stall on a mid-match shader compile.
+    try { renderer.compile(scene, camera); } catch { /* headless/lost context */ }
     // Menu handoff: queue rooms keep the match-found flash up briefly over the
     // starting countdown (.io beat); freeplay/private cut straight to the room.
     if (foundHideTimer !== null) {
