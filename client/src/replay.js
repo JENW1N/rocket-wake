@@ -56,7 +56,7 @@ import { settings } from './ui/settings.js';
 
 const CAP = Math.max(4, Math.ceil(REPLAY.bufferSeconds * SNAPSHOT_RATE));
 const MAX_BOATS = MATCH.maxPerTeam * 2;
-const POST_GOAL_S = 1.0; // timeline runs this far past the goal moment
+const POST_GOAL_S = REPLAY.postGoalSeconds ?? 1.0; // aftermath included (V4)
 const MIN_LEAD_S = 0.4; // need at least this much buffered lead-in to bother
 const PATH_SAMPLES = 16; // ball-path probe count for camera framing
 // A tick this far below the newest is the server's tick epoch resetting
@@ -102,6 +102,8 @@ const DEFAULT_WAKE_TYPE = 'speedboat';
 
 // Module-scope temporaries — playback allocates nothing.
 const _orbitPos = new Vector3();
+const _scorerPos = new Vector3();
+const _scorerCam = new Vector3();
 const _lowPos = new Vector3();
 const _lookOrbit = new Vector3();
 const _posTarget = new Vector3();
@@ -479,13 +481,26 @@ export function createReplay({ hud, wake, boatTypeFor } = {}) {
   // --- goal trigger --------------------------------------------------------------
   function onEvent(evt) {
     if (!evt) return;
-    if (active && (evt.kind === 'kickoff' || evt.kind === 'matchEnd')) {
-      exitRequested = true;
+    if (evt.kind === 'kickoff' || evt.kind === 'matchEnd') {
+      pendingEvt = null;
+      if (active) exitRequested = true;
+      if (!active) return;
       return;
     }
     if (evt.kind !== 'goal') return;
     if (!settings.get('replay.enabled')) return;
     if (count < 2) return; // nothing meaningful buffered (joined seconds ago)
+    // Live beat first (John): the goal explosion plays in the world for
+    // entryDelaySeconds, THEN the letterbox cut. The buffer keeps recording
+    // through the delay, so the aftermath is IN the replay too.
+    pendingEvt = evt;
+    pendingDelay = REPLAY.entryDelaySeconds;
+    return;
+  }
+
+  let pendingEvt = null;
+  let pendingDelay = 0;
+  function startFromGoal(evt) {
 
     // The goal event lands right after the goal-tick snapshot: the newest
     // buffered slot IS the goal moment (±one snapshot interval).
@@ -623,6 +638,28 @@ export function createReplay({ hud, wake, boatTypeFor } = {}) {
       _lookTarget.copy(_lookOrbit);
     }
 
+    // THE MOMENT (V4, John): as the ball crosses, zoom to the one who scored —
+    // tight slow orbit on the scorer's boat through the aftermath.
+    const sb = smoothstep(goalTime + 0.1, goalTime + 0.9, playhead);
+    if (sb > 0 && info.scorer != null) {
+      let sbBoat = null;
+      for (let i = 0; i < frame.boatCount; i++) {
+        if (frame.boats[i].id === info.scorer) { sbBoat = frame.boats[i]; break; }
+      }
+      if (sbBoat) {
+        const sa = elapsedReal * 0.45;
+        _scorerPos.set(sbBoat.pos.x, sbBoat.pos.y, sbBoat.pos.z);
+        _scorerCam.set(
+          clamp(_scorerPos.x + Math.cos(sa) * 8.2, -(ARENA.halfWidth - 3), ARENA.halfWidth - 3),
+          _scorerPos.y + 2.4,
+          clamp(_scorerPos.z + Math.sin(sa) * 8.2, -(ARENA.halfLength - 3), ARENA.halfLength - 3)
+        );
+        _posTarget.lerp(_scorerCam, sb);
+        _scorerPos.y += 0.8;
+        _lookTarget.lerp(_scorerPos, sb);
+      }
+    }
+
     if (firstFrame) {
       // Entering the replay IS a cut (letterbox slams in with it) — snap once.
       firstFrame = false;
@@ -642,6 +679,14 @@ export function createReplay({ hud, wake, boatTypeFor } = {}) {
   // --- per-frame drive -----------------------------------------------------------
   // Returns true while the replay owns the camera (conductor skips chase cam).
   function update(dt, camera) {
+    if (!active && pendingEvt) {
+      pendingDelay -= dt;
+      if (pendingDelay <= 0) {
+        const evt = pendingEvt;
+        pendingEvt = null;
+        startFromGoal(evt);
+      }
+    }
     if (!active) return false;
     if (!settings.get('replay.enabled')) exitRequested = true; // toggled off mid-replay
     if (exitRequested) {
@@ -649,7 +694,10 @@ export function createReplay({ hud, wake, boatTypeFor } = {}) {
       return false;
     }
     elapsedReal += dt;
-    playhead += dt * REPLAY.playbackRate;
+    // Speed ramp: near-realtime playback with a slow-mo kiss around the impact.
+    const dGoal = Math.abs(playhead - goalTime);
+    const slow = 1 - smoothstep(REPLAY.slowMoWindow, REPLAY.slowMoWindow * 2.2, dGoal);
+    playhead += dt * (REPLAY.playbackRate + (REPLAY.slowMoRate - REPLAY.playbackRate) * slow);
     if (playhead >= endTime) {
       deactivate(); // timeline finished before the countdown — release cleanly
       return false;

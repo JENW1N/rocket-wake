@@ -200,7 +200,7 @@ export const DEFAULT_BALL_MODE = 'soccer';
 export const MATCH = {
   lengthSeconds: 300,
   countdownSeconds: 3,
-  goalResetSeconds: 7,   // V2: fits the goal replay
+  goalResetSeconds: 9,   // V4 cinematic replay: lead-in + slow-mo + post-goal aftermath
   maxPerTeam: 3,
   // Kickoff spots per team size, for the team defending z<0 (blue); mirror z (and yaw) for orange.
   // [x, z, yawFacingCenter] — yaw 0 faces +z.
@@ -230,8 +230,12 @@ export const NET = {
 
 export const REPLAY = {
   bufferSeconds: 9,
-  playbackRate: 0.55,
-  leadInSeconds: 4.5
+  playbackRate: 0.8,       // near-realtime — the drama comes from the slow-mo kiss
+  leadInSeconds: 3.8,
+  postGoalSeconds: 2.8,    // net-shake + explosion aftermath IN the replay (John)
+  entryDelaySeconds: 1.3,  // live beat first: watch your explosion, THEN the cut
+  slowMoRate: 0.32,        // playback rate inside the impact window
+  slowMoWindow: 0.45       // ± seconds around the goal moment
 };
 
 export const STADIUM = {

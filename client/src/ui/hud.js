@@ -157,13 +157,15 @@ const CSS = `
 
 /* ---- goal banner ---- */
 #rw-hud .rw-banner {
-  position: absolute; left: 0; right: 0; top: 24%; height: 148px;
+  position: absolute; left: 0; right: 0; top: 19%; min-height: 200px; height: auto;
+  padding: 22px 0 16px;
   display: none; flex-direction: column; align-items: center; justify-content: center;
-  overflow: hidden; --rw-banner-c: rgba(150, 210, 255, 0.9);
+  overflow: visible; --rw-banner-c: rgba(150, 210, 255, 0.9);
 }
 #rw-hud .rw-banner.show { display: flex; }
 #rw-hud .rw-banner::before {
-  content: ''; position: absolute; inset: 0; opacity: 0.30;
+  content: ''; position: absolute; inset: 0; opacity: 0.30; overflow: hidden;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
   background: linear-gradient(100deg,
     transparent 6%, var(--rw-banner-c) 30%, var(--rw-banner-c) 70%, transparent 94%);
   transform: translateX(-100%);
@@ -171,12 +173,15 @@ const CSS = `
 }
 @keyframes rw-sweep { to { transform: translateX(100%); } }
 #rw-hud .rw-banner-text {
-  position: relative; font-size: 72px; font-weight: 900; font-style: italic; letter-spacing: 7px;
-  color: #fff; text-shadow: 0 0 32px var(--rw-banner-c), 0 4px 0 rgba(0, 0, 0, 0.4);
+  position: relative; font-size: 96px; line-height: 1.08; padding: 0 24px;
+  font-weight: 900; font-style: italic; letter-spacing: 8px;
+  color: #fff;
+  -webkit-text-stroke: 2px rgba(6, 20, 32, 0.55);
+  text-shadow: 0 0 42px var(--rw-banner-c), 0 6px 0 rgba(0, 0, 0, 0.45);
   animation: rw-pop 700ms cubic-bezier(0.16, 1.4, 0.3, 1) both;
 }
 #rw-hud .rw-banner-sub {
-  position: relative; margin-top: 2px; font-size: 15px; font-weight: 700; letter-spacing: 4px;
+  position: relative; margin-top: 6px; font-size: 19px; font-weight: 900; font-style: italic; letter-spacing: 5px;
   color: rgba(234, 246, 255, 0.92); text-shadow: 0 0 14px var(--rw-banner-c);
 }
 
