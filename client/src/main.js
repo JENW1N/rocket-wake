@@ -1783,8 +1783,6 @@ function boot() {
     if (uiBits.ballcamPressed) {
       uiBits.ballcamPressed = false;
       ballcam = !ballcam;
-      hud.showHint?.('BALL CAM ' + (ballcam ? 'ON' : 'OFF') + ' — R to toggle');
-      setTimeout(() => hud.hideHint?.(), 1400);
     }
     if (uiBits.menuPressed) {
       uiBits.menuPressed = false;
