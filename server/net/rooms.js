@@ -853,11 +853,14 @@ export class RoomManager {
         return;
       }
       case MSG.CONFIG:
-        // Menu scope: the garage sends style updates outside any room (V6 §2).
+        // Menu scope: the garage sends style AND boat picks outside any room
+        // (V6 §2). The boat pick is what the queue seats you in (John: yacht in
+        // the garage must be the yacht at kickoff).
         if (s.hello && msg.style && typeof msg.style === 'object') {
           s.style = sanitizeStyle(msg.style);
           if (s.account) { s.account.style = s.style; this.accounts._save(); }
         }
+        if (s.hello && validBoatType(msg.boat)) s.boat = msg.boat;
         return;
       case MSG.HELLO: this._onHello(ws, s, msg); return;
       case MSG.AUTH: this._onAuth(ws, s, msg); return;

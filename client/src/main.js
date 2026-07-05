@@ -396,7 +396,12 @@ function boot() {
 
   // --- session state -----------------------------------------------------------
   let playerName = settings.get('name') || 'Captain ' + (100 + Math.floor(Math.random() * 900));
-  let playerBoat = 'jetski';
+  let playerBoat = (() => {
+    try {
+      const v = typeof localStorage !== 'undefined' ? localStorage.getItem('rw.boat') : null;
+      return v && BOATS[v] ? v : 'jetski';
+    } catch { return 'jetski'; }
+  })();
   let playerStyle = loadStyle();   // V6 §2 garage loadout
 
   let welcomed = false; // in a room (welcome received, not yet left)
@@ -594,6 +599,8 @@ function boot() {
       // V6 §2: garage changes — live splash-preview + persist + ride the wire.
       if (patch.boat && BOATS[patch.boat]) {
         playerBoat = patch.boat;
+        try { if (typeof localStorage !== 'undefined') localStorage.setItem('rw.boat', patch.boat); } catch { /* private mode */ }
+        net.setBoat(patch.boat);   // reconnect hellos keep the pick
         ensureMenuScene().setBoat(patch.boat, playerStyle);
         if (net.connected) net.sendConfig({ boat: patch.boat });
       }

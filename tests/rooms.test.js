@@ -413,3 +413,27 @@ describe('parties', () => {
     expect(teamOf('S1')).not.toBe(teamOf('P1'));
   });
 });
+
+describe('garage boat pick (V6, John)', () => {
+  it('a menu-scope config boat change is what the queue seats you in', () => {
+    const manager = makeManager();
+    const a = connect(manager, 'Ada');
+    const b = connect(manager, 'Bob');
+    a.recv({ t: MSG.CONFIG, boat: 'yacht' });          // garage pick, outside any room
+    a.recv({ t: MSG.QUEUE, playlist: 'casual-1' });
+    b.recv({ t: MSG.QUEUE, playlist: 'casual-1' });
+    const lob = a.last(MSG.LOBBY);
+    expect(lob.players.find((p) => p.name === 'Ada').boat).toBe('yacht');
+    expect(lob.players.find((p) => p.name === 'Bob').boat).toBe('jetski');
+  });
+
+  it('rejects junk boat types at the menu scope', () => {
+    const manager = makeManager();
+    const a = connect(manager, 'Ada');
+    a.recv({ t: MSG.CONFIG, boat: 'submarine' });
+    a.recv({ t: MSG.QUEUE, playlist: 'casual-1' });
+    const b = connect(manager, 'Bob');
+    b.recv({ t: MSG.QUEUE, playlist: 'casual-1' });
+    expect(a.last(MSG.LOBBY).players.find((p) => p.name === 'Ada').boat).toBe('jetski');
+  });
+});

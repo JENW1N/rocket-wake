@@ -140,6 +140,9 @@ export class NetClient {
   /** V6 §2: loadout carried on every hello (reconnects keep the paint job). */
   setStyle(style) { this._style = style; }
 
+  /** V6 garage: the boat pick rides every hello (reconnects keep your hull). */
+  setBoat(type) { this._boat = type; }
+
   // --- V6 §3 friends + parties (menu scope) ---------------------------------
   sendFriendRequest(name) { this._send({ t: 'friendRequest', name }); }
   sendFriendAccept(name) { this._send({ t: 'friendAccept', name }); }
