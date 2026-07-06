@@ -203,6 +203,9 @@ export class InputManager {
   _handleKeyDown(e) {
     const code = e.code;
     if (!code) return;
+    // V9.1 chat: keystrokes aimed at a form field never drive the boat.
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
 
     if (this._rebind) {
       e.preventDefault();
@@ -267,6 +270,8 @@ export class InputManager {
   }
 
   _handleKeyUp(e) {
+    const t = e.target;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
     const code = e.code;
     if (!code) return;
     // Always release, even if focus moved to an editable mid-hold.

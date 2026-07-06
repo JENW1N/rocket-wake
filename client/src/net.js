@@ -179,6 +179,11 @@ export class NetClient {
     this._send({ t: V5.CLAIM_NAME, name });
   }
 
+  // V9.1 match chat (room scope).
+  sendChat(text) {
+    this._send({ t: MSG.CHAT ?? 'chat', text });
+  }
+
   sendQueue(playlist) {
     this._send({ t: V5.QUEUE, playlist });
   }
@@ -322,6 +327,9 @@ export class NetClient {
         break;
       case V5.AUTH_NAME:
         this._emit('authName', msg);
+        break;
+      case 'chat':
+        this._emit('chat', msg);
         break;
       case V5.BUY_OK:
         if (msg.profile) this.profile = msg.profile;

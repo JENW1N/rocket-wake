@@ -24,7 +24,7 @@ export const SHOP = Object.freeze({
   // Earn rates per finished match (signed-in captains only; both playlists).
   earn: Object.freeze({ match: 50, win: 100, goal: 25, demo: 10 }),
   // First premium index per kind — everything below is the free baseline.
-  freeMax: Object.freeze({ accent: 12, trail: 8, pennant: 6, explosion: 3, engine: 3 }),
+  freeMax: Object.freeze({ accent: 12, trail: 1, pennant: 1, explosion: 3, engine: 3 }), // V9.1 (John): only the default trail + flag are free
   items: Object.freeze(Object.fromEntries([
     // --- accents (trim + pennant tint) --------------------------------------
     item('accent', 12, 'Gold Chrome', 'rare', 500),
@@ -35,14 +35,26 @@ export const SHOP = Object.freeze({
     item('accent', 17, 'Ultraviolet', 'epic', 1000),
     item('accent', 18, 'Toxic Reef', 'epic', 1000),
     item('accent', 19, 'Midnight Chrome', 'legendary', 2000),
-    // --- boost trails ---------------------------------------------------------
+    // --- boost trails (V9.1: everything past Whitewash is earned stock) --------
+    item('trail', 1, 'Cyan Jet', 'common', 300),
+    item('trail', 2, 'Sunset Spray', 'common', 300),
+    item('trail', 3, 'Gold Rush', 'common', 300),
+    item('trail', 4, 'Sea Glow', 'common', 300),
+    item('trail', 5, 'Pink Wake', 'common', 300),
+    item('trail', 6, 'Violet Stream', 'common', 300),
+    item('trail', 7, 'Blue Streak', 'common', 300),
     item('trail', 8, 'Molten', 'rare', 600),
     item('trail', 9, 'Emerald Wake', 'rare', 600),
     item('trail', 10, 'Royal Flush', 'epic', 1200),
     item('trail', 11, 'Blacklight', 'epic', 1200),
     item('trail', 12, 'Solar Flare', 'epic', 1200),
     item('trail', 13, 'Ghost Wake', 'legendary', 2400),
-    // --- pennant flags ----------------------------------------------------------
+    // --- pennant flags (V9.1: everything past Stripes is earned stock) -----------
+    item('pennant', 1, 'Shark', 'common', 400),
+    item('pennant', 2, 'Wave', 'common', 400),
+    item('pennant', 3, 'Skull', 'common', 400),
+    item('pennant', 4, 'Bolt', 'common', 400),
+    item('pennant', 5, 'Anchor', 'common', 400),
     item('pennant', 6, 'Kraken', 'rare', 800),
     item('pennant', 7, 'Compass', 'rare', 800),
     item('pennant', 8, 'Chevrons', 'epic', 1500),

@@ -157,10 +157,17 @@ export function bannerCard(doc, { width = 264, height = 58 } = {}) {
   const av = avatarSvg(doc, Math.round(height * 0.62));
   const name = doc.createElement('span');
   name.className = 'rw-pbanner-name';
-  root.append(cv, av, name);
+  const tag = doc.createElement('span');
+  tag.className = 'rw-pbanner-tag';
+  root.append(cv, av, name, tag);
   return {
     el: root,
     setName(text) { name.textContent = text ?? ''; },
+    setTag(text) {
+      tag.textContent = text ?? '';
+      tag.style.display = text ? '' : 'none';
+      root.classList.toggle('rw-has-tag', !!text);
+    },
     render(style) {
       const banc = style?.banc ?? 0;
       const bord = style?.bord ?? 0;

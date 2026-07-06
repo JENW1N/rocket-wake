@@ -35,6 +35,7 @@ import { createMenuScene } from './rendering/menuScene.js';
 import { loadStyle, saveStyle, sanitizeStyle } from './style.js';
 import { createSocial } from './ui/social.js';
 import { bannerCard } from './ui/banner.js';
+import { createChat } from './ui/chat.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
@@ -694,6 +695,16 @@ function boot() {
   // (Re)connect carrying the current name; tracks what the hello said so
   // withSession knows when a rename requires a fresh hello.
   // V6 §3: friends drawer + party bar (menu scope; hidden while in a room)
+  // V9.1 match chat — visible in game/room scope, Enter to talk.
+  const chat = createChat({
+    root: uiRoot,
+    onSend: (text) => { if (net.connected && welcomed) net.sendChat(text); },
+    canType: () => welcomed && mode !== 'menu'
+  });
+  net.on('chat', (m) => {
+    chat.add({ name: m.name, team: m.team, text: m.text, self: m.from != null && m.from === net.id });
+  });
+
   const social = createSocial({
     root: uiRoot,
     onFriendRequest: (n) => net.sendFriendRequest(n),
@@ -1369,6 +1380,10 @@ function boot() {
       if (name) {
         const bc = bannerCard(document, { width: 300, height: 64 });
         bc.setName(name);
+        // V9.1: the scorer's equipped tag rides their goal-splash banner too
+        const tagIdx = sp && sp.style ? (sp.style.tag ?? 0) : 0;
+        bc.setTag(tagIdx === 1 && sp?.lv ? 'LEVEL ' + sp.lv
+          : tagIdx === 2 && sp?.est ? 'EST. ' + sp.est : null);
         bc.render(sp && sp.style ? sp.style : null);
         card = bc.el;
       }
@@ -1569,6 +1584,7 @@ function boot() {
     if (m === mode) return;
     mode = m;
     hud.setVisible(m === 'game');
+    chat.setVisible(m !== 'menu'); // V9.1: chat lives in rooms (match + room lobby)
     if (m === 'game') goalsById.clear(); // fresh match, fresh tallies
     // The lobby overlay shows/hides itself from lobby.update(phase); the menu
     // overlay is driven by the session/welcome handlers.

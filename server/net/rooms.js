@@ -16,7 +16,7 @@ import crypto from 'node:crypto';
 import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, DEFAULT_STYLE, MATCH, NET, STYLE, TICK_RATE, WAVES } from '../../shared/constants.js';
 import { MSG, PLAYLISTS, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { SHOP, lockedIndex } from '../../shared/shop.js';
-import { xpForMatch } from '../../shared/levels.js';
+import { xpForMatch, levelFromXp } from '../../shared/levels.js';
 import { Simulation } from '../game/simulation.js';
 import { AccountStore } from './accounts.js';
 
@@ -101,6 +101,7 @@ function sanitizeStyle(raw, inventory = []) {
     pen: own('pennant', idx(src.pen, STYLE.pennants.length)),
     eng: idx(src.eng, STYLE.engines.length),
     gx: idx(src.gx, STYLE.explosions.length),
+    tag: idx(src.tag, STYLE.tags.length),
     ban: idx(src.ban, STYLE.banners.length),
     banc: own('accent', src.banc === undefined ? DEFAULT_STYLE.banc : idx(src.banc, STYLE.accents.length)), // banner tints share the accent catalog (incl. shop premium)
     bord: idx(src.bord, STYLE.borders.length)
@@ -257,6 +258,7 @@ export class Room {
       case MSG.INPUT: this._onInput(p, msg); break;
       case MSG.CONFIG: this._onConfig(p, msg); break;
       case MSG.START: this._onStart(p); break;
+      case MSG.CHAT: this._onChat(p, msg); break;
       // duplicate hello on a live seat is ignored
     }
   }
@@ -460,6 +462,24 @@ export class Room {
     const prevShown = p.rttMs === null ? -1 : Math.round(p.rttMs);
     p.rttMs = p.rttMs === null ? rtt : p.rttMs + (rtt - p.rttMs) * RTT_EMA;
     if (Math.round(p.rttMs) !== prevShown) this._rttDirty = true;
+  }
+
+  // --- chat (V9.1) -------------------------------------------------------------------
+  // Humans only by construction (bots have no sockets). 4 messages / 8 s per
+  // seat; text stripped of control chars and capped — the client renders as
+  // textContent so markup is inert anyway.
+  _onChat(p, msg) {
+    const now = Date.now();
+    if (now > (p.chatWindowEnd ?? 0)) {
+      p.chatWindowEnd = now + 8000;
+      p.chatCount = 0;
+    }
+    if (++p.chatCount > 4) return;
+    let text = typeof msg.text === 'string' ? msg.text : '';
+    // eslint-disable-next-line no-control-regex
+    text = text.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
+    if (!text) return;
+    this.broadcast({ t: MSG.CHAT, from: p.id, name: p.name, team: p.team, text });
   }
 
   // --- lobby config ---------------------------------------------------------------
@@ -742,6 +762,8 @@ export class Room {
         name: p.connected ? p.name : p.name + BOT_SUFFIX,
         boat: p.boat,
         team: p.team,
+        lv: p.lv ?? null,
+        est: p.est ?? null,
         bot: !p.connected,
         ready: p.connected,
         host: p.host,
@@ -1301,6 +1323,10 @@ export class RoomManager {
       const p = room.addPlayer(s.ws, { name: s.name, boat: s.boat, team, style: s.style, inventory: s.account?.inventory ?? [] });
       if (!p) continue;   // can't happen (seats == capacity) — but never crash the loop
       p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+      if (s.account) { // V9.1: banner-tag data rides the roster
+        p.lv = levelFromXp(s.account.stats?.xp ?? 0).level;
+        p.est = s.account.createdAt ? new Date(s.account.createdAt).getFullYear() : null;
+      }
       s.room = room;
     }
     this._presenceChanged(seats.map((x) => x.s));
@@ -1331,6 +1357,10 @@ export class RoomManager {
     const room = this._createRoom({ playlist: 'freeplay' });
     const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style, inventory: s.account?.inventory ?? [] });
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+      if (s.account) { // V9.1: banner-tag data rides the roster
+        p.lv = levelFromXp(s.account.stats?.xp ?? 0).level;
+        p.est = s.account.createdAt ? new Date(s.account.createdAt).getFullYear() : null;
+      }
     s.room = room;   // V7.3: instant solo practice — no lobby UI, no bots (private has those)
   }
 
@@ -1342,6 +1372,10 @@ export class RoomManager {
     this._sendTo(ws, { t: MSG.ROOM_CODE, code });   // before welcome: menu shows the code
     const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style, inventory: s.account?.inventory ?? [] });
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+      if (s.account) { // V9.1: banner-tag data rides the roster
+        p.lv = levelFromXp(s.account.stats?.xp ?? 0).level;
+        p.est = s.account.createdAt ? new Date(s.account.createdAt).getFullYear() : null;
+      }
     s.room = room;
   }
 
@@ -1353,6 +1387,10 @@ export class RoomManager {
     const p = room.addPlayer(ws, { name: s.name, boat: s.boat, style: s.style, inventory: s.account?.inventory ?? [] });
     if (!p) return this._sendErr(ws, MSG.PRIVATE_JOIN, 'room is full');
     p.accountKey = s.account ? this.accounts.keyOf(s.account) : null;
+      if (s.account) { // V9.1: banner-tag data rides the roster
+        p.lv = levelFromXp(s.account.stats?.xp ?? 0).level;
+        p.est = s.account.createdAt ? new Date(s.account.createdAt).getFullYear() : null;
+      }
     s.room = room;   // existing lobby flow takes over inside the room
   }
 

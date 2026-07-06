@@ -185,6 +185,7 @@ export class AccountStore {
       name: account.name,
       playlists,
       style: account.style ?? null,
+      est: account.createdAt ? new Date(account.createdAt).getFullYear() : null, // V9.1 Est. tag
       stats: { ...freshLifetime(), ...(account.stats ?? {}) },
       wallet: account.wallet ?? 0,
       inventory: Array.isArray(account.inventory) ? account.inventory : [],

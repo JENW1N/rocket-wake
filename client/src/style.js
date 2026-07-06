@@ -30,6 +30,7 @@ export function sanitizeStyle(raw) {
     pen: idx(src.pen, STYLE.pennants.length),
     eng: idx(src.eng, STYLE.engines.length),
     gx: idx(src.gx, STYLE.explosions.length),
+    tag: idx(src.tag, STYLE.tags.length),
     ban: idx(src.ban, STYLE.banners.length),
     banc: src.banc === undefined ? DEFAULT_STYLE.banc : idx(src.banc, STYLE.accents.length),
     bord: idx(src.bord, STYLE.borders.length)

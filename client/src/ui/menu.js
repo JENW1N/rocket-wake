@@ -711,12 +711,14 @@ export function createMenu({
     renderShop();
   }
 
-  // V8: dim + amber-ring premium garage entries the account doesn't own yet.
+  // V9.1 (John): the garage shows only what you OWN — locked items don't
+  // exist here at all; the SHOP is where the catalog lives.
   function refreshLocks() {
     const inv = invNow();
-    trailCards.forEach((c, i) => c.classList.toggle('rw-locked', lockedIndex('trail', i, inv)));
-    flagCards.forEach((c, i) => c.classList.toggle('rw-locked', lockedIndex('pennant', i, inv)));
-    accBtns.forEach((b, i) => b.classList.toggle('rw-locked', lockedIndex('accent', i, inv)));
+    trailCards.forEach((c, i) => { c.style.display = lockedIndex('trail', i, inv) ? 'none' : ''; });
+    flagCards.forEach((c, i) => { c.style.display = lockedIndex('pennant', i, inv) ? 'none' : ''; });
+    accBtns.forEach((b, i) => { b.style.display = lockedIndex('accent', i, inv) ? 'none' : ''; });
+    banTintBtns.forEach((b, i) => { b.style.display = lockedIndex('accent', i, inv) ? 'none' : ''; });
   }
 
   selectTab('body');
@@ -814,6 +816,23 @@ export function createMenu({
   profBanner.el.classList.add('rw-pbanner-profile');
   profileScreen.appendChild(profBanner.el);
 
+  // V9.1: equip a banner tag (LEVEL xx / EST. yyyy / none) — profile menu.
+  const tagRow = el('div', 'rw-garage-row rw-tagrow');
+  tagRow.appendChild(el('span', 'rw-garage-label', 'banner tag'));
+  const tagBtns = STYLE.tags.map((t, i) => {
+    const b = el('button', 'rw-garage-pill rw-garage-pill-sm', STYLE.tagNames[i] ?? t);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      g.style.tag = i;
+      emitStyle();
+      renderIdentity();
+      renderProfileStats();
+    });
+    tagRow.appendChild(b);
+    return b;
+  });
+  profileScreen.appendChild(tagRow);
+
   // V8: lifetime stats — saved on the account, shown on the PROFILE screen.
   const statsWrap = el('div', 'rw-pstats');
   profileScreen.appendChild(statsWrap);
@@ -822,7 +841,10 @@ export function createMenu({
       ? (state.profile?.name || state.session.name || settings.get('name'))
       : settings.get('name') + ' · guest';
     profBanner.setName(pname);
+    profBanner.setTag(ownTagText());
     profBanner.render(g.style);
+    tagRow.classList.toggle('rw-hidden', !state.session.authed);
+    tagBtns.forEach((b, i) => b.classList.toggle('rw-on', (g.style.tag ?? 0) === i));
     statsWrap.textContent = '';
     const p = state.profile;
     if (!state.session.authed || !p) {
@@ -1034,12 +1056,22 @@ export function createMenu({
     }
   }
 
+  // V9.1: the equipped banner tag's display text (auto-derived, never typed).
+  function ownTagText() {
+    if (!state.session.authed || !state.profile) return null;
+    const t = STYLE.tags[g.style.tag ?? 0];
+    if (t === 'level') return 'LEVEL ' + levelFromXp(state.profile.stats?.xp ?? 0).level;
+    if (t === 'est' && state.profile.est) return 'EST. ' + state.profile.est;
+    return null;
+  }
+
   function renderIdentity() {
     const name = state.session.authed
       ? (state.profile?.name || state.session.name || settings.get('name'))
       : settings.get('name');
     const tag = state.session.authed ? '' : ' · guest';
     idBanner.setName(name + tag);
+    idBanner.setTag(ownTagText());
     idBanner.render(g.style); // V8.3: the identity IS the player banner now
   }
 

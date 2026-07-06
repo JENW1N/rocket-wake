@@ -9,6 +9,7 @@ export const MSG = Object.freeze({
   CONFIG: 'config',
   START: 'start',
   INPUT: 'input',
+  CHAT: 'chat',                   // room scope both ways: C→S {text}, S→C {from, name, team, text} (V9.1)
   PING: 'ping',
   // client → server, menu scope (DESIGN-V5 §3): session must exist (post-hello),
   // and all of them except auth are rejected while the session is seated in a room.
