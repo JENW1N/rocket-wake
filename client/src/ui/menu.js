@@ -806,7 +806,9 @@ export function createMenu({
   const row2 = el('div', 'rw-modewall-row2');
   wall.appendChild(row2);
   row2.appendChild(freeBtn);
-  const privTile = el('div', 'rw-modetile rw-modetile-wide rw-modetile-static');
+  // V9.4 (John): same shimmer/hover as the other tiles — it's a real button now
+  const privTile = el('button', 'rw-playbtn rw-modetile rw-modetile-wide');
+  privTile.type = 'button';
   {
     const art = el('div', 'rw-modetile-art');
     art.style.backgroundImage = 'url(/covers/private.jpg)';

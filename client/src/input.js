@@ -170,6 +170,7 @@ export class InputManager {
     this._padRebind = null;           // { action, cb, seen, padKey } while capturing a PAD rebind
     this._padSuppress = new Set();    // buttons inert until released (post-rebind swallow)
     this._padBlurred = false;         // unfocused: browsers freeze the pad snapshot — ignore it
+    this.padUiCapture = false;        // V9.4: padnav owns the controller (menus) — gameplay ignores it
     this._deadzone = DEADZONE;
     this.onPadChange = null;          // (padInfo|null) → main.js toast on connect/disconnect
 
@@ -283,6 +284,24 @@ export class InputManager {
   getPadInfo() {
     const p = this._pollPad();
     return p ? { id: p.id, mapping: p.mapping } : null;
+  }
+
+  // V9.4: menu navigation owns the pad while a UI layer is up. On release,
+  // everything still held goes inert until released — the A that clicked
+  // RESUME must not jump the boat.
+  setPadUiCapture(v) {
+    const on = !!v;
+    if (on === this.padUiCapture) return;
+    this.padUiCapture = on;
+    if (!on) {
+      const pad = this._padBlurred ? null : this._pollPad();
+      this._padSuppress = pad ? heldButtons(pad) : new Set();
+      this._padPrev.jump = this._padPrev.ballcam = this._padPrev.menu = true;
+    }
+  }
+
+  isPadCapturing() {
+    return !!this._padRebind;
   }
 
   setDeadzone(v) {
@@ -523,7 +542,7 @@ export class InputManager {
       padJump = this._padPrev.jump;
       padBallcam = this._padPrev.ballcam;
       padMenu = this._padPrev.menu;
-    } else if (pad) {
+    } else if (pad && !this.padUiCapture) {
       // Post-rebind swallow: buttons in _padSuppress stay inert until released.
       const sup = this._padSuppress;
       if (sup.size) {

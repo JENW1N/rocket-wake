@@ -36,6 +36,7 @@ import { loadStyle, saveStyle, sanitizeStyle } from './style.js';
 import { createSocial } from './ui/social.js';
 import { bannerCard } from './ui/banner.js';
 import { createChat } from './ui/chat.js';
+import { createPadNav } from './ui/padnav.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
@@ -719,6 +720,41 @@ function boot() {
   });
   net.on('chat', (m) => {
     chat.add({ name: m.name, team: m.team, text: m.text, self: m.from != null && m.from === net.id });
+  });
+
+  // --- V9.4: controller MENU navigation (d-pad/stick + A/B/START) --------------------
+  // Layer priority: modal > pause menu > menu/lobby scope. While any layer is
+  // active the pad is captured away from gameplay (setPadUiCapture below).
+  const shown = (el) => !!el && el.getClientRects().length > 0;
+  const padnav = createPadNav({
+    root: uiRoot,
+    onStart: () => pauseMenu.toggle(),
+    suspended: () => input.isPadCapturing(), // options pad-rebind owns the buttons
+    layers: [
+      {
+        resolve: () => [...uiRoot.querySelectorAll('.rw-authmodal')].find(shown) ?? null,
+        back: (el) => el.querySelector('.rw-btn-ghost')?.click()
+      },
+      {
+        resolve: () => (shown(pauseMenu.el) ? pauseMenu.el : null),
+        back: () => pauseMenu.close()
+      },
+      {
+        resolve: () => {
+          const menuUp = shown(uiRoot.querySelector('.rw-menu'));
+          const lobbyUp = shown(uiRoot.querySelector('.rw-lobby'));
+          return menuUp || lobbyUp ? uiRoot : null;
+        },
+        back: () => {
+          const m = uiRoot.querySelector('.rw-menu');
+          if (!shown(m)) return;
+          const priv = m.querySelector('.rw-privpop');
+          if (priv && !priv.classList.contains('rw-hidden')) { priv.classList.add('rw-hidden'); return; }
+          const b = [...m.querySelectorAll('.rw-screen-back, .rw-modewall-back')].find(shown);
+          b?.click();
+        }
+      }
+    ]
   });
 
   const social = createSocial({
@@ -1939,6 +1975,7 @@ function boot() {
     syncUiMode();
     updateHud(res, now, replayOwns);
     updateScoreboard(res);
+    input.setPadUiCapture(padnav.update(now * 1000)); // V9.4: menus own the pad while up
     updateChip(now);
     audio.update(
       dt,

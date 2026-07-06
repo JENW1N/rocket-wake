@@ -1877,6 +1877,18 @@
 .rw-padfixed, .rw-padfixed:disabled { opacity: .4; cursor: default; }
 .rw-padstatus { margin: 2px 0 6px; }
 
+/* V9.4: controller focus ring — rides the topmost UI layer */
+.rw-padfocus {
+  position: fixed;
+  z-index: 70;
+  pointer-events: none;
+  border: 2px solid var(--rw-cyan, #00d4ff);
+  clip-path: polygon(0 10px, 10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%);
+  box-shadow: 0 0 18px rgba(0, 212, 255, .45), inset 0 0 14px rgba(0, 212, 255, .18);
+  transition: left .11s ease, top .11s ease, width .11s ease, height .11s ease;
+}
+.rw-padfocus.rw-hidden { display: none; }
+
 /* phones/narrow: the 150+130px tracks would crush the labels to nothing */
 @media (max-width: 760px) {
   .rw-bindlist.rw-haspad .rw-bindrow { grid-template-columns: 1fr 104px 92px; gap: 6px; }
