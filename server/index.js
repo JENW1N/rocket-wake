@@ -20,6 +20,7 @@ import { AI, BOATS, MATCH, NET, TICK_RATE, WAVES } from '../shared/constants.js'
 const PORT = Number(process.env.RW_PORT || process.env.PORT) || NET.port;
 import { Simulation } from './game/simulation.js';
 import { RoomManager, startSimMatch } from './net/rooms.js';
+import { restoreDbIfCloud, startDbSync, cloudSyncActive } from './net/cloudsync.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TICK_MS = 1000 / TICK_RATE;
@@ -270,7 +271,16 @@ tick();setInterval(tick,4000);
 </script></div></body></html>`;
 }
 
-function startServer() {
+async function startServer() {
+  // V8.2 ephemeral-host support (Replit): pull the durable DB snapshot down
+  // BEFORE the account store opens the file, then keep it synced.
+  const dataDir = process.env.RW_DATA_DIR || path.join(ROOT, 'server', 'data');
+  const dbPath = path.join(dataDir, 'rocketwake.db');
+  if (cloudSyncActive()) {
+    await restoreDbIfCloud(dbPath);
+    startDbSync(dbPath);
+  }
+
   const app = express();
   const distDir = path.join(ROOT, 'client', 'dist');
 

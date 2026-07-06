@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@replit/object-storage": "^1.0.0",
     "better-sqlite3": "^12.11.1",
     "express": "^4.21.2",
     "google-auth-library": "^10.9.0",

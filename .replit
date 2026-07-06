@@ -4,10 +4,10 @@
 # one stateful process (60 Hz sim, rooms and queues in memory, WebSockets) —
 # Autoscale would sleep it mid-match and split matchmaking across instances.
 #
-# PERSISTENCE WARNING: deployment filesystems reset on every redeploy, which
-# wipes server/data/rocketwake.db (accounts, stats, doubloons). Either accept
-# that, schedule backups off-box (scripts/backup.mjs + object storage), or run
-# on a host with a real volume (see DEPLOY.md — a $5 VPS keeps SQLite durable).
+# PERSISTENCE: handled. Create the default bucket in the workspace's Object
+# Storage tool once — the server then auto-restores the account DB on boot and
+# snapshots it every 5 min + on redeploy (server/net/cloudsync.js). Full
+# runbook: REPLIT.md
 
 run = "npm run start"
 entrypoint = "server/index.js"
