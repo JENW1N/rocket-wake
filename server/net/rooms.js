@@ -479,6 +479,20 @@ export class Room {
   // RW_DEBUG=1 only (test instances): fabricate a finished match so the podium
   // and stats board can be verified without playing five minutes.
   _onDebug(p, msg) {
+    // kind 'goal': fling the ball into a net with the sender attributed as
+    // scorer — exercises the REAL goal → celebration → replay pipeline.
+    if (msg.kind === 'goal') {
+      const sim = this.sim;
+      if (sim.match.phase !== 'play') return;
+      const boat = sim.getBoat(p.id) ?? sim._boatList[0];
+      if (!boat) return;
+      sim.ball.recordTouch(boat, sim.tickCount);
+      const sign = boat.team === 'blue' ? 1 : -1; // shoot at the opponent's net
+      const b = sim.ball.state;
+      b.pos.x = 0; b.pos.y = 3; b.pos.z = sign * 62;
+      b.vel.x = 0; b.vel.y = 1; b.vel.z = sign * 34;
+      return;
+    }
     if (msg.kind !== 'endMatch') return;
     const sim = this.sim;
     const m = sim.match;
