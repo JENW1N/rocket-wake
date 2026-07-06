@@ -1,0 +1,25 @@
+# Rocket Wake on Replit — import this repo from GitHub and it just runs.
+#
+# IMPORTANT: deploy as a RESERVED VM (always-on), never Autoscale. The game is
+# one stateful process (60 Hz sim, rooms and queues in memory, WebSockets) —
+# Autoscale would sleep it mid-match and split matchmaking across instances.
+#
+# PERSISTENCE WARNING: deployment filesystems reset on every redeploy, which
+# wipes server/data/rocketwake.db (accounts, stats, doubloons). Either accept
+# that, schedule backups off-box (scripts/backup.mjs + object storage), or run
+# on a host with a real volume (see DEPLOY.md — a $5 VPS keeps SQLite durable).
+
+run = "npm run start"
+entrypoint = "server/index.js"
+
+[nix]
+channel = "stable-24_05"
+
+[deployment]
+deploymentTarget = "vm"
+build = ["sh", "-c", "npm ci && npm run build"]
+run = ["sh", "-c", "node server/index.js"]
+
+[[ports]]
+localPort = 3000
+externalPort = 80
