@@ -17,6 +17,7 @@ import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, DEFAULT_STYLE, MATCH, NET, ST
 import { MSG, PLAYLISTS, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { SHOP, lockedIndex } from '../../shared/shop.js';
 import { xpForMatch, levelFromXp } from '../../shared/levels.js';
+import { combinedMmr, LEGEND_CUT, PLACEMENT_GAMES } from '../../shared/ranks.js';
 import { Simulation } from '../game/simulation.js';
 import { AccountStore } from './accounts.js';
 
@@ -930,6 +931,7 @@ export class RoomManager {
       case MSG.GOOGLE: this._onGoogle(ws, s, msg); return;
       case MSG.CLAIM_NAME: this._onClaimName(ws, s, msg); return;
       case MSG.BUY: this._onBuy(ws, s, msg); return;
+      case MSG.LEADERBOARD: this._onLeaderboard(ws); return;
       case MSG.QUEUE: if (s.hello) this._onQueue(ws, s, msg); return;
       case MSG.DEQUEUE: this._dequeue(s); return;
       case MSG.FREEPLAY: if (s.hello) this._onFreeplay(ws, s); return;
@@ -1004,7 +1006,7 @@ export class RoomManager {
       t: MSG.SESSION,
       name: s.name,
       guest: !s.account,
-      profile: s.account ? this.accounts.profileOf(s.account) : null,
+      profile: s.account ? this._profileWithLegend(s.account) : null,
       googleClientId: GOOGLE_CLIENT_ID   // null → client hides the Google button
     });
   }
@@ -1038,7 +1040,7 @@ export class RoomManager {
     s.account = res.account;
     s.name = res.account.name;
     const token = this.accounts.issueToken(res.account);
-    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(res.account) });
+    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this._profileWithLegend(res.account) });
     this._cameOnline(s);
   }
 
@@ -1079,7 +1081,7 @@ export class RoomManager {
     s.account = existing;
     s.name = existing.name;
     const token = this.accounts.issueToken(existing);
-    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(existing) });
+    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this._profileWithLegend(existing) });
     this._cameOnline(s);
   }
 
@@ -1103,7 +1105,7 @@ export class RoomManager {
     s.account = res.account;
     s.name = res.account.name;
     const token = this.accounts.issueToken(res.account);
-    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(res.account) });
+    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this._profileWithLegend(res.account) });
     this._cameOnline(s);
   }
 
@@ -1123,7 +1125,7 @@ export class RoomManager {
       item: msg.item,
       wallet: res.wallet,
       inventory: res.inventory,
-      profile: this.accounts.profileOf(s.account)
+      profile: this._profileWithLegend(s.account)
     });
   }
 
@@ -1431,6 +1433,56 @@ export class RoomManager {
     if (room.code) this.roomsByCode.delete(room.code);
   }
 
+  // --- V9.2 leaderboard (combined-Elo top 100, 30 s cache) -----------------------------
+
+  _leaderboardRows() {
+    const now = this.now();
+    if (this._lbCache && now - this._lbCacheAt < 30000) return this._lbCache;
+    const rows = [];
+    for (const rec of this.accounts.accounts.values()) {
+      // placements gate the board: no ranked playlist played out = not listed
+      const placed = ['ranked-1', 'ranked-2', 'ranked-3'].some((pl) => {
+        const st = rec.playlists?.[pl];
+        return st && (st.wins ?? 0) + (st.losses ?? 0) >= PLACEMENT_GAMES;
+      });
+      if (!placed) continue;
+      rows.push({
+        name: rec.name,
+        combined: combinedMmr(rec.playlists),
+        lv: levelFromXp(rec.stats?.xp ?? 0).level,
+        est: rec.createdAt ? new Date(rec.createdAt).getFullYear() : null,
+        style: rec.style ?? null,
+        playlists: {
+          'ranked-1': rec.playlists?.['ranked-1'] ?? null,
+          'ranked-2': rec.playlists?.['ranked-2'] ?? null,
+          'ranked-3': rec.playlists?.['ranked-3'] ?? null
+        }
+      });
+    }
+    rows.sort((a, b) => b.combined - a.combined);
+    this._lbCache = rows.slice(0, LEGEND_CUT);
+    this._lbCacheAt = now;
+    return this._lbCache;
+  }
+
+  // Combined-ladder position (1-based) or null when outside the top 100.
+  legendRankOf(account) {
+    const rows = this._leaderboardRows();
+    const i = rows.findIndex((r) => r.name === account.name);
+    return i >= 0 ? i + 1 : null;
+  }
+
+  // profile + the legend position stapled on (client renders Legend from it).
+  _profileWithLegend(account) {
+    const p = this.accounts.profileOf(account);
+    p.legendRank = this.legendRankOf(account);
+    return p;
+  }
+
+  _onLeaderboard(ws) {
+    this._sendTo(ws, { t: MSG.LEADERBOARD_DATA, rows: this._leaderboardRows() });
+  }
+
   // --- V8.1 admin dashboard ------------------------------------------------------------
 
   adminStats() {
@@ -1516,7 +1568,7 @@ export class RoomManager {
         this._sendTo(p.ws, {
           t: MSG.PROFILE,
           playlist: room.playlist,
-          profile: this.accounts.profileOf(account)
+          profile: this._profileWithLegend(account)
         });
       }
     }
@@ -1543,7 +1595,7 @@ export class RoomManager {
       this._sendTo(p.ws, {
         t: MSG.PROFILE,
         playlist: room.playlist,
-        profile: this.accounts.profileOf(account),
+        profile: this._profileWithLegend(account),
         mmrDelta: onBlue ? res.blueDelta : res.orangeDelta
       });
     }

@@ -612,6 +612,7 @@ function boot() {
       { variant: playerStyle.gx ?? 0 }
     ),
     onOptions: () => pauseMenu.toggle(),
+    onLeaderboard: () => net.sendLeaderboard(), // V9.2: fresh top-100 on screen open
     onGarage: (patch) => {
       // V6 §2: garage changes — live splash-preview + persist + ride the wire.
       if (patch.boat && BOATS[patch.boat]) {
@@ -1169,6 +1170,7 @@ function boot() {
     else if (m.t === 'partyInvite') social.setInvite(m);
     else if (m.t === 'friends') social.updateFriends(m);
   });
+  net.on('leaderboard', (m) => menu.updateLeaderboard(m.rows || [])); // V9.2 top-100
 
   function adoptProfileStyle(profile) {
     if (!profile || !profile.style) return;
@@ -1189,6 +1191,9 @@ function boot() {
     const session = { authed: true };
     if (m.profile && m.profile.name) session.name = m.profile.name;
     menu.update({ session, profile: m.profile || null, authPending: false, authError: '' });
+    // V9.2 fix: the friends drawer was stuck in guest mode after an in-session
+    // sign-in — it only heard about sessions at welcome time.
+    social.setSession({ authed: true, name: session.name ?? '' });
   });
 
   net.on('authErr', (m) => {
@@ -1585,6 +1590,7 @@ function boot() {
     mode = m;
     hud.setVisible(m === 'game');
     chat.setVisible(m !== 'menu'); // V9.1: chat lives in rooms (match + room lobby)
+    pauseMenu.setInMatch(m === 'game'); // V9.2: menu/lobby scope = options, no LEAVE MATCH
     if (m === 'game') goalsById.clear(); // fresh match, fresh tallies
     // The lobby overlay shows/hides itself from lobby.update(phase); the menu
     // overlay is driven by the session/welcome handlers.

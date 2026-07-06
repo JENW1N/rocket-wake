@@ -234,7 +234,8 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   overlay.appendChild(panel);
 
   const head = el('header', 'rw-pause-head');
-  head.appendChild(el('h2', 'rw-title', 'Paused'));
+  const title = el('h2', 'rw-title', 'Paused');
+  head.appendChild(title);
   head.appendChild(el('div', 'rw-crest'));
   panel.appendChild(head);
 
@@ -420,6 +421,16 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   footer.append(resumeBtn, leaveBtn);
   panel.appendChild(footer);
 
+  // V9.2 (John): "leave match" on the MAIN MENU is dumb — this is an options
+  // screen there, not a pause. main.js flips this on every mode change.
+  let inMatch = true;
+  function setInMatch(v) {
+    inMatch = !!v;
+    leaveBtn.classList.toggle('rw-hidden', !inMatch);
+    title.textContent = inMatch ? 'Paused' : 'Options';
+    resumeBtn.textContent = inMatch ? 'Resume' : 'Done';
+  }
+
   // --- store <-> control sync ----------------------------------------------
   function syncControls() {
     if (doc.activeElement !== qualitySelect) qualitySelect.value = settings.get('quality');
@@ -474,6 +485,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     el: overlay,
     open,
     close,
+    setInMatch,
     toggle() {
       if (openState) close();
       else open();

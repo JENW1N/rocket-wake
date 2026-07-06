@@ -66,8 +66,19 @@ export function createSocial({
   const friendList = el('div', 'rw-social-list');
   drawer.append(pendingList, friendList);
 
+  // V9.2 (John): party is not a friends-drawer footnote — it gets its own
+  // button on the dock, right of the identity banner, with its own panel.
+  const partyChip = el('button', 'rw-social-chip rw-social-chip-text rw-party-chipbtn', 'PARTY');
+  partyChip.type = 'button';
+  partyChip.title = 'party up';
+  const partyPanel = el('div', 'rw-social-drawer rw-party-panel rw-hidden');
+  partyChip.addEventListener('click', () => {
+    partyPanel.classList.toggle('rw-hidden');
+    drawer.classList.add('rw-hidden');
+  });
+  chip.addEventListener('click', () => partyPanel.classList.add('rw-hidden'));
   const partySec = el('div', 'rw-social-party');
-  drawer.appendChild(partySec);
+  partyPanel.appendChild(partySec);
 
   // ---- bottom party bar ----------------------------------------------------------
   const bar = el('div', 'rw-party-bar rw-hidden');
@@ -75,7 +86,7 @@ export function createSocial({
   // ---- invite toast ----------------------------------------------------------------
   const toast = el('div', 'rw-party-toast rw-hidden');
 
-  root.append(chip, drawer, bar, toast);
+  root.append(chip, drawer, partyChip, partyPanel, bar, toast);
 
   function renderFriends() {
     guestNote.classList.toggle('rw-hidden', session.authed);
@@ -148,9 +159,11 @@ export function createSocial({
       jb.addEventListener('click', () => { const v = code.value.trim().toUpperCase(); if (v) onPartyJoin?.(v); });
       joinRow.append(code, jb);
       partySec.append(el('div', 'rw-social-title', 'PARTY'), mk, joinRow);
+      partyChip.classList.remove('rw-party-on');
       bar.classList.add('rw-hidden');
       return;
     }
+    partyChip.classList.add('rw-party-on');
     partySec.append(
       el('div', 'rw-social-title', 'PARTY'),
       el('div', 'rw-social-note', `code ${party.code} — share it, guests welcome`)
@@ -209,8 +222,11 @@ export function createSocial({
       invite = inv && inv.code ? { from: inv.from ?? 'someone', code: inv.code } : null;
       renderToast();
     },
-    show() { chip.classList.remove('rw-hidden'); },
-    hide() { chip.classList.add('rw-hidden'); drawer.classList.add('rw-hidden'); },
-    destroy() { chip.remove(); drawer.remove(); bar.remove(); toast.remove(); }
+    show() { chip.classList.remove('rw-hidden'); partyChip.classList.remove('rw-hidden'); },
+    hide() {
+      chip.classList.add('rw-hidden'); drawer.classList.add('rw-hidden');
+      partyChip.classList.add('rw-hidden'); partyPanel.classList.add('rw-hidden');
+    },
+    destroy() { chip.remove(); drawer.remove(); partyChip.remove(); partyPanel.remove(); bar.remove(); toast.remove(); }
   };
 }

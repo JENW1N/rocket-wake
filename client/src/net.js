@@ -179,6 +179,11 @@ export class NetClient {
     this._send({ t: V5.CLAIM_NAME, name });
   }
 
+  // V9.2: request the combined-Elo top 100.
+  sendLeaderboard() {
+    this._send({ t: 'leaderboard' });
+  }
+
   // V9.1 match chat (room scope).
   sendChat(text) {
     this._send({ t: MSG.CHAT ?? 'chat', text });
@@ -330,6 +335,9 @@ export class NetClient {
         break;
       case 'chat':
         this._emit('chat', msg);
+        break;
+      case 'leaderboardData':
+        this._emit('leaderboard', msg);
         break;
       case V5.BUY_OK:
         if (msg.profile) this.profile = msg.profile;

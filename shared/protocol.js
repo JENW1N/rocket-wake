@@ -17,6 +17,7 @@ export const MSG = Object.freeze({
   GOOGLE: 'google',               // {idToken} → authOk / authName / authErr (V8/V9)
   CLAIM_NAME: 'claimName',        // {name} → authOk / authErr (V9: first Google sign-in picks a captain name)
   BUY: 'buy',                     // {item} → buyOk / buyErr (V8 shop; menu scope, signed-in)
+  LEADERBOARD: 'leaderboard',     // {} → leaderboardData (V9.2: combined-Elo top 100)
   QUEUE: 'queue',                 // {playlist} → queued / error
   DEQUEUE: 'dequeue',             // {} — leave the matchmaking queue
   FREEPLAY: 'freeplay',           // {} → instant private room (welcome follows)
@@ -36,6 +37,7 @@ export const MSG = Object.freeze({
   AUTH_NAME: 'authName',          // {suggest} — verified Google identity needs a captain name (V9)
   BUY_OK: 'buyOk',                // {item, wallet, inventory, profile}
   BUY_ERR: 'buyErr',              // {reason}
+  LEADERBOARD_DATA: 'leaderboardData', // {rows: [{name, combined, lv, est, style, ranks}]}
   QUEUED: 'queued',               // {playlist, pos}
   MATCH_FOUND: 'matchFound',      // {roomId, playlist, countdown}
   ROOM_CODE: 'roomCode',          // {code} — reply to privateCreate

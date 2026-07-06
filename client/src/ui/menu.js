@@ -43,6 +43,7 @@ import { getBoatThumbnail, getPennantThumbnail } from '../rendering/boats.js';
 import { SHOP, RARITY_COLORS, itemIdFor, lockedIndex } from '../../../shared/shop.js';
 import { bannerCard, drawBanner } from './banner.js';
 import { levelFromXp } from '../../../shared/levels.js';
+import { displayRank, RANK_COLORS } from '../../../shared/ranks.js';
 
 const NAME_MAX = 24;
 const CODE_LEN = 4;
@@ -76,6 +77,7 @@ export function createMenu({
   onClaimName, // V9: (name) — first Google sign-in claims a captain name
   onSignOut,  // V9: sign out back to guest
   onBuy,      // V8: (itemId) — shop purchase
+  onLeaderboard, // V9.2: fetch the combined-Elo top 100
   onCancelQueue,
   onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
   onGarageView,      // V6 §1: (open: bool) — garage screen toggled (camera dolly)
@@ -147,14 +149,17 @@ export function createMenu({
   railShop.type = 'button';
   const railProfile = el('button', 'rw-rail-btn', 'PROFILE');
   railProfile.type = 'button';
+  const railBoards = el('button', 'rw-rail-btn', 'LEADERBOARDS');
+  railBoards.type = 'button';
   const railOptions = el('button', 'rw-rail-btn', 'OPTIONS');
   railOptions.type = 'button';
-  rail.append(railPlay, railGarage, railShop, railProfile, railOptions);
+  rail.append(railPlay, railGarage, railShop, railProfile, railBoards, railOptions);
 
   const garageScreen = el('div', 'rw-screen rw-hidden');
   const shopScreen = el('div', 'rw-screen rw-shop rw-hidden');
   const profileScreen = el('div', 'rw-screen rw-hidden');
-  inner.append(garageScreen, shopScreen, profileScreen);
+  const boardsScreen = el('div', 'rw-screen rw-boards rw-hidden');
+  inner.append(garageScreen, shopScreen, profileScreen, boardsScreen);
   // V9: bottom dock — the social strip's backdrop (banner+level left, party
   // middle, friends bottom-right all sit on it).
   const dock = el('div', 'rw-dock');
@@ -187,6 +192,7 @@ export function createMenu({
     garageScreen.classList.add('rw-hidden');
     shopScreen.classList.add('rw-hidden');
     profileScreen.classList.add('rw-hidden');
+    boardsScreen.classList.add('rw-hidden');
     rail.classList.remove('rw-hidden');
     onGarageView?.(false);
   }
@@ -214,13 +220,21 @@ export function createMenu({
     rail.classList.add('rw-hidden');
     profileScreen.classList.remove('rw-hidden');
   });
+  railBoards.addEventListener('click', () => {
+    closeScreens();
+    rail.classList.add('rw-hidden');
+    boardsScreen.classList.remove('rw-hidden');
+    onLeaderboard?.(); // fetch fresh rows
+  });
   railOptions.addEventListener('click', () => onOptions?.());
   screenBack(garageScreen, 'BACK');
   screenBack(shopScreen, 'BACK');
   screenBack(profileScreen, 'BACK');
+  screenBack(boardsScreen, 'BACK');
   garageScreen.appendChild(el('div', 'rw-social-title', 'GARAGE'));
   shopScreen.appendChild(el('div', 'rw-social-title', 'SHOP'));
   profileScreen.appendChild(el('div', 'rw-social-title', 'PROFILE'));
+  boardsScreen.appendChild(el('div', 'rw-social-title', 'LEADERBOARDS'));
 
   // ---- captain name -----------------------------------------------------------
   const nameWrap = el('div', 'rw-menu-namewrap');
@@ -272,7 +286,7 @@ export function createMenu({
     badge.src = '/covers/badges/freeplay.png';
     badge.alt = 'Freeplay';
     badge.draggable = false;
-    freeBtn.append(art, badge, el('span', 'rw-playbtn-sub rw-playbtn-mode', 'instant · solo or bots'));
+    freeBtn.append(art, badge); // V9.2: no subtitle — it's FREEPLAY, that's the pitch
   }
   freeBtn.addEventListener('click', () => onFreeplay?.());
 
@@ -306,7 +320,7 @@ export function createMenu({
   segRanked.type = 'button';
   seg.append(segCasual, segRanked);
   rankRow.appendChild(seg);
-  const signinChip = el('button', 'rw-chip-signin', 'sign in to play ranked');
+  const signinChip = el('button', 'rw-chip-signin rw-hidden', 'sign in to play ranked'); // V9.2: retired — ranked click opens the Google popup
   signinChip.type = 'button';
   signinChip.addEventListener('click', () => openAuth());
   rankRow.appendChild(signinChip);
@@ -314,10 +328,9 @@ export function createMenu({
 
   segCasual.addEventListener('click', () => setRanked(false));
   segRanked.addEventListener('click', () => {
-    if (!state.session.authed) {
-      openAuth(); // guests get the door, not the toggle
-      return;
-    }
+    // V9.2 (John): logged out → the Google popup does the convincing; logged
+    // in → just flip the toggle. No more nagging chip.
+    if (!state.session.authed) { openAuth(); return; }
     setRanked(true);
   });
 
@@ -648,6 +661,47 @@ export function createMenu({
     onPick: () => { g.style.eng = i; syncGarage(); emitStyle(); }
   }));
 
+  // ---- V9.2 LEADERBOARDS — combined-Elo top 100, podium gets full banners ----
+  const boardsPodium = el('div', 'rw-lb-podium');
+  const boardsList = el('div', 'rw-lb-list');
+  const boardsEmpty = el('p', 'rw-hint', 'no ranked captains yet — finish placements to enter the ladder');
+  boardsScreen.append(boardsPodium, boardsList, boardsEmpty);
+  function setLeaderboard(rows) {
+    boardsPodium.textContent = '';
+    boardsList.textContent = '';
+    boardsEmpty.classList.toggle('rw-hidden', rows.length > 0);
+    rows.slice(0, 3).forEach((r, i) => {
+      const seat = el('div', 'rw-lb-seat');
+      seat.appendChild(el('div', 'rw-lb-place', '#' + (i + 1)));
+      const bc = bannerCard(doc, { width: 330, height: 68 });
+      bc.setName(r.name);
+      const tagIdx = r.style?.tag ?? 0;
+      bc.setTag(tagIdx === 1 && r.lv ? 'LEVEL ' + r.lv : tagIdx === 2 && r.est ? 'EST. ' + r.est : null);
+      bc.render(r.style);
+      seat.appendChild(bc.el);
+      const meta = el('div', 'rw-lb-meta');
+      meta.append(el('span', 'rw-lb-combined', r.combined + ' COMBINED'));
+      for (const [pl, lbl] of [['ranked-1', '1v1'], ['ranked-2', '2v2'], ['ranked-3', '3v3']]) {
+        const st = r.playlists?.[pl];
+        const rk = displayRank(st ?? null, i + 1 <= 100 ? i + 1 : null);
+        const chip = el('span', 'rw-lb-chip', `${lbl} ${rk.placement ? '—' : rk.label}`);
+        chip.style.color = '#' + rk.color.toString(16).padStart(6, '0');
+        meta.appendChild(chip);
+      }
+      seat.appendChild(meta);
+      boardsPodium.appendChild(seat);
+    });
+    rows.slice(3).forEach((r, i) => {
+      const row = el('div', 'rw-lb-row');
+      row.append(
+        el('span', 'rw-lb-rowplace', '#' + (i + 4)),
+        el('span', 'rw-lb-rowname', r.name),
+        el('span', 'rw-lb-rowmmr', String(r.combined))
+      );
+      boardsList.appendChild(row);
+    });
+  }
+
   // ---- V8 SHOP — the earned-doubloon store -----------------------------------
   const invNow = () => (state.profile && Array.isArray(state.profile.inventory) ? state.profile.inventory : []);
   const walletNow = () => (state.profile ? state.profile.wallet | 0 : 0);
@@ -763,8 +817,9 @@ export function createMenu({
     privTile.append(art, badge);
   }
   row2.appendChild(privTile);
+  privTile.addEventListener('click', () => priv.classList.toggle('rw-hidden'));
 
-  const priv = el('div', 'rw-menu-priv');
+  const priv = el('div', 'rw-menu-priv rw-privpop rw-hidden');
   priv.appendChild(el('h3', 'rw-section-title', 'Private match'));
   const privRow = el('div', 'rw-menu-privrow');
   const createBtn = el('button', 'rw-btn rw-btn-private', 'Create room');
@@ -850,6 +905,19 @@ export function createMenu({
     if (!state.session.authed || !p) {
       statsWrap.appendChild(el('p', 'rw-hint', 'sign in — lifetime stats save to your account'));
       return;
+    }
+    // V9.2: competitive ranks per playlist (placements until 10 games).
+    for (const [pl, lbl] of [['ranked-1', '1v1'], ['ranked-2', '2v2'], ['ranked-3', '3v3']]) {
+      const rk = displayRank(p.playlists?.[pl] ?? null, p.legendRank ?? null);
+      const row = el('div', 'rw-pstat rw-rankrow');
+      const hex = '#' + rk.color.toString(16).padStart(6, '0');
+      // placeholder shield — swaps for John's rank art when it lands
+      const badge = el('span', 'rw-rankbadge');
+      badge.style.background = hex;
+      const val = el('span', 'rw-pstat-v', rk.label);
+      val.style.color = hex;
+      row.append(el('span', 'rw-pstat-k', 'RANKED ' + lbl), badge, val);
+      statsWrap.appendChild(row);
     }
     const st = p.stats ?? {};
     const rows = [
@@ -1079,7 +1147,7 @@ export function createMenu({
     renderIdentity();
     const authed = state.session.authed;
     segRanked.classList.toggle('rw-seg-locked', !authed);
-    signinChip.classList.toggle('rw-hidden', authed);
+    // V9.2: signinChip stays retired — clicking Ranked opens the auth popup instead
     if (!authed && ranked) setRanked(false); // signed out mid-session: ranked is gone
     if (authed) {
       const p = state.profile;
@@ -1219,6 +1287,7 @@ export function createMenu({
     openClaimName,
     closeClaimName,
     claimError,
+    updateLeaderboard: setLeaderboard,
     destroy() {
       stopElapsed();
       unsubscribe();
