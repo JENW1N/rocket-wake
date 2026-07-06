@@ -649,7 +649,7 @@ export function createReplay({ hud, wake, boatTypeFor, onGoalMoment } = {}) {
 
     // THE MOMENT (V4, John): as the ball crosses, zoom to the one who scored —
     // tight slow orbit on the scorer's boat through the aftermath.
-    const sb = smoothstep(goalTime + 0.1, goalTime + 0.9, playhead);
+    const sb = smoothstep(goalTime + 0.05, goalTime + 0.55, playhead); // V9.5: cut to the scorer sooner
     if (sb > 0 && info.scorer != null) {
       let sbBoat = null;
       for (let i = 0; i < frame.boatCount; i++) {

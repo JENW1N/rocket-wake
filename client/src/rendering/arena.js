@@ -879,10 +879,12 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
   const rise = STADIUM.tierRise;
   const baseY = STADIUM.baseHeight;
   const standsOut = STADIUM.tiers * d;              // 18
-  const roofBotY = 17.4, roofTopY = 18.3, roofIn = 10, roofOut = 19.5;
+  // Roof rides the TOP tier (V9.5 nosebleeds raised the bowl): same 3.6 m
+  // clearance over the last row the 4-tier stadium had.
   const S = RING_SEGS;
   const walk = d - SEAT_ROWS * ROW_DEPTH;           // 0.9 m walkway at each tier front
-  const topRowY = baseY + (STADIUM.tiers - 1) * rise + (SEAT_ROWS - 1) * ROW_RISE; // 13.8
+  const topRowY = baseY + (STADIUM.tiers - 1) * rise + (SEAT_ROWS - 1) * ROW_RISE;
+  const roofBotY = topRowY + 3.6, roofTopY = roofBotY + 0.9, roofIn = 10, roofOut = 19.5;
   const rng = mulberry32(0x5EA7 ^ 0xC0FFEE);        // one deterministic stream for the build
 
   // --- section blocks: two-tone team banks behind the goals, greys + the odd
@@ -1004,15 +1006,18 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
   }
 
   // --- back wall with two recessed reveal strips (cheap self-shadow depth) ---
-  ringBand(concrete, standsOut, topRowY, standsOut, 15.0, 0.8);
-  ringBand(concrete, standsOut, 15.0, standsOut + 0.25, 15.0, 0.4);
-  ringBand(concrete, standsOut + 0.25, 15.0, standsOut + 0.25, 15.25, 0.12);
-  ringBand(concrete, standsOut + 0.25, 15.25, standsOut, 15.25, 0.3);
-  ringBand(concrete, standsOut, 15.25, standsOut, 16.3, 0.8);
-  ringBand(concrete, standsOut, 16.3, standsOut + 0.25, 16.3, 0.4);
-  ringBand(concrete, standsOut + 0.25, 16.3, standsOut + 0.25, 16.55, 0.12);
-  ringBand(concrete, standsOut + 0.25, 16.55, standsOut, 16.55, 0.3);
-  ringBand(concrete, standsOut, 16.55, standsOut, roofBotY, 0.8);
+  // Heights ride topRowY (V9.5 nosebleeds): same 1.2/1.45/2.5/2.75 m offsets
+  // the 4-tier bowl used above its last row.
+  const rv1 = topRowY + 1.2, rv2 = rv1 + 0.25, rv3 = topRowY + 2.5, rv4 = rv3 + 0.25;
+  ringBand(concrete, standsOut, topRowY, standsOut, rv1, 0.8);
+  ringBand(concrete, standsOut, rv1, standsOut + 0.25, rv1, 0.4);
+  ringBand(concrete, standsOut + 0.25, rv1, standsOut + 0.25, rv2, 0.12);
+  ringBand(concrete, standsOut + 0.25, rv2, standsOut, rv2, 0.3);
+  ringBand(concrete, standsOut, rv2, standsOut, rv3, 0.8);
+  ringBand(concrete, standsOut, rv3, standsOut + 0.25, rv3, 0.4);
+  ringBand(concrete, standsOut + 0.25, rv3, standsOut + 0.25, rv4, 0.12);
+  ringBand(concrete, standsOut + 0.25, rv4, standsOut, rv4, 0.3);
+  ringBand(concrete, standsOut, roofBotY - 0.85, standsOut, roofBotY, 0.8);
 
   // --- perimeter railings with thin glass (facade crown + tier-3/4 balconies) ---
   const railRing = (off, y0, skipAisles) => {
@@ -1273,12 +1278,84 @@ function buildBowl(quality, palette, sharedU, crowdU, registries) {
   const crowd = buildCrowd(quality, palette, crowdU, registries);
   bowl.add(crowd.mesh);
 
+  // --- sign fans (V9.5, John: "fans holding signs") ---------------------------
+  // One InstancedMesh of held-up placards scattered through the tiers; a small
+  // canvas atlas supplies 5 messages, per-instance cell via aSignCell. +1 draw.
+  bowl.add(buildSigns(rng));
+
   bowl.traverse((o) => { o.castShadow = false; o.receiveShadow = false; });
 
   registries.flags = { mesh: flags, kind: flagKind };
   registries.pennants = { mesh: pennants, kind: penKind };
   registries.jumbo = jumbo;
   return { bowl, jumbo, crowd };
+}
+
+// V9.5 sign fans: painted placards on sticks, held above the crowd.
+const SIGN_LINES = [
+  ['ROCKET WAKE', '#0b2338', '#7fe7ff'],
+  ['GO BLUE!', '#123a7a', '#eaf6ff'],
+  ['GO ORANGE!', '#7a3a08', '#ffe9d2'],
+  ['SPLASH ZONE', '#0b3828', '#8de3b8'],
+  ["WAKE 'EM UP", '#3a0b2e', '#ffc9d8']
+];
+
+function buildSigns(rng) {
+  const cells = SIGN_LINES.length;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 64 * cells;
+  const cx = canvas.getContext('2d');
+  for (let i = 0; i < cells; i++) {
+    const [text, bg, fg] = SIGN_LINES[i];
+    cx.fillStyle = bg;
+    cx.fillRect(0, i * 64, 256, 64);
+    cx.strokeStyle = 'rgba(255,255,255,.5)';
+    cx.lineWidth = 3;
+    cx.strokeRect(4, i * 64 + 4, 248, 56);
+    cx.fillStyle = fg;
+    cx.font = '900 italic 30px -apple-system, Arial, sans-serif';
+    cx.textAlign = 'center';
+    cx.textBaseline = 'middle';
+    cx.fillText(text, 128, i * 64 + 33);
+  }
+  const tex = new CanvasTexture(canvas);
+  tex.anisotropy = 2;
+
+  const COUNT = 30;
+  const geo = new PlaneGeometry(1.7, 1.05).toNonIndexed();
+  // squeeze each quad's V range into one atlas cell; aSignCell picks the cell
+  const uv = geo.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) uv.setY(i, uv.getY(i) / cells);
+  const cell = new Float32Array(COUNT);
+  const mat = new MeshBasicMaterial({ map: tex, side: DoubleSide });
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute float aSignCell;')
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\nvMapUv.y += aSignCell;');
+  };
+  const signs = new InstancedMesh(geo, mat, COUNT);
+  const m4 = new Matrix4();
+  const q = new Quaternion();
+  const up = new Vector3(0, 1, 0);
+  const sc = new Vector3(1, 1, 1);
+  const pos = new Vector3();
+  for (let i = 0; i < COUNT; i++) {
+    const tier = (rng() * STADIUM.tiers) | 0;
+    const row = (rng() * SEAT_ROWS) | 0;
+    const off = tier * STADIUM.tierDepth + (STADIUM.tierDepth - SEAT_ROWS * ROW_DEPTH) + row * ROW_DEPTH;
+    ringPoint(rng(), off, _rp);
+    pos.set(_rp.x, STADIUM.baseHeight + tier * STADIUM.tierRise + row * ROW_RISE + 1.35, _rp.z);
+    // face the field with a lazy tilt — hand-held, not billboarded
+    q.setFromAxisAngle(up, Math.atan2(_rp.x, _rp.z) + Math.PI + (rng() - 0.5) * 0.5);
+    sc.setScalar(0.85 + rng() * 0.4);
+    m4.compose(pos, q, sc);
+    signs.setMatrixAt(i, m4);
+    cell[i] = ((rng() * cells) | 0) / cells;
+  }
+  geo.setAttribute('aSignCell', new InstancedBufferAttribute(cell, 1));
+  signs.instanceMatrix.needsUpdate = true;
+  return signs;
 }
 
 // kind: 0 blue, 1 orange, 2 neutral, 3 rainbow. varr scales brightness; rSeed picks hues.

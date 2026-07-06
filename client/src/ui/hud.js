@@ -48,61 +48,77 @@ const CSS = `
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
 }
 
-/* ---- score pill ---- */
+/* ---- score header — RLCS broadcast blocks (V9.5, John's reference) ---- */
 #rw-hud .rw-score {
-  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-  display: flex; align-items: stretch; overflow: hidden;
+  position: absolute; top: 0; left: 50%; transform: translateX(-50%);
+  display: flex; align-items: stretch;
+  filter: drop-shadow(0 5px 14px rgba(0, 0, 0, 0.45));
 }
+#rw-hud.rw-freeplay .rw-score { display: none; } /* freeplay: no score, no clock */
 #rw-hud .rw-team {
-  width: 66px; text-align: center; padding: 5px 0 3px;
-  font-size: 27px; font-weight: 800; font-style: italic;
+  min-width: 74px; text-align: center; padding: 7px 16px 6px;
+  font-size: 30px; font-weight: 900; font-style: italic; color: #fff;
   font-variant-numeric: tabular-nums;
+  transform: skewX(-10deg); margin-top: -1px;
 }
+#rw-hud .rw-team > span { display: inline-block; transform: skewX(10deg); }
 #rw-hud .rw-team.blue {
-  color: var(--rw-blue, ${BLUE});
-  box-shadow: inset 0 -3px 0 var(--rw-blue, ${BLUE});
-  text-shadow: 0 0 14px var(--rw-blue, ${BLUE});
+  background: linear-gradient(180deg, var(--rw-blue, ${BLUE}),
+    color-mix(in srgb, var(--rw-blue, ${BLUE}) 60%, #04101b));
+  border-bottom: 3px solid color-mix(in srgb, var(--rw-blue, ${BLUE}) 60%, #fff);
+  margin-right: -6px;
 }
 #rw-hud .rw-team.orange {
-  color: var(--rw-orange, ${ORANGE});
-  box-shadow: inset 0 -3px 0 var(--rw-orange, ${ORANGE});
-  text-shadow: 0 0 14px var(--rw-orange, ${ORANGE});
+  background: linear-gradient(180deg, var(--rw-orange, ${ORANGE}),
+    color-mix(in srgb, var(--rw-orange, ${ORANGE}) 60%, #1b0a02));
+  border-bottom: 3px solid color-mix(in srgb, var(--rw-orange, ${ORANGE}) 60%, #fff);
+  margin-left: -6px;
 }
 #rw-hud .rw-clock {
-  min-width: 92px; padding: 8px 12px 0; text-align: center;
-  font-size: 21px; font-weight: 700; letter-spacing: 1px;
-  font-variant-numeric: tabular-nums;
-  border-left: 1px solid var(--hud-edge); border-right: 1px solid var(--hud-edge);
+  position: relative; z-index: 1; min-width: 108px; padding: 9px 18px 6px; text-align: center;
+  font-size: 24px; font-weight: 900; font-style: italic; letter-spacing: 1.5px;
+  font-variant-numeric: tabular-nums; color: #eaf6ff;
+  background:
+    repeating-linear-gradient(115deg, rgba(127, 231, 255, .05) 0 2px, transparent 2px 9px),
+    linear-gradient(180deg, #0c2438, #06141f);
+  transform: skewX(-10deg); border-bottom: 2px solid rgba(127, 231, 255, 0.4);
 }
+#rw-hud .rw-clock > span { display: inline-block; transform: skewX(10deg); }
 #rw-hud .rw-clock.ot { color: #ffd75e; text-shadow: 0 0 12px rgba(255, 200, 80, 0.6); }
 #rw-hud .rw-clock.low { color: #ff5d5d; animation: rw-pulse 1s ease-in-out infinite; }
 @keyframes rw-pulse { 50% { opacity: 0.55; } }
 
-/* ---- boost gauge ---- */
-#rw-hud .rw-boost { position: absolute; right: 26px; bottom: 34px; width: 118px; height: 118px; }
+/* ---- boost gauge — V9.5 premium: keel-cut plate, hot gradient arc ---- */
+#rw-hud .rw-boost { position: absolute; right: 24px; bottom: 30px; width: 132px; height: 132px; }
+#rw-hud.rw-replaying .rw-boost { display: none; } /* replays are cinema — no gauge */
 #rw-hud .rw-boost::before {
-  content: ''; position: absolute; inset: 7px; border-radius: 50%;
-  background: var(--hud-glass); border: 1px solid var(--hud-edge);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  content: ''; position: absolute; inset: 4px;
+  background:
+    repeating-linear-gradient(115deg, rgba(127, 231, 255, .04) 0 2px, transparent 2px 10px),
+    linear-gradient(165deg, rgba(16, 42, 62, .85), rgba(5, 16, 27, .9));
+  clip-path: polygon(0 22px, 22px 0, 100% 0, 100% calc(100% - 22px), calc(100% - 22px) 100%, 0 100%);
+  box-shadow: inset 0 0 0 1.5px rgba(127, 231, 255, .25);
 }
 #rw-hud .rw-boost svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 #rw-hud .rw-boost circle { fill: none; stroke-width: 8; stroke-linecap: round; }
 #rw-hud .rw-boost .rw-track { stroke: rgba(255, 255, 255, 0.10); }
 #rw-hud .rw-boost .rw-fill {
-  stroke: #ffc94d;
-  filter: drop-shadow(0 0 6px rgba(255, 190, 60, 0.55));
-  transition: stroke 120ms linear;
+  stroke: url(#rw-boost-grad);
+  filter: drop-shadow(0 0 7px rgba(255, 159, 82, 0.6));
+  transition: filter 120ms linear;
 }
-#rw-hud .rw-boost.full .rw-fill { stroke: #ffe9a8; filter: drop-shadow(0 0 10px rgba(255, 220, 120, 0.85)); }
-#rw-hud .rw-boost.zero .rw-fill { stroke: rgba(255, 140, 70, 0.55); filter: none; }
+#rw-hud .rw-boost.full .rw-fill { filter: drop-shadow(0 0 13px rgba(255, 220, 120, 0.95)); }
+#rw-hud .rw-boost.zero .rw-fill { opacity: .5; filter: none; }
 #rw-hud .rw-boost-num {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  font-size: 31px; font-weight: 800; font-style: italic; padding-bottom: 6px;
-  font-variant-numeric: tabular-nums; text-shadow: 0 0 12px rgba(255, 200, 90, 0.35);
+  font-size: 37px; font-weight: 900; font-style: italic; padding-bottom: 8px;
+  font-variant-numeric: tabular-nums; color: #fff;
+  text-shadow: 0 0 14px rgba(255, 170, 80, 0.45), 0 2px 0 rgba(0, 0, 0, 0.4);
 }
 #rw-hud .rw-boost-label {
-  position: absolute; left: 0; right: 0; bottom: 27px; text-align: center;
-  font-size: 8px; letter-spacing: 3px; color: rgba(234, 246, 255, 0.55);
+  position: absolute; left: 0; right: 0; bottom: 30px; text-align: center;
+  font-size: 9px; font-weight: 900; font-style: italic; letter-spacing: 4px;
+  color: rgba(255, 200, 120, 0.75);
 }
 #rw-hud .rw-flip-dot {
   position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%);
@@ -111,20 +127,15 @@ const CSS = `
 }
 #rw-hud .rw-flip-dot.on { background: #57ff9a; box-shadow: 0 0 10px #57ff9a; }
 
-/* ---- speed ---- */
-#rw-hud .rw-speed { position: absolute; left: 26px; bottom: 34px; padding: 8px 16px 9px; min-width: 92px; }
-#rw-hud .rw-speed-num {
-  font-size: 30px; font-weight: 800; font-style: italic; font-variant-numeric: tabular-nums;
-}
-#rw-hud .rw-speed-unit { font-size: 10px; letter-spacing: 2px; opacity: 0.55; margin-left: 5px; }
+/* ---- supersonic callout (the m/s box is gone — V9.5, John) ---- */
 #rw-hud .rw-super {
-  display: none; margin-top: 1px; font-size: 11px; font-weight: 800; letter-spacing: 3px;
-  color: #ffd75e; text-shadow: 0 0 12px rgba(255, 200, 80, 0.85);
+  position: absolute; left: 26px; bottom: 40px; display: none;
+  font-size: 13px; font-weight: 900; font-style: italic; letter-spacing: 4px;
+  color: #ffd75e; text-shadow: 0 0 14px rgba(255, 200, 80, 0.85);
   animation: rw-flicker 300ms steps(2) infinite;
 }
 @keyframes rw-flicker { 50% { opacity: 0.6; } }
-#rw-hud .rw-speed.super .rw-super { display: block; }
-#rw-hud .rw-speed.super .rw-speed-num { color: #ffd75e; text-shadow: 0 0 16px rgba(255, 190, 60, 0.7); }
+#rw-hud .rw-super.show { display: block; }
 
 /* ---- ping ---- */
 #rw-hud .rw-ping {
@@ -223,6 +234,12 @@ const CSS = `
   border-bottom: 3px solid var(--rw-replay-c, rgba(150, 210, 255, 0.9));
 }
 #rw-hud.rw-replaying .rw-replay-scorer { display: block; }
+#rw-hud.rw-replaying .rw-banner { display: none; } /* V9.5: the goal splash never rides the letterbox */
+#rw-hud .rw-replay-card {
+  position: absolute; bottom: calc(11vh + 40px); left: 50%; transform: translateX(-50%);
+  z-index: 7; display: none; filter: drop-shadow(0 6px 16px rgba(3, 14, 22, .6));
+}
+#rw-hud.rw-replaying .rw-replay-card { display: flex; }
 
 /* ---- match end panel (V2 §9) ---- */
 #rw-hud .rw-end {
@@ -267,12 +284,19 @@ const CSS = `
 #rw-hud .rw-tags { position: absolute; inset: 0; }
 #rw-hud .rw-tag {
   position: absolute; left: 0; top: 0; will-change: transform;
-  padding: 2px 8px 3px 10px; white-space: nowrap;
-  font-size: 11px; font-weight: 600; letter-spacing: 0.5px;
-  background: var(--hud-glass); border: 1px solid var(--hud-edge); border-radius: 6px;
+  padding: 2px 11px 3px; white-space: nowrap;
+  font-size: 11.5px; font-weight: 800; letter-spacing: 0.8px; color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
 }
-#rw-hud .rw-tag.blue   { box-shadow: inset 3px 0 0 var(--rw-blue, ${BLUE}); }
-#rw-hud .rw-tag.orange { box-shadow: inset 3px 0 0 var(--rw-orange, ${ORANGE}); }
+#rw-hud .rw-tag.blue {
+  background: color-mix(in srgb, var(--rw-blue, ${BLUE}) 78%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rw-blue, ${BLUE}) 55%, #fff);
+}
+#rw-hud .rw-tag.orange {
+  background: color-mix(in srgb, var(--rw-orange, ${ORANGE}) 78%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rw-orange, ${ORANGE}) 55%, #fff);
+}
 `;
 
 function injectStyle(doc) {
@@ -317,17 +341,35 @@ export class HUD {
     this.el = mk(doc, 'div', '', root);
     this.el.id = 'rw-hud';
 
-    // Score pill
-    const score = mk(doc, 'div', 'rw-score rw-glass', this.el);
-    this._scoreBlue = mk(doc, 'div', 'rw-team blue', score, '0');
-    this._clockBox = mk(doc, 'div', 'rw-clock', score, '5:00');
-    this._scoreOrange = mk(doc, 'div', 'rw-team orange', score, '0');
+    // Score header (RLCS blocks — inner spans counter the skew)
+    const score = mk(doc, 'div', 'rw-score', this.el);
+    const bWrap = mk(doc, 'div', 'rw-team blue', score);
+    this._scoreBlue = mk(doc, 'span', '', bWrap, '0');
+    const cWrap = mk(doc, 'div', 'rw-clock', score);
+    this._clockBox = mk(doc, 'span', '', cWrap, '5:00');
+    this._clockWrap = cWrap;
+    const oWrap = mk(doc, 'div', 'rw-team orange', score);
+    this._scoreOrange = mk(doc, 'span', '', oWrap, '0');
 
     // Boost gauge
     this._boostBox = mk(doc, 'div', 'rw-boost', this.el);
     const SVGNS = 'http://www.w3.org/2000/svg';
     const svg = doc.createElementNS(SVGNS, 'svg');
     svg.setAttribute('viewBox', '0 0 110 110');
+    // hot orange→gold arc gradient (V9.5 premium gauge)
+    const defs = doc.createElementNS(SVGNS, 'defs');
+    const grad = doc.createElementNS(SVGNS, 'linearGradient');
+    grad.setAttribute('id', 'rw-boost-grad');
+    grad.setAttribute('x1', '0'); grad.setAttribute('y1', '1');
+    grad.setAttribute('x2', '1'); grad.setAttribute('y2', '0');
+    for (const [off, col] of [['0%', '#ff7722'], ['55%', '#ff9f52'], ['100%', '#ffd75e']]) {
+      const stop = doc.createElementNS(SVGNS, 'stop');
+      stop.setAttribute('offset', off);
+      stop.setAttribute('stop-color', col);
+      grad.appendChild(stop);
+    }
+    defs.appendChild(grad);
+    svg.appendChild(defs);
     const track = doc.createElementNS(SVGNS, 'circle');
     const fill = doc.createElementNS(SVGNS, 'circle');
     for (const c of [track, fill]) {
@@ -348,11 +390,8 @@ export class HUD {
     mk(doc, 'div', 'rw-boost-label', this._boostBox, 'BOOST');
     this._flipDot = mk(doc, 'div', 'rw-flip-dot', this._boostBox);
 
-    // Speed
-    this._speedBox = mk(doc, 'div', 'rw-speed rw-glass', this.el);
-    this._speedNum = mk(doc, 'span', 'rw-speed-num', this._speedBox, '0');
-    mk(doc, 'span', 'rw-speed-unit', this._speedBox, 'M/S');
-    mk(doc, 'div', 'rw-super', this._speedBox, 'SUPERSONIC');
+    // V9.5 (John): the m/s readout is gone; SUPERSONIC still calls out.
+    this._superEl = mk(doc, 'div', 'rw-super', this.el, 'SUPERSONIC');
 
     // Ping, countdown, banner, hint, name-tag layer
     this._ping = mk(doc, 'div', 'rw-ping', this.el, '');
@@ -371,6 +410,8 @@ export class HUD {
     this._lbBot = mk(doc, 'div', 'rw-lb rw-lb-bot', this.el);
     this._replayBadge = mk(doc, 'div', 'rw-replay-badge', this.el, 'REPLAY');
     this._replayScorer = mk(doc, 'div', 'rw-replay-scorer', this.el, '');
+    this._replayCard = mk(doc, 'div', 'rw-replay-card', this.el);
+    this.replayCardProvider = null; // main.js: (scorerId) => banner-card element
 
     // Match end panel (V2 §9): REMATCH (host) / waiting text + LEAVE. The panel
     // opts back into pointer events — the HUD root stays mouse-transparent.
@@ -420,13 +461,9 @@ export class HUD {
       }
     }
 
-    if (typeof s.speed === 'number') {
-      const v = Math.round(s.speed);
-      if (v !== c.speed) { c.speed = v; this._speedNum.textContent = v; }
-    }
     if (s.supersonic !== undefined && !!s.supersonic !== c.super) {
       c.super = !!s.supersonic;
-      this._speedBox.classList.toggle('super', c.super);
+      this._superEl.classList.toggle('show', c.super);
     }
     if (s.hasFlip !== undefined && !!s.hasFlip !== c.flip) {
       c.flip = !!s.hasFlip;
@@ -450,9 +487,9 @@ export class HUD {
         txt = fmtClock(Math.ceil(s.clock));
       }
       if (txt !== c.clockTxt) { c.clockTxt = txt; this._clockBox.textContent = txt; }
-      if (ot !== c.clockOt) { c.clockOt = ot; this._clockBox.classList.toggle('ot', ot); }
+      if (ot !== c.clockOt) { c.clockOt = ot; this._clockWrap.classList.toggle('ot', ot); }
       const low = !ot && s.clock < 31 && s.phase === 'play';
-      if (low !== c.clockLow) { c.clockLow = low; this._clockBox.classList.toggle('low', low); }
+      if (low !== c.clockLow) { c.clockLow = low; this._clockWrap.classList.toggle('low', low); }
     }
 
     if (s.pingMs !== undefined && s.pingMs !== null) {
@@ -576,6 +613,16 @@ export class HUD {
       : 'rgba(150, 210, 255, 0.9)');
     const name = info && info.scorerName ? String(info.scorerName).toUpperCase() : '';
     this._replayScorer.textContent = name ? name + '  —  GOAL' : 'GOAL';
+    // V9.5 (John): the scorer's PLAYER BANNER rides the bottom of the letterbox.
+    this._replayCard.textContent = '';
+    const card = this.replayCardProvider && info && info.scorer != null
+      ? this.replayCardProvider(info.scorer) : null;
+    if (card) {
+      this._replayCard.appendChild(card);
+      this._replayScorer.style.display = 'none';
+    } else {
+      this._replayScorer.style.display = '';
+    }
     this.el.classList.add('rw-replaying');
   }
 
@@ -621,6 +668,11 @@ export class HUD {
 
   setVisible(v) {
     this.el.classList.toggle('rw-hidden', !v);
+  }
+
+  /** V9.5 (John): freeplay shows no score, no clock — just you and the water. */
+  setFreeplay(v) {
+    this.el.classList.toggle('rw-freeplay', !!v);
   }
 
   destroy() {

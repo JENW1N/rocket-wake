@@ -17,6 +17,7 @@ import { botInput } from './ai.js';
 import { Boat } from './boat.js';
 import { Ball } from './ball.js';
 import { Match } from './match.js';
+import { MatchStats } from './stats.js';
 
 // collideOBBSphere wants a full physics body, but ball state is minimal
 // { pos, vel, spin } (ballSim contract). This reusable adapter ALIASES the live
@@ -44,6 +45,12 @@ const SEAT_INPUT = Object.freeze({
   throttle: 0, steer: 0, pitch: 0, yaw: 0, roll: 0,
   boost: false, jump: false, slide: false, jumpPressed: false
 });
+
+// V9.5 podium input: jump/boost/spin celebrate, driving is off. Reused scratch.
+const _PODIUM_INPUT = {
+  throttle: 0, steer: 0, pitch: 0, yaw: 0, roll: 0,
+  boost: false, jump: false, slide: false, jumpPressed: false
+};
 
 // V7.2 demolitions: contact test runs without resolving so a demo hit explodes
 // the victim instead of bumping it; non-demo contacts resolve normally after.
@@ -89,9 +96,17 @@ export class Simulation {
     this.botSkill = this.settings.botSkill ?? 'medium';
 
     this.events = []; // drained by the caller (room) after each broadcast
+    this.stats = new MatchStats(); // V9.5: per-player table for the end board
     this.match = new Match({
       lengthSeconds: this.settings.matchLength ?? MATCH.lengthSeconds,
-      onEvent: (evt) => this.events.push({ t: MSG.EVENT, ...evt }),
+      onEvent: (evt) => {
+        // The end board rides the matchEnd event — every client gets the table.
+        if (evt.kind === 'matchEnd') {
+          evt.stats = this.stats.table(this._boatList);
+          this._setupPodium(evt.winner);
+        }
+        this.events.push({ t: MSG.EVENT, ...evt });
+      },
       onKickoffReset: () => this.resetKickoff()
     });
 
@@ -191,10 +206,17 @@ export class Simulation {
     this._env.t = this._tickCount * DT; // sim seconds for THIS step — never wall clock
     this.match.tick(this._ballOnWater()); // may flip phases / trigger kickoff reset
 
+    if (this.match.podiumActive) {
+      // V9.5 podium/stats: celebrate in place — jump, boost, spin; never drive.
+      this._podiumStep();
+      this.wake.step(DT);
+      this._tickCount++;
+      return;
+    }
     if (this.match.gatesMovement) {
-      // Countdown / post-match: no driving. Boats still ride the swell (above);
-      // wake keeps decaying so water settles — the client steps its wake every
-      // frame regardless of phase, so both fields stay in agreement.
+      // Countdown: no driving. Boats still ride the swell (above); wake keeps
+      // decaying so water settles — the client steps its wake every frame
+      // regardless of phase, so both fields stay in agreement.
       this._seatFrozenBoats();
       this.wake.step(DT);
       this._tickCount++;
@@ -282,8 +304,10 @@ export class Simulation {
         const fresh = tick - (b.ballContactTick ?? -9) > 1; // new touch, not a held one
         const hit = collideOBBSphere(b.state.body, b.halfExtents, _ballBody, BALL.radius, this._ballParams, fresh);
         if (hit) {
+          const wasFresh = fresh;
           b.ballContactTick = tick;
           this.ball.recordTouch(b, tick);
+          if (wasFresh && this.match.phase === 'play') this.stats.touch(b, ballState, tick);
         }
       }
     }
@@ -320,6 +344,7 @@ export class Simulation {
         this._resetBall();
       } else {
         const p = ballState.pos;
+        this.stats.goal(this.ball.scorerFor(scored), scored, this._tickCount);
         this.match.goalScored(scored, this.ball.scorerFor(scored), { x: p.x, y: p.y, z: p.z });
       }
     }
@@ -341,6 +366,7 @@ export class Simulation {
   }
 
   _demolish(victim, attacker) {
+    if (this.match.phase === 'play') this.stats.demo(attacker.id);
     victim.demolish(this._tickCount + DEMO_RESPAWN_TICKS);
     const p = victim.state.body.pos;
     // the water erupts where the hull came apart
@@ -352,6 +378,43 @@ export class Simulation {
       victimTeam: victim.team,
       pos: { x: p.x, y: p.y, z: p.z }
     });
+  }
+
+  // V9.5: podium seating — everyone back on kickoff spots (winners face center,
+  // the podium camera sits across from them; losers end up behind the lens).
+  // Each boat remembers its seat so celebration jumps/flips can't translate it.
+  _setupPodium(winner) {
+    this._placeTeam('blue');
+    this._placeTeam('orange');
+    for (const b of this._boatList) {
+      if (b.state.demolished) b.respawn(b.state.body.pos, 0); // nobody sits out the podium
+      b.podiumSeat = { x: b.state.body.pos.x, z: b.state.body.pos.z };
+    }
+    this._resetBall(); // parked + hidden (ballRemoved covers the podium)
+  }
+
+  _podiumStep() {
+    const boats = this._boatList;
+    const pf = _PODIUM_INPUT;
+    for (let i = 0; i < boats.length; i++) {
+      const b = boats[i];
+      const st = b.state;
+      const seat = b.podiumSeat ?? (b.podiumSeat = { x: st.body.pos.x, z: st.body.pos.z });
+      const inp = b.input;
+      pf.pitch = inp.pitch;
+      pf.yaw = inp.yaw;
+      pf.roll = inp.roll;
+      pf.boost = inp.boost;
+      pf.jump = inp.jump;
+      pf.jumpPressed = inp.jumpPressed;
+      stepBoat(st, pf, this._env, DT);
+      b.markProcessed();
+      b.consumeEdges();
+      st.body.pos.x = seat.x;   // celebrate IN PLACE
+      st.body.pos.z = seat.z;
+      st.body.vel.x = 0;
+      st.body.vel.z = 0;
+    }
   }
 
   // Revive on the team back line, at the spot farther from the ball (deterministic).

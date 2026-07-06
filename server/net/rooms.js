@@ -18,6 +18,7 @@ import { MSG, PLAYLISTS, r3, safeParse, unpackInput } from '../../shared/protoco
 import { SHOP, lockedIndex } from '../../shared/shop.js';
 import { xpForMatch, levelFromXp } from '../../shared/levels.js';
 import { combinedMmr, LEGEND_CUT, PLACEMENT_GAMES } from '../../shared/ranks.js';
+import { censor } from '../../shared/profanity.js';
 import { Simulation } from '../game/simulation.js';
 import { AccountStore } from './accounts.js';
 
@@ -206,7 +207,12 @@ export class Room {
         // lobby overlay is the only START sender, and it only shows in 'lobby'.
         if (e.kind === 'matchEnd') {
           if (this.onMatchEnd) this.onMatchEnd(e);
-          this._scheduleLobbyReturn();
+        }
+        // V9.5: the sim's stats-board timer expired (podium 9s + board 45s).
+        // Private rooms rebuild to the lobby for a rematch; queue-room clients
+        // take the same event as their cue to leave (and empty rooms tear down).
+        if (e.kind === 'endTimeout') {
+          this._scheduleLobbyReturn(0);
         }
       }
     }
@@ -260,6 +266,7 @@ export class Room {
       case MSG.CONFIG: this._onConfig(p, msg); break;
       case MSG.START: this._onStart(p); break;
       case MSG.CHAT: this._onChat(p, msg); break;
+      case 'debug': if (process.env.RW_DEBUG === '1') this._onDebug(p, msg); break;
       // duplicate hello on a live seat is ignored
     }
   }
@@ -469,6 +476,39 @@ export class Room {
   // Humans only by construction (bots have no sockets). 4 messages / 8 s per
   // seat; text stripped of control chars and capped — the client renders as
   // textContent so markup is inert anyway.
+  // RW_DEBUG=1 only (test instances): fabricate a finished match so the podium
+  // and stats board can be verified without playing five minutes.
+  _onDebug(p, msg) {
+    if (msg.kind !== 'endMatch') return;
+    const sim = this.sim;
+    const m = sim.match;
+    const want = Math.max(0, Math.min(6, msg.bots | 0));
+    for (let i = 0; i < want; i++) {
+      sim.addBoat({
+        name: ['Tidebreaker', 'SaltyPete', 'HullPoint', 'BoomStick', 'DriftQueen', 'Squall'][i],
+        type: ['speedboat', 'jetski', 'pontoon', 'yacht', 'speedboat', 'jetski'][i],
+        team: i % 2 === 0 ? (p.team === 'blue' ? 'orange' : 'blue') : p.team,
+        bot: true
+      });
+    }
+    m.phase = 'play';
+    m.score.blue = Array.isArray(msg.score) ? msg.score[0] | 0 : 4;
+    m.score.orange = Array.isArray(msg.score) ? msg.score[1] | 0 : 1;
+    // plausible varied rows so the board reads like a real game
+    let k = 0;
+    for (const b of sim._boatList) {
+      const r = sim.stats._row(b.id);
+      r.goals = [1, 2, 1, 0, 1, 0, 0][k % 7];
+      r.assists = [0, 1, 3, 0, 0, 1, 0][k % 7];
+      r.saves = [2, 2, 2, 3, 1, 2, 0][k % 7];
+      r.shots = [3, 4, 5, 4, 4, 0, 1][k % 7];
+      r.demos = [0, 1, 0, 0, 0, 0, 1][k % 7];
+      r.touches = [45, 31, 61, 47, 33, 37, 20][k % 7];
+      k++;
+    }
+    m._end();
+  }
+
   _onChat(p, msg) {
     const now = Date.now();
     if (now > (p.chatWindowEnd ?? 0)) {
@@ -480,6 +520,7 @@ export class Room {
     // eslint-disable-next-line no-control-regex
     text = text.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 120);
     if (!text) return;
+    text = censor(text); // V9.5 (John): bad words never leave the server
     this.broadcast({ t: MSG.CHAT, from: p.id, name: p.name, team: p.team, text });
   }
 
@@ -572,7 +613,7 @@ export class Room {
     if (phase === 'lobby') {
       if (this._simDirty) this._rebuildSim();
       startSimMatch(this.sim);
-    } else if (phase === 'over') {
+    } else if (phase === 'over' || phase === 'stats') {
       this._clearLobbyReturn();   // instant rematch beats the pending lobby return
       this._rebuildSim();         // rematch: fresh Match, same waveSeed
       startSimMatch(this.sim);
@@ -590,14 +631,15 @@ export class Room {
     this.broadcastLobby();
   }
 
-  _scheduleLobbyReturn() {
+  _scheduleLobbyReturn(delayMs = LOBBY_RETURN_MS) {
     this._clearLobbyReturn();
     this._lobbyReturnTimer = setTimeout(() => {
       this._lobbyReturnTimer = null;
-      if (simPhase(this.sim) !== 'over') return; // a rematch already started
+      const ph = simPhase(this.sim);
+      if (ph !== 'over' && ph !== 'stats') return; // a rematch already started
       this._rebuildSim();
       this.broadcastLobby();
-    }, LOBBY_RETURN_MS);
+    }, delayMs);
   }
 
   _clearLobbyReturn() {

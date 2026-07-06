@@ -245,8 +245,8 @@ export const REPLAY = {
   bufferSeconds: 9,
   playbackRate: 0.8,       // near-realtime — the drama comes from the slow-mo kiss
   leadInSeconds: 3.8,
-  postGoalSeconds: 2.8,    // net-shake + explosion aftermath IN the replay (John)
-  entryDelaySeconds: 1.3,  // live beat first: watch your explosion, THEN the cut
+  postGoalSeconds: 3.6,    // V9.5 (John): longer aftermath — full explosion + scorer beat
+  entryDelaySeconds: 2.4,  // V9.5 (John): the live explosion plays ALL the way out first
   slowMoRate: 0.32,        // playback rate inside the impact window
   slowMoWindow: 0.45       // ± seconds around the goal moment
 };
@@ -254,7 +254,7 @@ export const REPLAY = {
 export const STADIUM = {
   innerRx: 68,        // bowl inner half-width  (arena halfWidth 50 + moat)
   innerRz: 93,        // bowl inner half-length (arena halfLength 75 + moat)
-  tiers: 4,
+  tiers: 6,           // V9.5 (John): +2 nosebleed decks — the bowl wraps the sky
   tierRise: 3.2,
   tierDepth: 4.5,
   baseHeight: 2.5,    // first tier above waterline
@@ -264,7 +264,7 @@ export const STADIUM = {
 };
 
 export const CROWD = {
-  counts: { potato: 1200, low: 2500, med: 6000, high: 12000 }, // V5: potato = governor floor tier
+  counts: { potato: 1500, low: 3200, med: 8500, high: 17000 }, // V9.5: nosebleeds seated too
   eggHeight: 0.55,
   neutralFrac: 0.35,  // mixed-color side sections
   rainbowFrac: 0.02   // rare party eggs

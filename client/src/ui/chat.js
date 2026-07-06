@@ -6,8 +6,6 @@
 // ignores keys targeted at form fields. Bots have no sockets, so they can't
 // talk by construction; the server relays humans only.
 
-import { TEAM_COLORS } from '../../../shared/constants.js';
-
 const LINE_TTL_MS = 9000;
 const FADE_MS = 600;
 const MAX_LINES = 6;
@@ -39,17 +37,17 @@ export function createChat({ root, onSend, canType = () => true } = {}) {
   let visible = false;
   const timers = new Set();
 
-  function teamColor(team) {
-    const t = team === 'orange' || team === 1 ? 'orange' : team === 'blue' || team === 0 ? 'blue' : null;
-    if (!t) return '#cfeefb';
-    return '#' + TEAM_COLORS.default[t].toString(16).padStart(6, '0');
+  function teamKey(team) {
+    return team === 'orange' || team === 1 ? 'orange'
+      : team === 'blue' || team === 0 ? 'blue' : null;
   }
 
+  // V9.5 (John): names ride team-colored nametag chips, white text; your own
+  // lines say YOU. Message text is plain white either way.
   function add({ name, team, text, self = false } = {}) {
     if (!text) return;
     const line = el('div', 'rw-chat-line');
-    const nm = el('span', 'rw-chat-name', (name ?? '?') + (self ? ' (you)' : ''));
-    nm.style.color = teamColor(team);
+    const nm = el('span', 'rw-chat-name ' + (teamKey(team) ?? 'neutral'), self ? 'YOU' : (name ?? '?'));
     line.append(nm, doc.createTextNode(String(text).slice(0, MAX_LEN)));
     lines.appendChild(line);
     while (lines.childElementCount > MAX_LINES) lines.firstElementChild.remove();

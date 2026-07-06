@@ -37,6 +37,7 @@ import { createSocial } from './ui/social.js';
 import { bannerCard } from './ui/banner.js';
 import { createChat } from './ui/chat.js';
 import { createPadNav } from './ui/padnav.js';
+import { createEndgame } from './ui/endgame.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
@@ -722,6 +723,49 @@ function boot() {
     chat.add({ name: m.name, team: m.team, text: m.text, self: m.from != null && m.from === net.id });
   });
 
+  // --- V9.5 match ending: podium ('over') → RLCS stats board ('stats') ---------------
+  let endgameInfo = null; // { winner, score, stats } from the matchEnd event
+  let podiumOwns = false; // renderFrame sets it; updateHud reads it (tag suppression)
+  const endgame = createEndgame({ root: uiRoot });
+  endgame.onLeave = () => { if (roomIsQueue || roomIsSolo) leaveRoomToMenu(); else leaveToLobby(); };
+  endgame.onRematch = () => net.sendStart();
+  endgame.onQueueAgain = () => {
+    const pl = roomPlaylist;
+    leaveRoomToMenu();
+    if (PLAYLISTS[pl]) {
+      lastQueuedPlaylist = pl;
+      net.sendQueue(pl);
+      menu.update({ queueState: { status: 'queued', playlist: pl, ranked: !!PLAYLISTS[pl].ranked } });
+    }
+  };
+  endgame.onTimeout = () => {
+    // 45s board expired: matchmade rooms go to the menu; private rooms wait for
+    // the server's lobby rebuild (endTimeout) — the phase flip hides the board.
+    if (roomIsQueue) leaveRoomToMenu();
+  };
+  // Build a fresh banner-card element for any rostered player (goal splash,
+  // replay letterbox). Null when the player is unknown.
+  function playerBannerCardFor(id) {
+    if (id == null) return null;
+    const sp = roster.get(id);
+    const name = sp && sp.name ? sp.name : null;
+    if (!name) return null;
+    const bc = bannerCard(document, { width: 300, height: 64 });
+    bc.setName(name);
+    const tagIdx = sp.style ? (sp.style.tag ?? 0) : 0;
+    bc.setTag(tagIdx === 1 && sp.lv ? 'LEVEL ' + sp.lv
+      : tagIdx === 2 && sp.est ? 'EST. ' + sp.est : null);
+    bc.render(sp.style ?? null);
+    return bc.el;
+  }
+  hud.replayCardProvider = playerBannerCardFor;
+
+  function playlistLabel() {
+    const info = PLAYLISTS[roomPlaylist];
+    if (!info) return 'PRIVATE MATCH';
+    return `${info.teamSize}v${info.teamSize} ${info.ranked ? 'RANKED' : 'CASUAL'}`;
+  }
+
   // --- V9.4: controller MENU navigation (d-pad/stick + A/B/START) --------------------
   // Layer priority: modal > pause menu > menu/lobby scope. While any layer is
   // active the pad is captured away from gameplay (setPadUiCapture below).
@@ -1121,11 +1165,14 @@ function boot() {
     roomPlaylist = typeof w.playlist === 'string' ? w.playlist : 'private';
     roomIsQueue = !!PLAYLISTS[roomPlaylist];
     roomIsSolo = roomPlaylist === 'freeplay';
+    hud.setFreeplay(roomIsSolo); // V9.5 (John): freeplay shows no score/clock
     // Fresh room: the previous room's end screens / tallies never bleed in.
     matchOver = false;
     leftMatch = false;
     goalsById.clear();
     hud.hideMatchEnd();
+    endgame.hideAll();
+    endgameInfo = null;
     scoreboard.clearFinal();
     lobby.setRoomCode(typeof w.code === 'string' && w.code ? w.code : null);
     // Ball skin follows the room's mode (V4); the predictor's own welcome
@@ -1195,13 +1242,15 @@ function boot() {
     // 'lobby' = back to warmup; any other phase while matchOver = an instant
     // rematch ('over' → 'countdown' never passes through 'lobby') — either way the
     // previous match is done: drop its end screen and its goal tallies.
-    if (lobbyPhase === 'lobby' || (matchOver && lobbyPhase !== 'over')) {
+    if (lobbyPhase === 'lobby' || (matchOver && lobbyPhase !== 'over' && lobbyPhase !== 'stats')) {
       matchOver = false;
       goalsById.clear();
       hud.hideMatchEnd();
+    endgame.hideAll();
+    endgameInfo = null;
     }
     if (lobbyPhase === 'lobby') leftMatch = false; // genuine lobby: SPA leave reconciled
-    if (matchOver) hud.setMatchEndHost(isSelfHost()); // host may have migrated mid-over
+    if (matchOver && endgame.boardActive && !roomIsQueue) endgame.setHost(isSelfHost()); // host may migrate mid-board
     maybeSetOwnBoat();
     lobby.update(msg);
     // X3 rebroadcasts lobby (ping refresh) with non-'lobby' phases, which makes
@@ -1320,6 +1369,8 @@ function boot() {
     matchOver = false;
     goalsById.clear();
     hud.hideMatchEnd();
+    endgame.hideAll();
+    endgameInfo = null;
     pauseMenu.close();
     scoreboard.hide();
     lobby.show();
@@ -1350,6 +1401,8 @@ function boot() {
     // (public event API; update() restores camera + letterbox next frame).
     if (replay.active) replay.onEvent(REPLAY_EXIT_EVT);
     hud.hideMatchEnd();
+    endgame.hideAll();
+    endgameInfo = null;
     scoreboard.clearFinal();
     scoreboard.hide();
     pauseMenu.close();
@@ -1430,19 +1483,9 @@ function boot() {
     if (evt.kind === 'goal') {
       const name = scorerName(evt.scorer);
       evt.scorerName = name || ''; // replay.js reads this for the scorer line
-      // V9: the scorer's own player banner rides the GOAL splash.
-      let card = null;
-      const sp = evt.scorer != null ? roster.get(evt.scorer) : null;
-      if (name) {
-        const bc = bannerCard(document, { width: 300, height: 64 });
-        bc.setName(name);
-        // V9.1: the scorer's equipped tag rides their goal-splash banner too
-        const tagIdx = sp && sp.style ? (sp.style.tag ?? 0) : 0;
-        bc.setTag(tagIdx === 1 && sp?.lv ? 'LEVEL ' + sp.lv
-          : tagIdx === 2 && sp?.est ? 'EST. ' + sp.est : null);
-        bc.render(sp && sp.style ? sp.style : null);
-        card = bc.el;
-      }
+      // V9: the scorer's own player banner rides the GOAL splash (and, V9.5,
+      // the bottom of the replay letterbox — same builder, fresh element).
+      const card = playerBannerCardFor(evt.scorer);
       hud.showGoal(evt.team, name, card);
       if (evt.scorer !== undefined && evt.scorer !== null) {
         goalsById.set(evt.scorer, (goalsById.get(evt.scorer) || 0) + 1);
@@ -1453,25 +1496,24 @@ function boot() {
       moodTeamTimer = EXCITE_TEAM_HOLD;
     } else if (evt.kind === 'matchEnd') {
       matchOver = true;
-      if (roomIsQueue) {
-        // Matchmade rooms (V5 §3): banner + clickable FINAL scoreboard
-        // (PLAY AGAIN / MENU); the private-lobby REMATCH panel stays out.
-        const win = evt.winner === undefined || evt.winner === null ? null
-          : evt.winner === 1 || evt.winner === 'orange' ? 'orange' : 'blue';
-        const sub = Array.isArray(evt.score) ? evt.score[0] + '  —  ' + evt.score[1] : '';
-        hud.showBanner(win ? win.toUpperCase() + ' WINS' : 'DRAW', sub, win, 6000);
-        sbData.players.length = 0;
-        roster.forEach(pushSbRow);
-        if (Array.isArray(evt.score)) sbData.score = evt.score;
-        scoreboard.setMmrDelta(null); // the ranked profile push fills this in
-        scoreboard.showFinal(sbData); // callbacks were bound at construction
-      } else {
-        hud.showMatchEnd(evt.winner, evt.score, {
+      // V9.5: the podium IS the ending — banners/panels/final scoreboard retired.
+      const win = evt.winner === undefined || evt.winner === null ? null
+        : evt.winner === 1 || evt.winner === 'orange' ? 'orange' : 'blue';
+      endgameInfo = { winner: win, score: evt.score, stats: Array.isArray(evt.stats) ? evt.stats : [] };
+      endgame.showPodium(endgameInfo);
+    } else if (evt.kind === 'stats') {
+      if (endgameInfo) {
+        endgame.showStats({
+          stats: endgameInfo.stats,
+          score: endgameInfo.score,
+          seconds: typeof evt.seconds === 'number' ? evt.seconds : 45,
+          mode: roomIsQueue || roomIsSolo ? 'queue' : 'private',
           isHost: isSelfHost(),
-          onRematch: () => net.sendStart(), // over-window start = instant rematch (X3)
-          onLeave: leaveToLobby
+          playlistLabel: playlistLabel()
         });
       }
+    } else if (evt.kind === 'endTimeout') {
+      if (roomIsQueue || roomIsSolo) leaveRoomToMenu(); // server fallback: everyone home
     }
     replay.onEvent(evt); // after scorerName attach; also exits on kickoff/matchEnd
   });
@@ -1481,6 +1523,53 @@ function boot() {
     sessionUp = false; // next open re-hellos; session/welcome re-arms it
     menu.update({ session: { connected: false }, authPending: false });
   });
+
+  // V9.5 podium lens: parked low in front of the winning team's kickoff line
+  // (they face center, so they face the camera); losers sit behind the lens.
+  // A whisper of drift keeps it cinematic without a cut.
+  function placePodiumCamera(t) {
+    const sign = endgameInfo && endgameInfo.winner === 'orange' ? 1 : -1;
+    camera.position.set(
+      Math.sin(t * 0.07) * 3.0,
+      2.7 + Math.sin(t * 0.045) * 0.25,
+      sign * 26
+    );
+    camera.lookAt(0, 1.6, sign * 50);
+    camera.updateMatrixWorld();
+  }
+
+  // Winner banner cards projected under each winning hull (image-1 canon).
+  const _podiumCards = [];
+  function updatePodiumOverlay(w, hgt) {
+    if (!endgameInfo || !endgame.podiumActive) return;
+    const winner = endgameInfo.winner;
+    let n = 0;
+    for (const row of endgameInfo.stats) {
+      if (winner && row.team !== winner) continue;
+      const rig = boatRigs.get(row.id);
+      if (!rig) continue;
+      _v1.copy(rig.group.position);
+      _v1.y -= 0.4; // plate hangs under the hull, like the podium pedestals
+      _v1.project(camera);
+      const entry = roster.get(row.id);
+      const sp = entry || {};
+      const tagIdx = sp.style ? (sp.style.tag ?? 0) : 0;
+      let card = _podiumCards[n];
+      if (!card) { card = {}; _podiumCards.push(card); }
+      card.id = row.id;
+      card.team = row.team;
+      card.name = sp.name || row.name || 'Player';
+      card.style = sp.style || null;
+      card.tagText = tagIdx === 1 && sp.lv ? 'LEVEL ' + sp.lv
+        : tagIdx === 2 && sp.est ? 'EST. ' + sp.est : null;
+      card.visible = _v1.z > -1 && _v1.z < 1 && Math.abs(_v1.x) < 1.1 && Math.abs(_v1.y) < 1.1;
+      card.x = (_v1.x * 0.5 + 0.5) * w;
+      card.y = (-_v1.y * 0.5 + 0.5) * hgt + 34;
+      n++;
+    }
+    _podiumCards.length = n;
+    endgame.updatePodiumCards(_podiumCards);
+  }
 
   // --- fixed 60 Hz accumulator --------------------------------------------------------
   let lastTick = -1;
@@ -1539,7 +1628,7 @@ function boot() {
     const own = res.own;
     const flags = own ? own.flags : 0;
     hudFrame.boost = own ? own.boost : 0;
-    hudFrame.speed = own ? own.vel.length() : 0;
+    // V9.5: speed readout retired (hudFrame.speed no longer displayed)
     hudFrame.supersonic = own ? !!own.supersonic : false;
     hudFrame.hasFlip = (flags & BOAT_FLAGS.HAS_FLIP) !== 0;
     hudFrame.score = h.score;
@@ -1555,7 +1644,8 @@ function boot() {
     // Menu scope: no rigs exist, same suppression.
     const w = renderer.domElement.clientWidth || window.innerWidth;
     const hgt = renderer.domElement.clientHeight || window.innerHeight;
-    const remotes = replayOwns || !welcomed ? EMPTY_REMOTES : res.remotes;
+    updatePodiumOverlay(w, hgt);
+    const remotes = replayOwns || !welcomed || podiumOwns ? EMPTY_REMOTES : res.remotes;
     let n = 0;
     for (let i = 0; i < remotes.length; i++) {
       const r = remotes[i];
@@ -1620,7 +1710,7 @@ function boot() {
     // score/rows — the room's post-match auto-return to lobby phase must not
     // retint it with reset 0–0 hud state. Cleared via clearFinal on room exit.
     if (scoreboard.final) return;
-    const want = mode === 'game' && (uiBits.scoreboardHeld || matchOver || res.hud.phase === 'over');
+    const want = mode === 'game' && uiBits.scoreboardHeld && !endgame.boardActive && !roomIsSolo; // V9.5: no scoreboard in freeplay
     if (want) {
       sbData.players.length = 0;
       roster.forEach(pushSbRow);
@@ -1970,7 +2060,10 @@ function boot() {
     }
 
     updateFov(dt, res, replayOwns);
-    if (!replayOwns) updateCamera(dt, res); // replay placed the camera already
+    podiumOwns = !replayOwns && endgameInfo !== null &&
+      (res.hud.phase === 'over' || res.hud.phase === 'stats');
+    if (podiumOwns) placePodiumCamera(t);
+    else if (!replayOwns) updateCamera(dt, res); // replay placed the camera already
     ambient.update(dt, t, camera); // after camera settles — motes wrap around it
     syncUiMode();
     updateHud(res, now, replayOwns);

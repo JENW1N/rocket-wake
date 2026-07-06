@@ -3032,7 +3032,17 @@
   word-break: break-word;
 }
 .rw-chat-line.rw-fading { opacity: 0; }
-.rw-chat-name { font-weight: 900; font-style: italic; letter-spacing: .4px; margin-right: 6px; }
+.rw-chat-name {
+  display: inline-block;
+  font-weight: 900; font-style: italic; letter-spacing: .4px; margin-right: 7px;
+  padding: 0 8px 1px; color: #fff;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .5);
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 6px 100%, 0 calc(100% - 6px));
+}
+.rw-chat-name.blue { background: color-mix(in srgb, var(--rw-team-blue, #2277ff) 78%, transparent); }
+.rw-chat-name.orange { background: color-mix(in srgb, var(--rw-team-orange, #ff7722) 78%, transparent); }
+.rw-chat-name.neutral { background: rgba(91, 116, 132, .7); }
+.rw-chat-line { color: #fff; } /* message text: white (V9.5) */
 .rw-chat-inputrow {
   display: none;
   pointer-events: auto;
