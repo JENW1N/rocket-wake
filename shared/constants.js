@@ -317,12 +317,17 @@ export const STYLE = Object.freeze({
     'kraken', 'compass', 'chevrons', 'sunburst']),
   explosions: Object.freeze(['classic', 'frost', 'volt']),
   explosionNames: Object.freeze(['Classic Blast', 'Deep Freeze', 'Voltage']),
-  engines: Object.freeze(['sport', 'deep', 'classic'])
+  engines: Object.freeze(['sport', 'deep', 'classic']),
+  // V8.3 player banners (John's layered-waves standard, tinted by accent colors)
+  banners: Object.freeze(['waves']),
+  bannerNames: Object.freeze(['Standard Waves']),
+  borders: Object.freeze(['none', 'steel', 'keel', 'gold']),
+  borderNames: Object.freeze(['None', 'Steel Frame', 'Keel Stripe', 'Gold Regatta'])
 });
 export const DEFAULT_STYLE = Object.freeze({
   blue: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
   orange: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
-  r: 0, pen: 0, eng: 0, gx: 0
+  r: 0, pen: 0, eng: 0, gx: 0, ban: 0, banc: 2, bord: 0 // banc 2 = Silver (John's white-gray default)
 });
 
 export const TEAMS = Object.freeze({ blue: 0, orange: 1 });

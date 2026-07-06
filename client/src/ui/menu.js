@@ -41,6 +41,7 @@ import { settings, applyTheme } from './settings.js';
 import { BOATS, STYLE } from '../../../shared/constants.js';
 import { getBoatThumbnail, getPennantThumbnail } from '../rendering/boats.js';
 import { SHOP, RARITY_COLORS, itemIdFor, lockedIndex } from '../../../shared/shop.js';
+import { bannerCard, drawBanner } from './banner.js';
 
 const NAME_MAX = 24;
 const CODE_LEN = 4;
@@ -152,6 +153,8 @@ export function createMenu({
   const profileScreen = el('div', 'rw-screen rw-hidden');
   inner.append(garageScreen, shopScreen, profileScreen);
   const identity = el('div', 'rw-identity');
+  const idBanner = bannerCard(doc, { width: 264, height: 58 });
+  identity.appendChild(idBanner.el);
   inner.appendChild(identity);
 
   function closeScreens() {
@@ -568,6 +571,41 @@ export function createMenu({
     onPick: () => { g.style.gx = i; syncGarage(); emitStyle(); onGarageTab?.('explosion'); }
   }));
 
+  // BANNER tab (V8.3, John) — the identity banner: live preview, tint swatches
+  // (accent catalog, premium tints shop-locked), border picks. Guests included.
+  const bannerPane = addTab('banner', 'BANNER');
+  const banPreview = bannerCard(doc, { width: 330, height: 72 });
+  banPreview.el.classList.add('rw-banner-preview');
+  bannerPane.appendChild(banPreview.el);
+  const banTintRow = el('div', 'rw-garage-row');
+  banTintRow.appendChild(el('span', 'rw-garage-label', 'tint'));
+  const banTintBtns = STYLE.accents.map((hex, i) => {
+    const sw = el('button', 'rw-swatch');
+    sw.type = 'button';
+    sw.style.background = '#' + hex.toString(16).padStart(6, '0');
+    sw.addEventListener('click', () => {
+      if (lockedIndex('accent', i, invNow())) { openShopFromLock(); return; }
+      g.style.banc = i; syncGarage(); emitStyle();
+    });
+    banTintRow.appendChild(sw);
+    return sw;
+  });
+  bannerPane.appendChild(banTintRow);
+  const borderGrid = el('div', 'rw-gcards');
+  bannerPane.appendChild(borderGrid);
+  function borderThumb(i) {
+    const cv = doc.createElement('canvas');
+    cv.width = 120; cv.height = 64;
+    drawBanner(cv, { design: 0, colorHex: STYLE.accents[g.style.banc] ?? 0xdfe6ea, border: i });
+    return cv.toDataURL('image/png');
+  }
+  const borderCards = STYLE.borders.map((nm, i) => itemCard(borderGrid, {
+    name: STYLE.borderNames[i] ?? nm,
+    img: borderThumb(i),
+    selected: (g.style.bord ?? 0) === i,
+    onPick: () => { g.style.bord = i; syncGarage(); emitStyle(); }
+  }));
+
   // ENGINE tab — sound picks as cards.
   const enginePane = addTab('engine', 'ENGINE');
   const engineGrid = el('div', 'rw-gcards');
@@ -662,6 +700,14 @@ export function createMenu({
     finBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.fin));
     trailCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.r));
     flagCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.pen));
+    banTintBtns.forEach((b, i) => b.classList.toggle('rw-on', i === (g.style.banc ?? 0)));
+    borderCards.forEach((c, i) => {
+      c.classList.toggle('rw-on', i === (g.style.bord ?? 0));
+      const im = c.querySelector('.rw-gcard-img');
+      if (im) im.src = borderThumb(i); // border thumbs follow the picked tint
+    });
+    banPreview.render(g.style);
+    renderIdentity();
     engineCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.eng));
     gxCards.forEach((c, i) => c.classList.toggle('rw-on', i === (g.style.gx ?? 0)));
   }
@@ -729,10 +775,20 @@ export function createMenu({
   sessionBtn.type = 'button';
   sessionBtn.addEventListener('click', () => openAuth());
   sessionRow.append(sessionText, sessionBtn);
+  // V8.3: the profile leads with the player banner (name rides on it).
+  const profBanner = bannerCard(doc, { width: 380, height: 74 });
+  profBanner.el.classList.add('rw-banner-profile');
+  profileScreen.appendChild(profBanner.el);
+
   // V8: lifetime stats — saved on the account, shown on the PROFILE screen.
   const statsWrap = el('div', 'rw-pstats');
   profileScreen.appendChild(statsWrap);
   function renderProfileStats() {
+    const pname = state.session.authed
+      ? (state.profile?.name || state.session.name || settings.get('name'))
+      : settings.get('name') + ' · guest';
+    profBanner.setName(pname);
+    profBanner.render(g.style);
     statsWrap.textContent = '';
     const p = state.profile;
     if (!state.session.authed || !p) {
@@ -875,9 +931,9 @@ export function createMenu({
     const name = state.session.authed
       ? (state.profile?.name || state.session.name || settings.get('name'))
       : settings.get('name');
-    identity.textContent = '';
     const tag = state.session.authed ? '' : ' · guest';
-    identity.append(name + tag);
+    idBanner.setName(name + tag);
+    idBanner.render(g.style); // V8.3: the identity IS the player banner now
   }
 
   function renderSession() {

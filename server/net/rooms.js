@@ -99,7 +99,10 @@ function sanitizeStyle(raw, inventory = []) {
     r: own('trail', idx(src.r, STYLE.trails.length)),
     pen: own('pennant', idx(src.pen, STYLE.pennants.length)),
     eng: idx(src.eng, STYLE.engines.length),
-    gx: idx(src.gx, STYLE.explosions.length)
+    gx: idx(src.gx, STYLE.explosions.length),
+    ban: idx(src.ban, STYLE.banners.length),
+    banc: own('accent', src.banc === undefined ? DEFAULT_STYLE.banc : idx(src.banc, STYLE.accents.length)), // banner tints share the accent catalog (incl. shop premium)
+    bord: idx(src.bord, STYLE.borders.length)
   };
 }
 
