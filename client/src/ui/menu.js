@@ -42,6 +42,7 @@ import { BOATS, STYLE } from '../../../shared/constants.js';
 import { getBoatThumbnail, getPennantThumbnail } from '../rendering/boats.js';
 import { SHOP, RARITY_COLORS, itemIdFor, lockedIndex } from '../../../shared/shop.js';
 import { bannerCard, drawBanner } from './banner.js';
+import { levelFromXp } from '../../../shared/levels.js';
 
 const NAME_MAX = 24;
 const CODE_LEN = 4;
@@ -72,6 +73,8 @@ export function createMenu({
   onPrivateJoin,
   onAuth,
   onGoogle,   // V8: (idToken) — GIS credential for server-side verification
+  onClaimName, // V9: (name) — first Google sign-in claims a captain name
+  onSignOut,  // V9: sign out back to guest
   onBuy,      // V8: (itemId) — shop purchase
   onCancelQueue,
   onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
@@ -152,9 +155,32 @@ export function createMenu({
   const shopScreen = el('div', 'rw-screen rw-shop rw-hidden');
   const profileScreen = el('div', 'rw-screen rw-hidden');
   inner.append(garageScreen, shopScreen, profileScreen);
+  // V9: bottom dock — the social strip's backdrop (banner+level left, party
+  // middle, friends bottom-right all sit on it).
+  const dock = el('div', 'rw-dock');
+  overlay.appendChild(dock);
   const identity = el('div', 'rw-identity');
   const idBanner = bannerCard(doc, { width: 264, height: 58 });
   identity.appendChild(idBanner.el);
+  // V9: level plate — LV badge + xp progress, right under the banner.
+  const levelPlate = el('div', 'rw-level');
+  const levelBadge = el('span', 'rw-level-badge', 'LV 1');
+  const levelBarWrap = el('div', 'rw-level-bar');
+  const levelBarFill = el('i', 'rw-level-fill');
+  levelBarWrap.appendChild(levelBarFill);
+  const levelXpText = el('span', 'rw-level-xp', '');
+  levelPlate.append(levelBadge, levelBarWrap, levelXpText);
+  identity.appendChild(levelPlate);
+  function renderLevel() {
+    const xp = state.profile?.stats?.xp ?? 0;
+    const authed = state.session.authed;
+    levelPlate.classList.toggle('rw-hidden', !authed);
+    if (!authed) return;
+    const { level, into, need } = levelFromXp(xp);
+    levelBadge.textContent = 'LV ' + level;
+    levelBarFill.style.width = Math.round((into / need) * 100) + '%';
+    levelXpText.textContent = `${into.toLocaleString()} / ${need.toLocaleString()} XP`;
+  }
   inner.appendChild(identity);
 
   function closeScreens() {
@@ -455,7 +481,12 @@ export function createMenu({
   }
 
   function itemCard(pane, { name, img, color, rarity, selected, onPick }) {
-    const card = el('button', 'rw-gcard');
+    // V9 (John): rarity must be OBVIOUS — commons sit on flat gray, rares and
+    // up keep the striped glow in their rarity color.
+    const card = el('button', 'rw-gcard rw-r-' + (rarity ?? 'common'));
+    if (rarity && rarity !== 'common') {
+      card.style.setProperty('--rw-rarity', '#' + (RARITY_COLORS[rarity] ?? RARITY_COLORS.common).toString(16).padStart(6, '0'));
+    }
     card.type = 'button';
     const cell = el('div', 'rw-gcard-cell');
     if (img) {
@@ -575,7 +606,7 @@ export function createMenu({
   // (accent catalog, premium tints shop-locked), border picks. Guests included.
   const bannerPane = addTab('banner', 'BANNER');
   const banPreview = bannerCard(doc, { width: 330, height: 72 });
-  banPreview.el.classList.add('rw-banner-preview');
+  banPreview.el.classList.add('rw-pbanner-preview');
   bannerPane.appendChild(banPreview.el);
   const banTintRow = el('div', 'rw-garage-row');
   banTintRow.appendChild(el('span', 'rw-garage-label', 'tint'));
@@ -629,7 +660,7 @@ export function createMenu({
   shopScreen.append(shopWallet, shopHintLine, shopErr, shopGrid);
   const shopCards = new Map();
   for (const [id, item] of Object.entries(SHOP.items)) {
-    const card = el('button', 'rw-gcard rw-shop-card');
+    const card = el('button', 'rw-gcard rw-shop-card rw-r-' + item.rarity);
     card.type = 'button';
     const cell = el('div', 'rw-gcard-cell');
     if (item.kind === 'pennant') {
@@ -774,10 +805,13 @@ export function createMenu({
   const sessionBtn = el('button', 'rw-btn rw-btn-ghost rw-btn-small', 'Sign in');
   sessionBtn.type = 'button';
   sessionBtn.addEventListener('click', () => openAuth());
-  sessionRow.append(sessionText, sessionBtn);
+  const signOutBtn = el('button', 'rw-btn rw-btn-danger rw-btn-small rw-hidden', 'Sign out');
+  signOutBtn.type = 'button';
+  signOutBtn.addEventListener('click', () => onSignOut?.());
+  sessionRow.append(sessionText, sessionBtn, signOutBtn);
   // V8.3: the profile leads with the player banner (name rides on it).
   const profBanner = bannerCard(doc, { width: 380, height: 74 });
-  profBanner.el.classList.add('rw-banner-profile');
+  profBanner.el.classList.add('rw-pbanner-profile');
   profileScreen.appendChild(profBanner.el);
 
   // V8: lifetime stats — saved on the account, shown on the PROFILE screen.
@@ -814,8 +848,9 @@ export function createMenu({
   const authPanel = el('div', 'rw-panel rw-auth-panel');
   authOverlay.appendChild(authPanel);
   authPanel.appendChild(el('h2', 'rw-title', 'Sign in'));
-  authPanel.appendChild(el('p', 'rw-hint rw-auth-hint',
-    'name + password, stored on this server only — no email, ever'));
+  const authHint = el('p', 'rw-hint rw-auth-hint',
+    'name + password, stored on this server only — no email, ever');
+  authPanel.appendChild(authHint);
 
   // V8: Google Sign-In (feature-flagged — the server advertises a client id).
   const gsiWrap = el('div', 'rw-gsi rw-hidden');
@@ -825,8 +860,15 @@ export function createMenu({
   function mountGoogle() {
     const cid = state.googleClientId;
     gsiWrap.classList.toggle('rw-hidden', !cid);
-    gsiDivider.classList.toggle('rw-hidden', !cid);
-    regRow.classList.toggle('rw-hidden', !!cid); // registration is Google-only once configured
+    gsiDivider.classList.add('rw-hidden');                    // V9: password UI retired when Google is live
+    if (cid) {
+      // Google-only (V9): the old name+password form disappears entirely.
+      for (const n of [authName, authPass, regRow, authSubmit]) n.classList.add('rw-hidden');
+      authHint.textContent = 'your stats, level and garage save to your Google account';
+    } else {
+      for (const n of [authName, authPass, regRow, authSubmit]) n.classList.remove('rw-hidden');
+    }
+    renderCta();
     if (!cid || gsiLoaded) return;
     gsiLoaded = true;
     const scr = doc.createElement('script');
@@ -840,8 +882,73 @@ export function createMenu({
         callback: (resp) => { if (resp?.credential) onGoogle?.(resp.credential); }
       });
       gApi.accounts.id.renderButton(gsiWrap, { theme: 'filled_black', shape: 'pill', text: 'signin_with', width: 280 });
+      gApi.accounts.id.renderButton(ctaGsi, { theme: 'filled_black', shape: 'pill', text: 'signin_with', width: 260 });
     };
     doc.head.appendChild(scr);
+  }
+
+  // V9: right-middle Google CTA — the standing invitation for guests.
+  const ctaPanel = el('div', 'rw-gcta rw-hidden');
+  ctaPanel.append(
+    el('div', 'rw-gcta-title', 'KEEP YOUR PROGRESS'),
+    el('p', 'rw-gcta-copy', 'levels, lifetime stats and your garage save to your account — sign in and they follow you anywhere')
+  );
+  const ctaGsi = el('div', 'rw-gcta-btn');
+  ctaPanel.appendChild(ctaGsi);
+  overlay.appendChild(ctaPanel);
+  function renderCta() {
+    ctaPanel.classList.toggle('rw-hidden', !state.googleClientId || state.session.authed);
+  }
+
+  // V9: claim-your-captain-name modal (first Google sign-in).
+  const claimOverlay = el('div', 'rw-authmodal rw-hidden');
+  const claimPanel = el('div', 'rw-panel rw-auth-panel');
+  claimOverlay.appendChild(claimPanel);
+  claimPanel.appendChild(el('h2', 'rw-title', 'Claim your name'));
+  claimPanel.appendChild(el('p', 'rw-hint', 'this is who friends add and opponents fear — 3–16 characters, letters, numbers and _'));
+  const claimInput = el('input', 'rw-input');
+  claimInput.type = 'text';
+  claimInput.maxLength = 16;
+  claimInput.placeholder = 'CaptainName';
+  claimInput.autocomplete = 'off';
+  claimInput.spellcheck = false;
+  claimPanel.appendChild(claimInput);
+  const claimErr = el('p', 'rw-auth-error rw-hidden');
+  claimPanel.appendChild(claimErr);
+  const claimBtns = el('div', 'rw-auth-btns');
+  const claimSubmit = el('button', 'rw-btn rw-btn-primary', 'Claim');
+  claimSubmit.type = 'button';
+  claimBtns.appendChild(claimSubmit);
+  claimPanel.appendChild(claimBtns);
+  const CLAIM_RE = /^[A-Za-z0-9_]{3,16}$/;
+  function submitClaim() {
+    const v = claimInput.value.trim();
+    if (!CLAIM_RE.test(v)) {
+      claimErr.textContent = '3–16 characters: letters, numbers, _';
+      claimErr.classList.remove('rw-hidden');
+      return;
+    }
+    claimErr.classList.add('rw-hidden');
+    onClaimName?.(v);
+  }
+  claimSubmit.addEventListener('click', submitClaim);
+  claimInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitClaim(); });
+  claimInput.addEventListener('input', () => {
+    claimSubmit.disabled = !CLAIM_RE.test(claimInput.value.trim());
+  });
+  overlay.appendChild(claimOverlay);
+  function openClaimName(suggest) {
+    closeAuth();
+    claimErr.classList.add('rw-hidden');
+    claimInput.value = (suggest || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 16);
+    claimSubmit.disabled = !CLAIM_RE.test(claimInput.value);
+    claimOverlay.classList.remove('rw-hidden');
+    claimInput.focus({ preventScroll: true });
+  }
+  function closeClaimName() { claimOverlay.classList.add('rw-hidden'); }
+  function claimError(reason) {
+    claimErr.textContent = reason;
+    claimErr.classList.remove('rw-hidden');
   }
 
   const authName = el('input', 'rw-input');
@@ -950,8 +1057,11 @@ export function createMenu({
       }
       sessionText.textContent = text;
       sessionBtn.classList.add('rw-hidden');
+      signOutBtn.classList.remove('rw-hidden');
       closeAuth();
+      closeClaimName();
     } else {
+      signOutBtn.classList.add('rw-hidden');
       sessionText.textContent = 'playing as guest';
       sessionBtn.classList.remove('rw-hidden');
     }
@@ -1034,6 +1144,8 @@ export function createMenu({
     renderProfileStats();
     renderShop();
     refreshLocks();
+    renderLevel();
+    renderCta();
   }
 
   function openAuth() {
@@ -1072,6 +1184,9 @@ export function createMenu({
     },
     openAuth,
     closeAuth,
+    openClaimName,
+    closeClaimName,
+    claimError,
     destroy() {
       stopElapsed();
       unsubscribe();

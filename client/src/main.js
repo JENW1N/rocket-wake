@@ -34,6 +34,7 @@ import { createMenu } from './ui/menu.js';
 import { createMenuScene } from './rendering/menuScene.js';
 import { loadStyle, saveStyle, sanitizeStyle } from './style.js';
 import { createSocial } from './ui/social.js';
+import { bannerCard } from './ui/banner.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
@@ -664,7 +665,22 @@ function boot() {
       net.sendGoogle(idToken);
     },
     // V8 shop: server-authoritative purchase; buyOk/buyErr answer below.
-    onBuy: (item) => { if (net.connected) net.sendBuy(item); }
+    onBuy: (item) => { if (net.connected) net.sendBuy(item); },
+    // V9: first Google sign-in claims a captain name.
+    onClaimName: (name) => { if (net.connected) net.sendClaimName(name); },
+    // V9: sign out → drop the token and bounce the socket; the fresh hello is a guest.
+    onSignOut: () => {
+      writeStoredAuth(null);
+      net.setAuthToken(null);
+      menu.update({ session: { authed: false }, profile: null });
+      net.close();
+      net.connect({}); // same url/name/boat — token gone, so the session lands as guest
+    }
+  });
+
+  net.on('authName', (m) => {
+    menu.update({ authPending: false });
+    menu.openClaimName(m && m.suggest ? m.suggest : '');
   });
 
   net.on('buyOk', (m) => {
@@ -1165,7 +1181,9 @@ function boot() {
   });
 
   net.on('authErr', (m) => {
-    menu.update({ authError: String((m && m.reason) || 'sign-in failed'), authPending: false });
+    const reason = String((m && m.reason) || 'sign-in failed');
+    menu.claimError(reason); // no-op visually unless the claim modal is up
+    menu.update({ authError: reason, authPending: false });
   });
 
   net.on('queued', (m) => {
@@ -1345,7 +1363,16 @@ function boot() {
     if (evt.kind === 'goal') {
       const name = scorerName(evt.scorer);
       evt.scorerName = name || ''; // replay.js reads this for the scorer line
-      hud.showGoal(evt.team, name);
+      // V9: the scorer's own player banner rides the GOAL splash.
+      let card = null;
+      const sp = evt.scorer != null ? roster.get(evt.scorer) : null;
+      if (name) {
+        const bc = bannerCard(document, { width: 300, height: 64 });
+        bc.setName(name);
+        bc.render(sp && sp.style ? sp.style : null);
+        card = bc.el;
+      }
+      hud.showGoal(evt.team, name, card);
       if (evt.scorer !== undefined && evt.scorer !== null) {
         goalsById.set(evt.scorer, (goalsById.get(evt.scorer) || 0) + 1);
       }

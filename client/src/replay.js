@@ -495,22 +495,27 @@ export function createReplay({ hud, wake, boatTypeFor, onGoalMoment } = {}) {
     // through the delay, so the aftermath is IN the replay too.
     pendingEvt = evt;
     pendingDelay = REPLAY.entryDelaySeconds;
+    // V9 (John: ball still in the net during replays): stamp the goal moment
+    // NOW — by cut time the buffer has 1.3 s of aftermath and 'newest' would
+    // put goalTime after the celebration started.
+    pendingGoalTime = count > 0 ? slots[(head - 1 + CAP) % CAP].time : 0;
     return;
   }
 
   let pendingEvt = null;
   let pendingDelay = 0;
+  let pendingGoalTime = 0;
   let goalEvt = null;     // V7.7: the buffered goal event — re-fires its explosion in-replay
   let goalFxFired = false;
-  function startFromGoal(evt) {
+  function startFromGoal(evt, goalMoment = 0) {
 
-    // The goal event lands right after the goal-tick snapshot: the newest
-    // buffered slot IS the goal moment (±one snapshot interval).
+    // The goal event landed right after the goal-tick snapshot — goalMoment was
+    // stamped at event arrival (V9). Fall back to newest only if it's missing.
     const newest = slots[(head - 1 + CAP) % CAP];
     const oldest = slots[(head - count + CAP) % CAP];
     goalEvt = evt;
     goalFxFired = false;
-    goalTime = newest.time;
+    goalTime = goalMoment > 0 ? goalMoment : newest.time;
     startTime = goalTime - REPLAY.leadInSeconds;
     if (startTime < oldest.time) startTime = oldest.time; // sparse buffer: shorter lead-in
     if (goalTime - startTime < MIN_LEAD_S) return; // too sparse to be worth a cinematic
@@ -688,7 +693,7 @@ export function createReplay({ hud, wake, boatTypeFor, onGoalMoment } = {}) {
       if (pendingDelay <= 0) {
         const evt = pendingEvt;
         pendingEvt = null;
-        startFromGoal(evt);
+        startFromGoal(evt, pendingGoalTime);
       }
     }
     if (!active) return false;

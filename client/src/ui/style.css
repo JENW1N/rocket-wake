@@ -2680,16 +2680,16 @@
 
 /* --- V8.3 player banners ------------------------------------------------------ */
 
-.rw-banner {
+.rw-pbanner {
   position: relative;
   overflow: hidden;
   clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px));
   box-shadow: 6px 6px 0 rgba(3, 14, 22, .45);
   pointer-events: auto;
 }
-.rw-banner-cv { position: absolute; inset: 0; width: 100%; height: 100%; }
+.rw-pbanner-cv { position: absolute; inset: 0; width: 100%; height: 100%; }
 .rw-avatar { position: absolute; left: 9px; bottom: 0; filter: drop-shadow(0 1px 2px rgba(3,14,22,.5)); }
-.rw-banner-name {
+.rw-pbanner-name {
   position: absolute;
   left: 52px;
   top: 50%;
@@ -2710,6 +2710,121 @@
 /* identity slot loses the old pill chrome — the banner IS the chrome now */
 .rw-identity { background: none; border: none; border-radius: 0; padding: 0; }
 
-.rw-banner-preview { margin: 4px 0 12px; }
-.rw-banner-preview .rw-banner-name, .rw-banner-profile .rw-banner-name { font-size: 20px; left: 58px; }
-.rw-banner-profile { margin: 2px 0 12px; }
+.rw-pbanner-preview { margin: 4px 0 12px; }
+.rw-pbanner-preview .rw-pbanner-name, .rw-pbanner-profile .rw-pbanner-name { font-size: 20px; left: 58px; }
+.rw-pbanner-profile { margin: 2px 0 12px; }
+
+/* --- V9: obvious rarity + level plate + Google CTA ---------------------------- */
+
+/* commons: flat gray cell, no wake-scan mystique */
+.rw-gcard.rw-r-common .rw-gcard-cell { background: linear-gradient(180deg, #3c454d, #2a3138); }
+.rw-gcard.rw-r-common { background: linear-gradient(180deg, rgba(58, 66, 74, .45), rgba(34, 40, 46, .55)); }
+/* rares and up: striped glow in the rarity color */
+.rw-gcard.rw-r-rare, .rw-gcard.rw-r-epic, .rw-gcard.rw-r-legendary {
+  background:
+    repeating-linear-gradient(115deg, color-mix(in srgb, var(--rw-rarity) 14%, transparent) 0 2px, transparent 2px 10px),
+    linear-gradient(180deg, rgba(15, 42, 60, 0.5), rgba(4, 16, 27, 0.6));
+  box-shadow: 0 0 14px color-mix(in srgb, var(--rw-rarity) 28%, transparent) inset;
+}
+
+.rw-level {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  width: 264px;
+  padding: 5px 8px;
+  background: linear-gradient(165deg, rgba(28, 53, 71, .92), rgba(8, 24, 38, .94));
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+}
+.rw-level-badge {
+  font-family: var(--rw-font-display);
+  font-style: italic;
+  font-weight: 900;
+  font-size: 14px;
+  color: #ffd75e;
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+.rw-level-bar { flex: 1; height: 7px; background: rgba(255, 255, 255, .08); clip-path: polygon(2px 0, 100% 0, calc(100% - 2px) 100%, 0 100%); }
+.rw-level-fill { display: block; height: 100%; background: linear-gradient(90deg, #37d5f2, #59e0c2); }
+.rw-level-xp { font-size: 9px; letter-spacing: .5px; color: #7fa4b8; white-space: nowrap; }
+
+.rw-gcta {
+  position: absolute;
+  right: 26px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 300px;
+  padding: 18px 20px 16px;
+  pointer-events: auto;
+  background:
+    repeating-linear-gradient(115deg, rgba(127, 231, 255, .04) 0 2px, transparent 2px 10px),
+    linear-gradient(165deg, rgba(28, 53, 71, .93), rgba(8, 24, 38, .95));
+  clip-path: polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 14px 100%, 0 calc(100% - 14px));
+  box-shadow: 8px 8px 0 rgba(3, 14, 22, .5);
+}
+.rw-gcta-title {
+  font-family: var(--rw-font-display);
+  font-style: italic;
+  font-weight: 900;
+  letter-spacing: 2px;
+  font-size: 16px;
+  color: #7fd8f5;
+  padding-left: 12px;
+  position: relative;
+}
+.rw-gcta-title::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 2px; bottom: 2px; width: 5px;
+  background: linear-gradient(180deg, #ff9f52, #ff7722);
+  clip-path: polygon(0 0, 100% 3px, 100% 100%, 0 calc(100% - 3px));
+}
+.rw-gcta-copy { font-size: 12px; line-height: 1.55; color: #9fc3d8; margin: 8px 0 12px; }
+.rw-gcta-btn { display: flex; justify-content: center; min-height: 40px; }
+
+/* --- V9 bottom dock + social repositioning ------------------------------------ */
+
+.rw-dock {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 96px;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(4, 16, 27, 0) 0%, rgba(6, 20, 32, .78) 34%, rgba(4, 14, 24, .92) 100%);
+  clip-path: polygon(0 22px, 30% 10px, 55% 20px, 100% 6px, 100% 100%, 0 100%);
+  z-index: 41;
+}
+.rw-identity { z-index: 44; }
+
+/* friends: chip anchors the very bottom-right, drawer opens UPWARD */
+.rw-social-chip {
+  top: auto !important;
+  right: 18px !important;
+  bottom: 16px !important;
+  z-index: 45;
+}
+.rw-social-drawer {
+  top: auto !important;
+  right: 18px !important;
+  bottom: 64px !important;
+  max-height: 52vh;
+  overflow-y: auto;
+  z-index: 46;
+}
+.rw-social-namewrap { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.rw-social-sub { font-size: 10px; color: #7fa4b8; letter-spacing: .4px; }
+
+/* party bar rides the dock, to the right of the identity banner */
+.rw-party-bar {
+  left: 310px !important;
+  right: auto !important;
+  bottom: 22px !important;
+  top: auto !important;
+  z-index: 44;
+}
+.rw-party-chip {
+  background: linear-gradient(165deg, #1c3547, #0d2130);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  border: none;
+}

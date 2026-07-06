@@ -96,7 +96,24 @@ export function createSocial({
       const dot = el('span', 'rw-social-dot');
       dot.style.background = PRESENCE_DOT[f.presence] ?? PRESENCE_DOT.offline;
       dot.title = f.presence;
-      row.append(dot, el('span', 'rw-social-name', f.name));
+      // V9 presence detail: offline / in menu / queueing / in game (type + clock)
+      // — freeplay reads "in training" with no clock.
+      let sub = f.presence === 'offline' ? 'offline'
+        : f.presence === 'queue' ? 'queueing'
+        : f.presence === 'match' ? 'in game'
+        : 'in menu';
+      if (f.game) {
+        if (f.game.training) sub = 'in training';
+        else {
+          const clock = typeof f.game.clock === 'number'
+            ? (f.game.clock < 0 ? 'OT' : `${Math.floor(f.game.clock / 60)}:${String(f.game.clock % 60).padStart(2, '0')} left`)
+            : '';
+          sub = `in game · ${f.game.type ?? ''}${clock ? ' · ' + clock : ''}`;
+        }
+      }
+      const nameWrap = el('span', 'rw-social-namewrap');
+      nameWrap.append(el('span', 'rw-social-name', f.name), el('span', 'rw-social-sub', sub));
+      row.append(dot, nameWrap);
       if (f.presence !== 'offline') {
         const inv = el('button', 'rw-social-btn', 'invite');
         inv.type = 'button';

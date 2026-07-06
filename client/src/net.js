@@ -22,6 +22,8 @@ const V5 = Object.freeze({
   SESSION: MSG.SESSION ?? 'session',
   AUTH_OK: MSG.AUTH_OK ?? 'authOk',
   AUTH_ERR: MSG.AUTH_ERR ?? 'authErr',
+  AUTH_NAME: MSG.AUTH_NAME ?? 'authName',
+  CLAIM_NAME: MSG.CLAIM_NAME ?? 'claimName',
   QUEUED: MSG.QUEUED ?? 'queued',
   MATCH_FOUND: MSG.MATCH_FOUND ?? 'matchFound',
   ROOM_CODE: MSG.ROOM_CODE ?? 'roomCode',
@@ -172,6 +174,11 @@ export class NetClient {
     this._send({ t: V5.BUY, item });
   }
 
+  // V9: complete a first Google sign-in by claiming a captain name.
+  sendClaimName(name) {
+    this._send({ t: V5.CLAIM_NAME, name });
+  }
+
   sendQueue(playlist) {
     this._send({ t: V5.QUEUE, playlist });
   }
@@ -312,6 +319,9 @@ export class NetClient {
         break;
       case V5.AUTH_ERR:
         this._emit('authErr', msg);
+        break;
+      case V5.AUTH_NAME:
+        this._emit('authName', msg);
         break;
       case V5.BUY_OK:
         if (msg.profile) this.profile = msg.profile;

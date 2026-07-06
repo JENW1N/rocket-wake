@@ -16,6 +16,7 @@ import crypto from 'node:crypto';
 import { AI, BALL_MODES, BOATS, DEFAULT_BALL_MODE, DEFAULT_STYLE, MATCH, NET, STYLE, TICK_RATE, WAVES } from '../../shared/constants.js';
 import { MSG, PLAYLISTS, r3, safeParse, unpackInput } from '../../shared/protocol.js';
 import { SHOP, lockedIndex } from '../../shared/shop.js';
+import { xpForMatch } from '../../shared/levels.js';
 import { Simulation } from '../game/simulation.js';
 import { AccountStore } from './accounts.js';
 
@@ -864,6 +865,7 @@ export class RoomManager {
         case MSG.LEAVE_ROOM: this._onLeaveRoom(ws, s); return;
         case MSG.AUTH: this._onAuth(ws, s, msg); return;   // sign-in works anywhere
         case MSG.GOOGLE: this._onGoogle(ws, s, msg); return;
+        case MSG.CLAIM_NAME: this._onClaimName(ws, s, msg); return;
         case MSG.FRIEND_REQUEST: this._onFriendRequest(ws, s, msg); return; // friends work anywhere
         case MSG.FRIEND_ACCEPT: this._onFriendAccept(ws, s, msg); return;
         case MSG.FRIEND_REMOVE: this._onFriendRemove(ws, s, msg); return;
@@ -904,6 +906,7 @@ export class RoomManager {
       case MSG.HELLO: this._onHello(ws, s, msg); return;
       case MSG.AUTH: this._onAuth(ws, s, msg); return;
       case MSG.GOOGLE: this._onGoogle(ws, s, msg); return;
+      case MSG.CLAIM_NAME: this._onClaimName(ws, s, msg); return;
       case MSG.BUY: this._onBuy(ws, s, msg); return;
       case MSG.QUEUE: if (s.hello) this._onQueue(ws, s, msg); return;
       case MSG.DEQUEUE: this._dequeue(s); return;
@@ -1042,11 +1045,39 @@ export class RoomManager {
       this._sendTo(ws, { t: MSG.AUTH_ERR, reason: 'Google sign-in failed — try again' });
       return;
     }
-    const res = this.accounts.googleSignIn(payload.sub, payload.given_name || payload.name || 'Captain');
+    const existing = this.accounts.byGoogleSub(payload.sub);
+    if (!existing) {
+      // V9: first sign-in claims a USERNAME (3–16, letters/digits/_ — the
+      // friends graph runs on names, so they're chosen, not inherited).
+      s.pendingGoogleSub = payload.sub;
+      const raw = (payload.given_name || payload.name || 'Captain').replace(/[^A-Za-z0-9_]/g, '');
+      this._sendTo(ws, { t: MSG.AUTH_NAME, suggest: raw.slice(0, 16) });
+      return;
+    }
+    s.account = existing;
+    s.name = existing.name;
+    const token = this.accounts.issueToken(existing);
+    this._sendTo(ws, { t: MSG.AUTH_OK, token, profile: this.accounts.profileOf(existing) });
+    this._cameOnline(s);
+  }
+
+  // V9: the username claim that completes a first Google sign-in.
+  _onClaimName(ws, s, msg) {
+    if (!s.pendingGoogleSub) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: 'sign in with Google first' });
+      return;
+    }
+    const name = typeof msg.name === 'string' ? msg.name.trim() : '';
+    if (!/^[A-Za-z0-9_]{3,16}$/.test(name)) {
+      this._sendTo(ws, { t: MSG.AUTH_ERR, reason: '3–16 characters: letters, numbers, _' });
+      return;
+    }
+    const res = this.accounts.googleSignIn(s.pendingGoogleSub, name, { exact: true });
     if (!res.ok) {
       this._sendTo(ws, { t: MSG.AUTH_ERR, reason: res.reason });
       return;
     }
+    s.pendingGoogleSub = null;
     s.account = res.account;
     s.name = res.account.name;
     const token = this.accounts.issueToken(res.account);
@@ -1076,6 +1107,13 @@ export class RoomManager {
 
   // Signed-in session became addressable: index it, hand it its friends list,
   // and let its online friends see the presence flip.
+  // V9: slow heartbeat so friends' match clocks don't go stale in open drawers.
+  refreshFriendsPresence() {
+    for (const s of this.byAccountKey.values()) {
+      if (this.sessions.has(s.ws)) this._pushFriends(s);
+    }
+  }
+
   _cameOnline(s) {
     this.byAccountKey.set(this.accounts.keyOf(s.account), s);
     this._pushFriends(s);
@@ -1431,8 +1469,10 @@ export class RoomManager {
         losses: won === false ? 1 : 0,
         goals,
         demos,
-        doubloons: SHOP.earn.match + (won === true ? SHOP.earn.win : 0) +
-          goals * SHOP.earn.goal + demos * SHOP.earn.demo
+        xp: xpForMatch({ won: won === true, goals, demos }), // V9 levels (RL curve in shared/levels.js)
+        // V9 (John): doubloon EARNING is paused until the economy is final —
+        // stats and XP still flow; the shop stays visible but nothing accrues.
+        doubloons: 0
       });
       if (p.connected && p.ws) {
         this._sendTo(p.ws, {
@@ -1509,7 +1549,23 @@ export class RoomManager {
     const friends = this.accounts.friendsOf(s.account).map((k) => {
       const acc = this.accounts.byKey(k);
       const online = this.byAccountKey.get(k);
-      return { name: acc ? acc.name : k, presence: online ? this._presenceOf(online) : 'offline' };
+      const row = { name: acc ? acc.name : k, presence: online ? this._presenceOf(online) : 'offline' };
+      // V9 (John): in-game friends show WHAT they're in — 1v1/2v2/3v3 with the
+      // clock, or "in training" for freeplay (no clock there).
+      if (online && online.room) {
+        const room = online.room;
+        if (room.playlist === 'freeplay') {
+          row.game = { training: true };
+        } else {
+          const ts = room.settings?.teamSize ?? 2;
+          row.game = {
+            type: `${ts}v${ts}`,
+            clock: room.sim?.match ? room.sim.match.clockDisplay : null,
+            phase: room.sim ? simPhase(room.sim) : null
+          };
+        }
+      }
+      return row;
     });
     const pending = this.accounts.pendingOf(s.account)
       .map((k) => this.accounts.byKey(k)?.name)

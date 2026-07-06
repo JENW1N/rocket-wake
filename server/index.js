@@ -345,6 +345,10 @@ async function startServer() {
 
   // Protocol-level heartbeat: half-open sockets (sleep lids, dropped wifi) never
   // fire 'close' on their own — terminate them so the reconnect grace can start.
+  // V9: friends-list heartbeat — keeps in-game clocks fresh in open drawers.
+  const friendsBeat = setInterval(() => manager.refreshFriendsPresence(), 15000);
+  friendsBeat.unref();
+
   const heartbeat = setInterval(() => {
     for (const ws of wss.clients) {
       if (ws.isAlive === false) { ws.terminate(); continue; }

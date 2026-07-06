@@ -163,6 +163,7 @@ const CSS = `
   overflow: visible; --rw-banner-c: rgba(150, 210, 255, 0.9);
 }
 #rw-hud .rw-banner.show { display: flex; }
+#rw-hud .rw-banner-card { margin-top: 10px; display: flex; justify-content: center; filter: drop-shadow(0 6px 14px rgba(3,14,22,.5)); }
 #rw-hud .rw-banner::before {
   content: ''; position: absolute; inset: 0; opacity: 0.30; overflow: hidden;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
@@ -360,6 +361,7 @@ export class HUD {
     this._banner = mk(doc, 'div', 'rw-banner', this.el);
     this._bannerText = mk(doc, 'div', 'rw-banner-text', this._banner, '');
     this._bannerSub = mk(doc, 'div', 'rw-banner-sub', this._banner, '');
+    this._bannerCard = mk(doc, 'div', 'rw-banner-card', this._banner); // V9: scorer's player banner rides the goal splash
     this._hint = mk(doc, 'div', 'rw-hint rw-glass', this.el, '');
     this._tagLayer = mk(doc, 'div', 'rw-tags', this.el);
     this._tagPool = [];
@@ -531,8 +533,13 @@ export class HUD {
     }
   }
 
-  showGoal(team, scorer) {
-    this.showBanner('GOAL!', scorer ? String(scorer).toUpperCase() : '', teamName(team), 3000);
+  // V9: cardEl (optional) is the scorer's player-banner element — it rides the
+  // goal splash under the GOAL! text, RL-style.
+  showGoal(team, scorer, cardEl) {
+    this._bannerCard.textContent = '';
+    if (cardEl) this._bannerCard.appendChild(cardEl);
+    this._bannerCard.style.display = cardEl ? '' : 'none';
+    this.showBanner('GOAL!', cardEl ? '' : (scorer ? String(scorer).toUpperCase() : ''), teamName(team), 3200);
   }
 
   // opts (optional): { isHost, onRematch, onLeave } — shows the end panel with a
@@ -586,6 +593,7 @@ export class HUD {
     this._bannerText.textContent = text;
     this._bannerSub.textContent = sub || '';
     this._bannerSub.style.display = sub ? '' : 'none';
+    if (text !== 'GOAL!' && this._bannerCard) { this._bannerCard.textContent = ''; this._bannerCard.style.display = 'none'; }
     b.classList.remove('show');
     void b.offsetWidth; // restart sweep + pop
     b.classList.add('show');

@@ -50,7 +50,7 @@ function freshStats() {
 // Lifetime stats — saved for signed-in captains (V8, John: "stats save on a
 // Google login"). Casual and ranked both count.
 function freshLifetime() {
-  return { matches: 0, wins: 0, losses: 0, goals: 0, demos: 0 };
+  return { matches: 0, wins: 0, losses: 0, goals: 0, demos: 0, xp: 0 };
 }
 
 export class AccountStore {
@@ -200,16 +200,21 @@ export class AccountStore {
     return null;
   }
 
-  // Find-or-create for a verified Google identity. Display name comes from the
-  // Google profile, deduped ("John", "John 2", …). No password — Google only.
-  googleSignIn(sub, suggestedName) {
+  // Find-or-create for a verified Google identity. V9: with exact=true the
+  // caller supplies the CLAIMED captain name (username flow) and a collision is
+  // an error; legacy mode dedupes from the Google profile name.
+  googleSignIn(sub, suggestedName, { exact = false } = {}) {
     const existing = this.byGoogleSub(sub);
     if (existing) return { ok: true, account: existing, created: false };
     let base = cleanAccountName(suggestedName) ?? 'Captain';
     let display = base;
-    for (let i = 2; this.accounts.has(display.toLowerCase()); i++) {
-      display = `${base} ${i}`.slice(0, NAME_MAX);
-      if (i > 999) return { ok: false, reason: 'could not allocate a name' };
+    if (exact) {
+      if (this.accounts.has(display.toLowerCase())) return { ok: false, reason: 'name already taken' };
+    } else {
+      for (let i = 2; this.accounts.has(display.toLowerCase()); i++) {
+        display = `${base} ${i}`.slice(0, NAME_MAX);
+        if (i > 999) return { ok: false, reason: 'could not allocate a name' };
+      }
     }
     const key = display.toLowerCase();
     const account = {
@@ -235,7 +240,7 @@ export class AccountStore {
   // deltas: { matches?, wins?, losses?, goals?, demos?, doubloons? }
   creditMatch(account, deltas) {
     const st = account.stats ?? (account.stats = freshLifetime());
-    for (const k of ['matches', 'wins', 'losses', 'goals', 'demos']) {
+    for (const k of ['matches', 'wins', 'losses', 'goals', 'demos', 'xp']) {
       if (typeof deltas[k] === 'number') st[k] = (st[k] ?? 0) + deltas[k];
     }
     if (typeof deltas.doubloons === 'number') {

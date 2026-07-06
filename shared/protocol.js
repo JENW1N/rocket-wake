@@ -13,7 +13,8 @@ export const MSG = Object.freeze({
   // client → server, menu scope (DESIGN-V5 §3): session must exist (post-hello),
   // and all of them except auth are rejected while the session is seated in a room.
   AUTH: 'auth',                   // {name, pass, register?} → authOk / authErr
-  GOOGLE: 'google',               // {idToken} → authOk / authErr (V8: verified server-side)
+  GOOGLE: 'google',               // {idToken} → authOk / authName / authErr (V8/V9)
+  CLAIM_NAME: 'claimName',        // {name} → authOk / authErr (V9: first Google sign-in picks a captain name)
   BUY: 'buy',                     // {item} → buyOk / buyErr (V8 shop; menu scope, signed-in)
   QUEUE: 'queue',                 // {playlist} → queued / error
   DEQUEUE: 'dequeue',             // {} — leave the matchmaking queue
@@ -31,6 +32,7 @@ export const MSG = Object.freeze({
   SESSION: 'session',             // hello reply / menu ack: {name, guest, profile}
   AUTH_OK: 'authOk',              // {token, profile}
   AUTH_ERR: 'authErr',            // {reason}
+  AUTH_NAME: 'authName',          // {suggest} — verified Google identity needs a captain name (V9)
   BUY_OK: 'buyOk',                // {item, wallet, inventory, profile}
   BUY_ERR: 'buyErr',              // {reason}
   QUEUED: 'queued',               // {playlist, pos}

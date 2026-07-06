@@ -116,7 +116,7 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs, onLeave } = 
   };
 
   // ---- skeleton -----------------------------------------------------------
-  const overlay = el('div', 'rw-lobby');
+  const overlay = el('div', 'rw-lobby rw-hidden'); // V9: born hidden — slow loads flashed the V1 lobby before the menu took over
 
   // slanted team-color split panels behind everything (RL splash energy);
   // pure CSS transforms, colors ride --rw-team-* so colorblind swap Just Works

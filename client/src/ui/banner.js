@@ -147,16 +147,16 @@ export function avatarSvg(doc, size = 34) {
 // Convenience: a ready-to-use banner card element (canvas bg + avatar + name).
 export function bannerCard(doc, { width = 264, height = 58 } = {}) {
   const root = doc.createElement('div');
-  root.className = 'rw-banner';
+  root.className = 'rw-pbanner';
   root.style.width = width + 'px';
   root.style.height = height + 'px';
   const cv = doc.createElement('canvas');
   cv.width = width * 2;   // 2× for crispness
   cv.height = height * 2;
-  cv.className = 'rw-banner-cv';
+  cv.className = 'rw-pbanner-cv';
   const av = avatarSvg(doc, Math.round(height * 0.62));
   const name = doc.createElement('span');
-  name.className = 'rw-banner-name';
+  name.className = 'rw-pbanner-name';
   root.append(cv, av, name);
   return {
     el: root,
