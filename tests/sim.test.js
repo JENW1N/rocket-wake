@@ -135,9 +135,10 @@ describe('Simulation (headless 3v3, waveSeed 1337)', () => {
     expect(goalEvt.team).toBe('orange'); // blue's net conceded ⇒ orange scored
     expect(sim.match.score.orange).toBe(1);
 
-    // Goal freeze (3.5 s) then the kickoff reset happens as countdown begins.
+    // Goal freeze (MATCH.goalResetSeconds) then the kickoff reset begins.
     guard = 0;
-    while (sim.match.phase !== 'countdown' && guard++ < 600) sim.tick();
+    const freezeBudget = MATCH.goalResetSeconds * 60 + 300;
+    while (sim.match.phase !== 'countdown' && guard++ < freezeBudget) sim.tick();
     expect(sim.match.phase).toBe('countdown');
 
     // Ball back at center spawn (Ball.reset() swaps in a fresh state object).

@@ -647,26 +647,16 @@ export function createReplay({ hud, wake, boatTypeFor, onGoalMoment } = {}) {
       _lookTarget.copy(_lookOrbit);
     }
 
-    // THE MOMENT (V4, John): as the ball crosses, zoom to the one who scored —
-    // tight slow orbit on the scorer's boat through the aftermath.
-    const sb = smoothstep(goalTime + 0.05, goalTime + 0.55, playhead); // V9.5: cut to the scorer sooner
-    if (sb > 0 && info.scorer != null) {
-      let sbBoat = null;
-      for (let i = 0; i < frame.boatCount; i++) {
-        if (frame.boats[i].id === info.scorer) { sbBoat = frame.boats[i]; break; }
-      }
-      if (sbBoat) {
-        const sa = elapsedReal * 0.45;
-        _scorerPos.set(sbBoat.pos.x, sbBoat.pos.y, sbBoat.pos.z);
-        _scorerCam.set(
-          clamp(_scorerPos.x + Math.cos(sa) * 8.2, -(ARENA.halfWidth - 3), ARENA.halfWidth - 3),
-          _scorerPos.y + 2.4,
-          clamp(_scorerPos.z + Math.sin(sa) * 8.2, -(ARENA.halfLength - 3), ARENA.halfLength - 3)
-        );
-        _posTarget.lerp(_scorerCam, sb);
-        _scorerPos.y += 0.8;
-        _lookTarget.lerp(_scorerPos, sb);
-      }
+    // THE MOMENT (V9.6, John): as the ball crosses, the lens eases BACK and UP —
+    // a gentle pull-out that frames the whole goal mouth so the explosion owns
+    // the aftermath (the scorer pan is retired).
+    const zb = smoothstep(goalTime + 0.05, goalTime + 1.1, playhead);
+    if (zb > 0) {
+      const lx = clamp(bp.x * 0.35 + lowSideX * 1.6, -(ARENA.halfWidth - 5), ARENA.halfWidth - 5);
+      _scorerCam.set(lx, 7.5, goalPos.z - goalSignZ * (LOW_CAM_BACKOFF + 21));
+      _posTarget.lerp(_scorerCam, zb);
+      _scorerPos.set(goalPos.x, goalPos.y + 1.5, goalPos.z); // eyes on the detonation
+      _lookTarget.lerp(_scorerPos, zb);
     }
 
     if (firstFrame) {

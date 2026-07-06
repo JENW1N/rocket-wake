@@ -204,7 +204,7 @@ export const DEFAULT_BALL_MODE = 'soccer';
 export const MATCH = {
   lengthSeconds: 300,
   countdownSeconds: 3,
-  goalResetSeconds: 9,   // V4 cinematic replay: lead-in + slow-mo + post-goal aftermath
+  goalResetSeconds: 12,  // V9.6: entry 2.4 + lead-in ~4.4 + aftermath ~3.7 must FIT — 9s clipped the replay ending
   maxPerTeam: 3,
   // Kickoff spots per team size, for the team defending z<0 (blue); mirror z (and yaw) for orange.
   // [x, z, yawFacingCenter] — yaw 0 faces +z.

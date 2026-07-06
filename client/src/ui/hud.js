@@ -166,15 +166,32 @@ const CSS = `
   100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
 }
 
-/* ---- goal banner ---- */
+/* ---- goal banner — V9.6 (John): big, cartoony, gamified ---- */
 #rw-hud .rw-banner {
-  position: absolute; left: 0; right: 0; top: 19%; min-height: 200px; height: auto;
-  padding: 22px 0 16px;
+  position: absolute; left: 0; right: 0; top: 12%;
+  padding: 18px 0 12px;
   display: none; flex-direction: column; align-items: center; justify-content: center;
   overflow: visible; --rw-banner-c: rgba(150, 210, 255, 0.9);
 }
 #rw-hud .rw-banner.show { display: flex; }
-#rw-hud .rw-banner-card { margin-top: 10px; display: flex; justify-content: center; filter: drop-shadow(0 6px 14px rgba(3,14,22,.5)); }
+#rw-hud .rw-banner-card {
+  margin-top: 6px; display: flex; justify-content: center;
+  filter: drop-shadow(0 6px 14px rgba(3,14,22,.5));
+  animation: rw-card-in 620ms 120ms cubic-bezier(.16,1.5,.3,1) both;
+}
+@keyframes rw-card-in {
+  0% { transform: translateY(18px) scale(.7); opacity: 0; }
+  100% { transform: translateY(0) scale(1); opacity: 1; }
+}
+#rw-hud .rw-banner-info {
+  display: none; margin-top: 7px; padding: 3px 16px 4px;
+  font-size: 14px; font-weight: 900; font-style: italic; letter-spacing: 3px;
+  color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.5);
+  background: color-mix(in srgb, var(--rw-banner-c) 40%, rgba(4, 16, 27, 0.75));
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  animation: rw-card-in 620ms 240ms cubic-bezier(.16,1.5,.3,1) both;
+}
+#rw-hud .rw-banner-info.show { display: block; }
 #rw-hud .rw-banner::before {
   content: ''; position: absolute; inset: 0; opacity: 0.30; overflow: hidden;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
@@ -185,12 +202,23 @@ const CSS = `
 }
 @keyframes rw-sweep { to { transform: translateX(100%); } }
 #rw-hud .rw-banner-text {
-  position: relative; font-size: 96px; line-height: 1.08; padding: 0 24px;
-  font-weight: 900; font-style: italic; letter-spacing: 8px;
+  position: relative; font-size: 128px; line-height: 1.02; padding: 0 28px;
+  font-weight: 900; font-style: italic; letter-spacing: 6px;
   color: #fff;
-  -webkit-text-stroke: 2px rgba(6, 20, 32, 0.55);
-  text-shadow: 0 0 42px var(--rw-banner-c), 0 6px 0 rgba(0, 0, 0, 0.45);
-  animation: rw-pop 700ms cubic-bezier(0.16, 1.4, 0.3, 1) both;
+  -webkit-text-stroke: 5px rgba(6, 20, 32, 0.85);
+  paint-order: stroke fill;
+  transform: rotate(-2.5deg);
+  text-shadow:
+    0 0 46px var(--rw-banner-c),
+    0 9px 0 color-mix(in srgb, var(--rw-banner-c) 65%, #04101b),
+    0 12px 22px rgba(0, 0, 0, 0.5);
+  animation: rw-goal-slam 750ms cubic-bezier(0.16, 1.6, 0.3, 1) both;
+}
+@keyframes rw-goal-slam {
+  0%   { transform: rotate(-8deg) scale(2.6); opacity: 0; }
+  45%  { transform: rotate(-1.5deg) scale(0.94); opacity: 1; }
+  70%  { transform: rotate(-3deg) scale(1.06); }
+  100% { transform: rotate(-2.5deg) scale(1); }
 }
 #rw-hud .rw-banner-sub {
   position: relative; margin-top: 6px; font-size: 19px; font-weight: 900; font-style: italic; letter-spacing: 5px;
@@ -401,6 +429,7 @@ export class HUD {
     this._bannerText = mk(doc, 'div', 'rw-banner-text', this._banner, '');
     this._bannerSub = mk(doc, 'div', 'rw-banner-sub', this._banner, '');
     this._bannerCard = mk(doc, 'div', 'rw-banner-card', this._banner); // V9: scorer's player banner rides the goal splash
+    this._bannerInfo = mk(doc, 'div', 'rw-banner-info', this._banner, ''); // V9.6: goal clock + shot speed
     this._hint = mk(doc, 'div', 'rw-hint rw-glass', this.el, '');
     this._tagLayer = mk(doc, 'div', 'rw-tags', this.el);
     this._tagPool = [];
@@ -572,10 +601,18 @@ export class HUD {
 
   // V9: cardEl (optional) is the scorer's player-banner element — it rides the
   // goal splash under the GOAL! text, RL-style.
-  showGoal(team, scorer, cardEl) {
+  // info (V9.6, optional): { clock, speed } — stamped under the banner card.
+  showGoal(team, scorer, cardEl, info) {
     this._bannerCard.textContent = '';
     if (cardEl) this._bannerCard.appendChild(cardEl);
     this._bannerCard.style.display = cardEl ? '' : 'none';
+    let line = '';
+    if (info && typeof info.clock === 'number' && info.clock >= 0) line = 'AT ' + fmtClock(info.clock);
+    if (info && typeof info.speed === 'number' && info.speed > 0) {
+      line += (line ? '  ·  ' : '') + info.speed + ' M/S';
+    }
+    this._bannerInfo.textContent = line;
+    this._bannerInfo.classList.toggle('show', !!line);
     this.showBanner('GOAL!', cardEl ? '' : (scorer ? String(scorer).toUpperCase() : ''), teamName(team), 3200);
   }
 
@@ -640,7 +677,11 @@ export class HUD {
     this._bannerText.textContent = text;
     this._bannerSub.textContent = sub || '';
     this._bannerSub.style.display = sub ? '' : 'none';
-    if (text !== 'GOAL!' && this._bannerCard) { this._bannerCard.textContent = ''; this._bannerCard.style.display = 'none'; }
+    if (text !== 'GOAL!' && this._bannerCard) {
+      this._bannerCard.textContent = '';
+      this._bannerCard.style.display = 'none';
+      this._bannerInfo.classList.remove('show');
+    }
     b.classList.remove('show');
     void b.offsetWidth; // restart sweep + pop
     b.classList.add('show');

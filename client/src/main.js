@@ -1486,7 +1486,7 @@ function boot() {
       // V9: the scorer's own player banner rides the GOAL splash (and, V9.5,
       // the bottom of the replay letterbox — same builder, fresh element).
       const card = playerBannerCardFor(evt.scorer);
-      hud.showGoal(evt.team, name, card);
+      hud.showGoal(evt.team, name, card, evt); // evt carries clock + shot speed (V9.6)
       if (evt.scorer !== undefined && evt.scorer !== null) {
         goalsById.set(evt.scorer, (goalsById.get(evt.scorer) || 0) + 1);
       }

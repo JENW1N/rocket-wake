@@ -105,6 +105,14 @@ export class Simulation {
           evt.stats = this.stats.table(this._boatList);
           this._setupPodium(evt.winner);
         }
+        // V9.6 (John): the goal splash shows WHEN and HOW HARD. Ball velocity
+        // is still the impact velocity here (goalScored fires inside checkGoal's
+        // tick, before any reset touches the state).
+        if (evt.kind === 'goal') {
+          const v = this.ball.state.vel;
+          evt.speed = Math.round(Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z));
+          evt.clock = this.match.clockDisplay;
+        }
         this.events.push({ t: MSG.EVENT, ...evt });
       },
       onKickoffReset: () => this.resetKickoff()
