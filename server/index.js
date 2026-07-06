@@ -209,21 +209,108 @@ function printAddresses() {
   }
 }
 
+let managerRef = null;
+
+// V8.1 — self-contained command-deck dashboard (no external assets; polls
+// /admin/stats.json). Angled-cut identity to match the game.
+function adminPage(token) {
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Rocket Wake — Command Deck</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body{margin:0;background:#081826;color:#eaf6ff;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}
+  .wrap{max-width:1100px;margin:0 auto;padding:28px 20px}
+  h1{font:900 italic 26px/1 system-ui;letter-spacing:2px;margin:0 0 4px}
+  h1 b{color:#37d5f2}
+  .sub{color:#7fa4b8;font-size:12px;letter-spacing:2px;margin-bottom:22px}
+  .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:22px}
+  .card{background:linear-gradient(165deg,#1c3547,#0d2130);padding:14px 16px;
+    clip-path:polygon(0 0,calc(100% - 14px) 0,100% 14px,100% 100%,14px 100%,0 calc(100% - 14px))}
+  .card .k{font-size:10px;letter-spacing:2px;color:#7fa4b8;text-transform:uppercase}
+  .card .v{font:900 italic 26px/1.3 system-ui;color:#ffd75e}
+  h2{font:900 italic 14px system-ui;letter-spacing:2px;color:#7fd8f5;border-left:5px solid #ff7722;padding-left:10px;margin:26px 0 10px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th{color:#7fa4b8;text-align:left;font-weight:600;font-size:11px;letter-spacing:1px;padding:4px 10px}
+  td{padding:5px 10px;background:rgba(255,255,255,.03)}
+  tr:nth-child(even) td{background:rgba(255,255,255,.055)}
+  .pill{display:inline-block;padding:1px 8px;background:#123a52;color:#7fd8f5;font-size:11px}
+  .muted{color:#5b7484}
+</style></head><body><div class="wrap">
+<h1>ROCKET <b>WAKE</b> — COMMAND DECK</h1>
+<div class="sub" id="sub">connecting…</div>
+<div class="cards" id="cards"></div>
+<h2>LIVE ROOMS</h2><table id="rooms"></table>
+<h2>QUEUES</h2><table id="queues"></table>
+<h2>TOP CAPTAINS</h2><table id="tops"></table>
+<h2>CONNECTED FROM</h2><table id="ips"></table>
+<script>
+const token=${JSON.stringify(token)};
+const fmtUp=(s)=>{const h=Math.floor(s/3600),m=Math.floor(s%3600/60);return h+'h '+m+'m'};
+const card=(k,v)=>'<div class="card"><div class="k">'+k+'</div><div class="v">'+v+'</div></div>';
+const row=(cells,tag)=>'<tr>'+cells.map(c=>'<'+(tag||'td')+'>'+c+'</'+(tag||'td')+'>').join('')+'</tr>';
+async function tick(){
+  try{
+    const r=await fetch('/admin/stats.json?token='+encodeURIComponent(token));
+    const d=await r.json();
+    document.getElementById('sub').textContent='up '+fmtUp(d.uptimeSec)+' · refreshed '+new Date().toLocaleTimeString();
+    document.getElementById('cards').innerHTML=
+      card('players online',d.ccu)+card('peak online',d.peakCcu)+card('connects (boot)',d.totalConnects)+
+      card('accounts',d.totals.accounts)+card('matches saved',d.totals.matches)+card('goals saved',d.totals.goals)+
+      card('demolitions',d.totals.demos)+card('doubloons held',d.totals.doubloons);
+    document.getElementById('rooms').innerHTML=row(['room','playlist','phase','humans','bots'],'th')+
+      (d.rooms.length?d.rooms.map(x=>row([x.id+(x.code?' <span class=pill>'+x.code+'</span>':''),x.playlist,x.phase,x.humans,x.bots])).join(''):row(['<span class=muted>no live rooms</span>','','','','']));
+    document.getElementById('queues').innerHTML=row(['playlist','waiting'],'th')+
+      Object.entries(d.queues).map(([k,v])=>row([k,v])).join('');
+    document.getElementById('tops').innerHTML=row(['captain','matches','wins','goals','demos','login'],'th')+
+      (d.topCaptains.length?d.topCaptains.map(c=>row([c.name,c.matches,c.wins,c.goals,c.demos,c.google?'google':'password'])).join(''):row(['<span class=muted>no accounts yet</span>','','','','','']));
+    document.getElementById('ips').innerHTML=row(['address','sessions'],'th')+
+      (d.ips.length?d.ips.map(x=>row([x.ip,x.sessions])).join(''):row(['<span class=muted>nobody connected</span>','']));
+  }catch(e){document.getElementById('sub').textContent='stats fetch failed — is the token right?'}
+}
+tick();setInterval(tick,4000);
+</script></div></body></html>`;
+}
+
 function startServer() {
   const app = express();
   const distDir = path.join(ROOT, 'client', 'dist');
-  app.use(express.static(distDir));
-  app.get('*', (req, res) => {
+
+  // V8.1 admin dashboard: token from env, or a fresh one per boot (printed below
+  // with the addresses) so the tailnet server needs zero config to stay private.
+  const adminToken = process.env.ADMIN_TOKEN ||
+    Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
+  const adminOk = (req) =>
+    req.query.token === adminToken || req.headers.authorization === `Bearer ${adminToken}`;
+
+  // V8.1 analytics (Umami/Plausible-style): when configured, inject the tracker
+  // script into the served page at request time — the build stays clean.
+  const analyticsTag = process.env.ANALYTICS_SRC && process.env.ANALYTICS_ID
+    ? `<script defer src="${process.env.ANALYTICS_SRC}" data-website-id="${process.env.ANALYTICS_ID}"></script>`
+    : '';
+  const sendIndex = (res) => {
     const indexHtml = path.join(distDir, 'index.html');
-    if (fs.existsSync(indexHtml)) {
-      res.sendFile(indexHtml);
-    } else {
+    if (!fs.existsSync(indexHtml)) {
       res.type('text/plain').send(
         'Rocket Wake: client build not found.\n' +
         'Run `npm run build` first (or `npm run dev` for the Vite dev server).\n'
       );
+      return;
     }
+    let html = fs.readFileSync(indexHtml, 'utf8');
+    if (analyticsTag) html = html.replace('</head>', `${analyticsTag}\n</head>`);
+    res.type('text/html').send(html);
+  };
+
+  app.get('/admin/stats.json', (req, res) => {
+    if (!adminOk(req)) return res.status(403).json({ error: 'bad token' });
+    res.json(managerRef ? managerRef.adminStats() : { error: 'not up yet' });
   });
+  app.get('/admin', (req, res) => {
+    if (!adminOk(req)) return res.status(403).type('text/plain').send('bad token — /admin?token=…');
+    res.type('text/html').send(adminPage(req.query.token ?? ''));
+  });
+
+  app.use(express.static(distDir, { index: false }));
+  app.get('*', (req, res) => sendIndex(res));
 
   const server = http.createServer(app);
   // maxPayload: reject oversized frames at the protocol layer (ws closes with 1009)
@@ -234,8 +321,13 @@ function startServer() {
   // V5: sessions + queues + up to 16 concurrent Rooms (DESIGN-V5 §3); each room
   // rolls its own waveSeed. Accounts persist at server/data/accounts.json.
   const manager = new RoomManager();
+  managerRef = manager;
+  console.log(`  admin dashboard: /admin?token=${adminToken}`);
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    // V8.1 admin: remember where this socket came from (Caddy forwards the real ip)
+    const fwd = req.headers['x-forwarded-for'];
+    ws.rwIp = (typeof fwd === 'string' ? fwd.split(',')[0].trim() : '') || req.socket.remoteAddress || 'unknown';
     ws.isAlive = true;
     ws.on('pong', () => { ws.isAlive = true; });
     manager.handleConnection(ws);

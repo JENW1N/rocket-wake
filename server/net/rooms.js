@@ -784,6 +784,9 @@ export class RoomManager {
     this.rooms = new Map();       // roomId → Room
     this.roomsByCode = new Map(); // private code → Room
     this.sessions = new Map();    // ws → session
+    this.totalConnects = 0;       // V8.1 admin: lifetime sockets this process
+    this.peakCcu = 0;             // V8.1 admin: high-water concurrent sessions
+    this.bootedAt = Date.now();
     // Queue entries are BLOCKS (V6 §3): { sessions: [session,…], at, mmr, count } —
     // a solo player is a block of 1, a party queues as one indivisible block that
     // always lands on the same team.
@@ -800,6 +803,8 @@ export class RoomManager {
   // --- wiring ----------------------------------------------------------------
 
   handleConnection(ws) {
+    this.totalConnects += 1;
+    if (this.sessions.size + 1 > this.peakCcu) this.peakCcu = this.sessions.size + 1;
     this.sessions.set(ws, {
       ws,
       hello: false,
@@ -1345,6 +1350,63 @@ export class RoomManager {
     room.destroy();
     this.rooms.delete(room.id);
     if (room.code) this.roomsByCode.delete(room.code);
+  }
+
+  // --- V8.1 admin dashboard ------------------------------------------------------------
+
+  adminStats() {
+    const queues = {};
+    for (const [pl, q] of this.queues) queues[pl] = q.reduce((n, block) => n + (block.members?.length ?? 1), 0);
+    const rooms = [];
+    for (const room of this.rooms.values()) {
+      let humans = 0;
+      for (const p of room.players.values()) if (p.connected) humans += 1;
+      rooms.push({
+        id: room.id,
+        playlist: room.playlist,
+        code: room.code ?? null,
+        phase: simPhase(room.sim),
+        humans,
+        bots: room.bots ? room.bots.length : 0
+      });
+    }
+    const ips = new Map();
+    for (const [ws, sess] of this.sessions) {
+      const ip = ws.rwIp ?? 'unknown';
+      ips.set(ip, (ips.get(ip) ?? 0) + (sess ? 1 : 1));
+    }
+    // account aggregates from the in-memory map (the read source of truth)
+    let accounts = 0, matches = 0, goals = 0, demos = 0, wins = 0, doubloons = 0;
+    const captains = [];
+    for (const rec of this.accounts.accounts.values()) {
+      accounts += 1;
+      const st = rec.stats ?? {};
+      matches += st.matches ?? 0;
+      goals += st.goals ?? 0;
+      demos += st.demos ?? 0;
+      wins += st.wins ?? 0;
+      doubloons += rec.wallet ?? 0;
+      captains.push({
+        name: rec.name,
+        matches: st.matches ?? 0,
+        wins: st.wins ?? 0,
+        goals: st.goals ?? 0,
+        demos: st.demos ?? 0,
+        google: !!rec.googleSub
+      });
+    }
+    captains.sort((a, b) => (b.wins - a.wins) || (b.goals - a.goals));
+    return {
+      uptimeSec: Math.floor((Date.now() - this.bootedAt) / 1000),
+      ccu: this.sessions.size,
+      peakCcu: this.peakCcu,
+      totalConnects: this.totalConnects,
+      queues,
+      rooms,
+      ips: [...ips.entries()].map(([ip, n]) => ({ ip, sessions: n })),
+      totals: { accounts, matches, wins, goals, demos, doubloons },
+      topCaptains: captains.slice(0, 10)
+    };
   }
 
   // --- ranked results --------------------------------------------------------------------

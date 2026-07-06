@@ -25,7 +25,30 @@ services:
     depends_on:
       - game
 
+  # --- visitor analytics (where players come from): Umami + its Postgres ----
+  umami:
+    image: ghcr.io/umami-software/umami:postgresql-latest
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://umami:umami@umami-db:5432/umami
+      APP_SECRET: change-me-to-something-random
+    expose:
+      - "3000"
+    depends_on:
+      - umami-db
+
+  umami-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: umami
+      POSTGRES_PASSWORD: umami
+      POSTGRES_DB: umami
+    volumes:
+      - umami-data:/var/lib/postgresql/data
+
 volumes:
   rw-data:
   caddy-data:
   caddy-config:
+  umami-data:

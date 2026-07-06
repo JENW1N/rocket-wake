@@ -66,7 +66,23 @@ echo '0 5 * * * cd /opt/rocketwake && docker compose exec -T game node scripts/b
 
 Snapshots land inside the `rw-data` volume under `/data/backups`.
 
-## 6. Reality checklist before inviting strangers
+## 6. Dashboards
+
+**Command deck (built into the game):** `https://play.yourdomain.com/admin?token=…`
+— live players, rooms, queues, lifetime totals, top captains, and the addresses
+sessions connect from. Set `ADMIN_TOKEN` in `.env`; without it a fresh token is
+printed in the server log each boot.
+
+**Visitor analytics (Umami, self-hosted, free):** shows countries, referrers,
+devices, page views — the "where are players coming from" view.
+1. Add a DNS A record: `stats` → same VPS IP.
+2. Put `stats.yourdomain.com` in the Caddyfile (already scaffolded), `docker compose up -d`.
+3. Log in at `https://stats.yourdomain.com` (default `admin` / `umami`) and CHANGE the password.
+4. Add Website → copy its Website ID → paste into `.env` as `ANALYTICS_ID`
+   (and set `ANALYTICS_SRC=https://stats.yourdomain.com/script.js`), then
+   `docker compose up -d` again. The game injects the tracker automatically.
+
+## 7. Reality checklist before inviting strangers
 
 - [ ] Rename the ball in any store/marketing copy (no "Trionda"/FIFA references)
       and don't market as "Rocket League" — mechanics are fine, trade dress isn't.

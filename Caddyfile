@@ -5,3 +5,8 @@ play.example.com {
 	encode gzip
 	reverse_proxy game:3000
 }
+
+# Analytics dashboard (Umami) — set its DNS A record to the same VPS.
+stats.example.com {
+	reverse_proxy umami:3000
+}
