@@ -1854,6 +1854,36 @@
   animation: rw-breathe 1s ease-in-out infinite;
 }
 
+/* --- V9.3 controller column --------------------------------------------------- */
+
+.rw-bindlist.rw-haspad { grid-template-columns: 1fr; } /* rows go full-width: label | key | pad */
+.rw-bindlist.rw-haspad .rw-bindrow {
+  display: grid;
+  grid-template-columns: 1fr 150px 130px;
+  gap: 10px;
+  align-items: center;
+}
+.rw-bindlist.rw-haspad .rw-key { justify-self: stretch; min-width: 0; text-align: center; }
+.rw-bindcols { border-bottom: none; padding-bottom: 0; }
+.rw-bindcol {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  color: #7fd8f5;
+  text-align: center;
+}
+.rw-padkey { color: #8de3b8; } /* controller cells read green vs keyboard cyan */
+.rw-padkey.rw-listening { color: var(--rw-accent); }
+.rw-padfixed, .rw-padfixed:disabled { opacity: .4; cursor: default; }
+.rw-padstatus { margin: 2px 0 6px; }
+
+/* phones/narrow: the 150+130px tracks would crush the labels to nothing */
+@media (max-width: 760px) {
+  .rw-bindlist.rw-haspad .rw-bindrow { grid-template-columns: 1fr 104px 92px; gap: 6px; }
+  .rw-bindlist.rw-haspad .rw-key { padding: 5px 4px; font-size: 11px; }
+  .rw-bindlabel { font-size: 12px; }
+}
+
 .rw-pause-footer {
   display: flex;
   justify-content: flex-end;

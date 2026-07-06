@@ -424,6 +424,21 @@ function boot() {
   let foundHideTimer = null; // match-found flash lingers over the countdown
   let menuNoticeText = ''; // server menu denial, surfaced on the status chip
   let menuNoticeUntil = 0;
+
+  // V9.3 controller: deadzone follows the Options slider; hotplug gets a chip toast.
+  input.setDeadzone(settings.get('padDeadzone'));
+  settings.subscribe((k, v) => { if (k === 'padDeadzone') input.setDeadzone(v); });
+  input.onPadChange = (info, ev) => {
+    // ev.connected is the EVENT type — info is whatever pad is active NOW, which
+    // differs on multi-pad disconnects (the survivor is not the one that left).
+    const short = (id) => String(id ?? '').split('(')[0].trim().slice(0, 44) || 'gamepad';
+    menuNoticeText = ev?.connected
+      ? `controller connected — ${short(ev.id ?? info?.id)}`
+      : info
+        ? `controller disconnected — using ${short(info.id)}`
+        : 'controller disconnected';
+    menuNoticeUntil = performance.now() / 1000 + 4;
+  };
   // V2 §9 SPA leave: true = user chose LEAVE — show the lobby overlay and force
   // 'lobby' mode while the websocket (and the room's match) keeps running.
   let leftMatch = false;

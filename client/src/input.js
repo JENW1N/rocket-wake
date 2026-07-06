@@ -12,7 +12,10 @@
 // No DOM/window access at module top level; listeners attach in the constructor.
 
 const STORAGE_KEY = 'rw.bindings';
-const DEADZONE = 0.12; // gamepad sticks + trigger noise floor (DESIGN §9)
+const PAD_STORAGE_KEY = 'rw.padBindings';
+const DEADZONE = 0.12; // default stick/trigger noise floor (DESIGN §9; Options slider)
+const DEADZONE_MIN = 0.02;
+const DEADZONE_MAX = 0.4;
 
 export const INPUT_ACTIONS = Object.freeze([
   'forward', 'reverse', 'left', 'right', 'jump', 'boost', 'slide',
@@ -34,16 +37,42 @@ const DEFAULT_BINDINGS = Object.freeze({
   menu:         Object.freeze(['Escape'])
 });
 
-// Standard-mapping gamepad indices: A jump, B slide, X boost, Y ballcam,
-// LB/RB air roll, LT/RT analog reverse/throttle, Back scoreboard, Start menu.
-const PB = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, LT: 6, RT: 7, BACK: 8, START: 9 };
+// V9.3 (John): controller buttons are REBINDABLE, same as keys. Defaults are
+// Rocket League's controller canon. Steer/pitch live on the left stick (fixed);
+// everything else is a button index into the standard-mapping layout, and a
+// rebind can point at ANY reported button — which is also the escape hatch for
+// non-standard-mapping pads.
+export const PAD_ACTIONS = Object.freeze([
+  'forward', 'reverse', 'jump', 'boost', 'slide',
+  'airRollLeft', 'airRollRight', 'ballcam', 'scoreboard', 'menu'
+]);
+const DEFAULT_PAD_BINDINGS = Object.freeze({
+  forward: 7,       // RT / R2 — analog throttle
+  reverse: 6,       // LT / L2 — analog reverse/brake
+  jump: 0,          // A / Cross
+  boost: 1,         // B / Circle
+  slide: 2,         // X / Square
+  ballcam: 3,       // Y / Triangle
+  airRollLeft: 4,   // LB / L1
+  airRollRight: 5,  // RB / R1
+  scoreboard: 8,    // Back / Select
+  menu: 9           // Start / Options
+});
+export const PAD_BUTTON_NAMES = Object.freeze([
+  'A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'BACK', 'START',
+  'L3', 'R3', 'D-UP', 'D-DOWN', 'D-LEFT', 'D-RIGHT', 'GUIDE'
+]);
+export function padButtonName(i) {
+  return PAD_BUTTON_NAMES[i] ?? ('BTN ' + i);
+}
+const PAD_MAX_BUTTONS = 32; // sanity cap for exotic pads
 
 function clamp1(v) { return v < -1 ? -1 : v > 1 ? 1 : v; }
 
-function deadzone(v) {
+function applyDeadzone(v, dz) {
   const a = Math.abs(v);
-  if (a < DEADZONE) return 0;
-  return Math.sign(v) * (a - DEADZONE) / (1 - DEADZONE);
+  if (a < dz) return 0;
+  return Math.sign(v) * (a - dz) / (1 - dz);
 }
 
 function btnDown(pad, i) {
@@ -92,6 +121,41 @@ function loadBindings() {
   return b;
 }
 
+function padIdentity(pad) {
+  return (pad.index ?? 0) + '|' + (pad.id ?? '');
+}
+
+function heldButtons(pad) {
+  const held = new Set();
+  const n = Math.min(pad.buttons.length, PAD_MAX_BUTTONS);
+  for (let i = 0; i < n; i++) {
+    if (btnDown(pad, i) || btnVal(pad, i) > 0.5) held.add(i);
+  }
+  return held;
+}
+
+function copyPadDefaults() {
+  return { ...DEFAULT_PAD_BINDINGS };
+}
+
+function loadPadBindings() {
+  const b = copyPadDefaults();
+  try {
+    const ls = typeof localStorage !== 'undefined' ? localStorage : null;
+    const raw = ls && ls.getItem(PAD_STORAGE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved && typeof saved === 'object') {
+        for (const a of PAD_ACTIONS) {
+          const v = saved[a];
+          if (Number.isInteger(v) && v >= 0 && v < PAD_MAX_BUTTONS) b[a] = v;
+        }
+      }
+    }
+  } catch { /* unavailable or corrupt storage → RL-canon defaults */ }
+  return b;
+}
+
 export class InputManager {
   constructor(target = (typeof window !== 'undefined' ? window : null)) {
     this.bindings = loadBindings();
@@ -101,7 +165,13 @@ export class InputManager {
     this._downCodes = new Set();      // KeyboardEvent.code values currently held
     this._latch = { jump: false, ballcam: false, menu: false };   // keydown edges, cleared per sample
     this._padPrev = { jump: false, ballcam: false, menu: false }; // gamepad edge memory
-    this._rebind = null;              // { action, cb } while capturing a rebind
+    this._rebind = null;              // { action, cb } while capturing a KEY rebind
+    this.padBindings = loadPadBindings();
+    this._padRebind = null;           // { action, cb, seen, padKey } while capturing a PAD rebind
+    this._padSuppress = new Set();    // buttons inert until released (post-rebind swallow)
+    this._padBlurred = false;         // unfocused: browsers freeze the pad snapshot — ignore it
+    this._deadzone = DEADZONE;
+    this.onPadChange = null;          // (padInfo|null) → main.js toast on connect/disconnect
 
     // Reused every sample() — hot path, no per-call allocation.
     this._out = {
@@ -119,6 +189,8 @@ export class InputManager {
       target.addEventListener('keydown', this._onKeyDown, true);
       target.addEventListener('keyup', this._onKeyUp, true);
       target.addEventListener('blur', this._onBlur);
+      this._onFocus = () => { this._padBlurred = false; };
+      target.addEventListener('focus', this._onFocus);
       // V6 (John): mouse buttons are bindable — Mouse1/Mouse2/Mouse3 behave as
       // key codes. UI clicks never reach gameplay (guarded in the handler), and
       // the context menu is suppressed only while Mouse2 is actually bound.
@@ -130,6 +202,16 @@ export class InputManager {
       target.addEventListener('mousedown', this._onMouseDown, true);
       target.addEventListener('mouseup', this._onMouseUp, true);
       target.addEventListener('contextmenu', this._onCtx);
+      // V9.3: surface controller hotplug to the UI (chip toast + options status)
+      this._onPadConn = (e) => {
+        if (!this.onPadChange) return;
+        this.onPadChange(this.getPadInfo(), {
+          connected: e?.type === 'gamepadconnected',
+          id: e?.gamepad?.id ?? null
+        });
+      };
+      target.addEventListener('gamepadconnected', this._onPadConn);
+      target.addEventListener('gamepaddisconnected', this._onPadConn);
     }
   }
 
@@ -144,6 +226,11 @@ export class InputManager {
         t.removeEventListener('contextmenu', this._onCtx);
       }
       t.removeEventListener('blur', this._onBlur);
+      if (this._onFocus) t.removeEventListener('focus', this._onFocus);
+      if (this._onPadConn) {
+        t.removeEventListener('gamepadconnected', this._onPadConn);
+        t.removeEventListener('gamepaddisconnected', this._onPadConn);
+      }
     }
     this._target = null;
   }
@@ -166,6 +253,89 @@ export class InputManager {
     this._persist();
   }
 
+  // ---- V9.3 controller rebinding ------------------------------------------
+
+  // Capture the NEXT fresh pad button press as the binding for `action`.
+  // Buttons already held when capture arms don't count until released first.
+  // Returns a canceller. The captured press is swallowed (fires no action).
+  listenForPadRebind(action, cb) {
+    if (!PAD_ACTIONS.includes(action)) return () => {};
+    const pad = this._pollPad();
+    this._padRebind = {
+      action, cb,
+      padKey: pad ? padIdentity(pad) : null,
+      seen: pad ? heldButtons(pad) : new Set()
+    };
+    return () => { if (this._padRebind && this._padRebind.cb === cb) this._padRebind = null; };
+  }
+
+  setPadBinding(action, index) {
+    if (!PAD_ACTIONS.includes(action)) return;
+    if (!Number.isInteger(index) || index < 0 || index >= PAD_MAX_BUTTONS) return;
+    this.padBindings[action] = index;
+    this._persistPad();
+  }
+
+  getPadBindings() {
+    return { ...this.padBindings };
+  }
+
+  getPadInfo() {
+    const p = this._pollPad();
+    return p ? { id: p.id, mapping: p.mapping } : null;
+  }
+
+  setDeadzone(v) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return;
+    this._deadzone = Math.min(DEADZONE_MAX, Math.max(DEADZONE_MIN, n));
+  }
+
+  _persistPad() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(PAD_STORAGE_KEY, JSON.stringify(this.padBindings));
+      }
+    } catch { /* private mode / quota */ }
+  }
+
+  // Suppression-aware button reads (post-rebind swallow) — no closures in the
+  // 60Hz sample() path.
+  _padDown(pad, i) {
+    return !this._padSuppress.has(i) && btnDown(pad, i);
+  }
+
+  _padVal(pad, i) {
+    return this._padSuppress.has(i) ? 0 : btnVal(pad, i);
+  }
+
+  _capturePadRebind(pad) {
+    const cap = this._padRebind;
+    // A different pad than the one capture armed on (hotplug, fallback swap,
+    // or Chrome exposing a pad only after its wake-up press): reseed the
+    // held-set from THIS pad and require a fresh press on it.
+    const key = padIdentity(pad);
+    if (cap.padKey !== key) {
+      cap.padKey = key;
+      cap.seen = heldButtons(pad);
+      return;
+    }
+    const n = Math.min(pad.buttons.length, PAD_MAX_BUTTONS);
+    for (let i = 0; i < n; i++) {
+      const down = btnDown(pad, i) || btnVal(pad, i) > 0.5;
+      if (!down) { cap.seen.delete(i); continue; }
+      if (cap.seen.has(i)) continue;
+      this._padRebind = null;
+      this.setPadBinding(cap.action, i);
+      // Everything held right now stays INERT until released — the keyboard
+      // rebind has the same rule (a swallowed keydown never enters _downCodes).
+      this._padSuppress = heldButtons(pad);
+      this._padPrev.jump = this._padPrev.ballcam = this._padPrev.menu = true;
+      if (cap.cb) cap.cb(i);
+      return;
+    }
+  }
+
   getBindings() {
     const out = {};
     for (const a of INPUT_ACTIONS) out[a] = this.bindings[a].slice();
@@ -174,8 +344,10 @@ export class InputManager {
 
   resetBindings() {
     this.bindings = copyDefaults();
+    this.padBindings = copyPadDefaults();
     this._rebuildCodeMap();
     this._persist();
+    this._persistPad();
   }
 
   _persist() {
@@ -215,6 +387,17 @@ export class InputManager {
       if (code === 'Escape') { if (cb) cb(null); return; }
       this.setBinding(action, code);
       if (cb) cb(code);
+      return;
+    }
+
+    // V9.3: Escape backs out of a PAD capture too — without this it falls
+    // through to the menu binding and slams the whole options screen shut.
+    if (this._padRebind && code === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      const cap = this._padRebind;
+      this._padRebind = null;
+      if (cap.cb) cap.cb(null);
       return;
     }
 
@@ -279,9 +462,13 @@ export class InputManager {
   }
 
   _handleBlur() {
-    // Alt-tab safety: no stuck keys, no stale edges.
+    // Alt-tab safety: no stuck keys, no stale edges. The PAD needs it too:
+    // unfocused documents get a frozen getGamepads() snapshot, so a trigger
+    // held at blur would drive the boat forever. Ignore the pad until refocus.
     this._downCodes.clear();
     this._latch.jump = this._latch.ballcam = this._latch.menu = false;
+    this._padBlurred = true;
+    this._padPrev.jump = this._padPrev.ballcam = this._padPrev.menu = false;
   }
 
   _isDown(action) {
@@ -326,21 +513,38 @@ export class InputManager {
     let ballcamPressed = this._latch.ballcam;
     let menuPressed = this._latch.menu;
 
-    const pad = this._pollPad();
+    const pad = this._padBlurred ? null : this._pollPad();
     let padJump = false, padBallcam = false, padMenu = false;
-    if (pad) {
+    if (pad && this._padRebind) {
+      // Rebind capture owns the pad this frame: the press being bound must not
+      // fire whatever it used to (or is about to) mean. Edge memory keeps
+      // ticking below so no stale edge fires when capture ends.
+      this._capturePadRebind(pad);
+      padJump = this._padPrev.jump;
+      padBallcam = this._padPrev.ballcam;
+      padMenu = this._padPrev.menu;
+    } else if (pad) {
+      // Post-rebind swallow: buttons in _padSuppress stay inert until released.
+      const sup = this._padSuppress;
+      if (sup.size) {
+        for (const i of sup) {
+          if (!(btnDown(pad, i) || btnVal(pad, i) > 0.5)) sup.delete(i);
+        }
+      }
+      const pb = this.padBindings;
+      const dz = this._deadzone;
       const ax = pad.axes;
-      steer += deadzone(ax[0] || 0);
-      pitch += deadzone(ax[1] || 0); // stick up (−1) = nose down, matches W
-      throttle += deadzone(btnVal(pad, PB.RT)) - deadzone(btnVal(pad, PB.LT));
-      padJump = btnDown(pad, PB.A);
-      if (btnDown(pad, PB.B)) slide = true;
-      if (btnDown(pad, PB.X)) boost = true;
-      padBallcam = btnDown(pad, PB.Y);
-      if (btnDown(pad, PB.LB)) roll -= 1;
-      if (btnDown(pad, PB.RB)) roll += 1;
-      if (btnDown(pad, PB.BACK)) sbHeld = true;
-      padMenu = btnDown(pad, PB.START);
+      steer += applyDeadzone(ax[0] || 0, dz);
+      pitch += applyDeadzone(ax[1] || 0, dz); // stick up (−1) = nose down, matches W
+      throttle += applyDeadzone(this._padVal(pad, pb.forward), dz) - applyDeadzone(this._padVal(pad, pb.reverse), dz);
+      padJump = this._padDown(pad, pb.jump);
+      if (this._padDown(pad, pb.slide)) slide = true;
+      if (this._padDown(pad, pb.boost)) boost = true;
+      padBallcam = this._padDown(pad, pb.ballcam);
+      if (this._padDown(pad, pb.airRollLeft)) roll -= 1;
+      if (this._padDown(pad, pb.airRollRight)) roll += 1;
+      if (this._padDown(pad, pb.scoreboard)) sbHeld = true;
+      padMenu = this._padDown(pad, pb.menu);
       if (padJump) jumpHeld = true;
       jumpPressed = jumpPressed || (padJump && !this._padPrev.jump);
       ballcamPressed = ballcamPressed || (padBallcam && !this._padPrev.ballcam);

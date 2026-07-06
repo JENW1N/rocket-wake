@@ -14,6 +14,7 @@
 // Both persist in localStorage "rw.settings" and fire subscribe(key, value).
 
 import { TEAM_COLORS, AUDIO } from '../../../shared/constants.js';
+import { padButtonName } from '../input.js';
 
 const STORAGE_KEY = 'rw.settings';
 
@@ -32,6 +33,7 @@ export const SETTINGS_DEFAULTS = Object.freeze({
   name: '',
   pingGraph: false,
   fpsReadout: false,    // V5: HUD FPS + quality-tier readout
+  padDeadzone: 0.12,    // V9.3: controller stick/trigger deadzone (input.js)
   // V2 — audio.js reads these (AUDIO constants are the factory defaults)
   'audio.master': AUDIO.master,
   'audio.sfx': AUDIO.sfx,
@@ -53,6 +55,8 @@ function sanitize(key, value) {
       return Math.round(clampNum(value, FOV_MIN, FOV_MAX, SETTINGS_DEFAULTS.fov));
     case 'waveDetail':
       return clampNum(value, 0, WAVE_DETAIL_MAX, SETTINGS_DEFAULTS.waveDetail);
+    case 'padDeadzone':
+      return clampNum(value, 0.02, 0.4, SETTINGS_DEFAULTS.padDeadzone);
     case 'cameraShake':
     case 'colorblind':
     case 'pingGraph':
@@ -300,6 +304,18 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   waveWrap.append(waveSlider, waveOut);
   settingsSection.appendChild(row('Wave visual detail', waveWrap, 'visual only — never physics'));
 
+  // V9.3: controller deadzone — stick-drift insurance, RL has the same dial
+  const dzWrap = el('div', 'rw-sliderwrap');
+  const dzSlider = el('input', 'rw-range');
+  dzSlider.type = 'range';
+  dzSlider.min = '0.02';
+  dzSlider.max = '0.4';
+  dzSlider.step = '0.01';
+  const dzOut = el('output', 'rw-readout');
+  dzSlider.addEventListener('input', () => settings.set('padDeadzone', dzSlider.value));
+  dzWrap.append(dzSlider, dzOut);
+  settingsSection.appendChild(row('Controller deadzone', dzWrap, 'raise it if your boat drifts on its own'));
+
   panel.appendChild(settingsSection);
 
   // --- audio ---------------------------------------------------------------
@@ -338,6 +354,25 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     bindsHead.appendChild(resetBtn);
   }
   bindsSection.appendChild(bindsHead);
+  // V9.3: live controller status — id when one is connected, a nudge when not
+  const padStatus = el('p', 'rw-hint rw-padstatus', '');
+  bindsSection.appendChild(padStatus);
+  function renderPadStatus() {
+    const info = typeof inputManager?.getPadInfo === 'function' ? inputManager.getPadInfo() : null;
+    if (info) {
+      // Chrome ids look like 'Xbox Wireless Controller (STANDARD GAMEPAD Vendor: …)' —
+      // the parenthetical is noise; keep the human half.
+      const name = String(info.id).split('(')[0].trim().slice(0, 48) || 'gamepad';
+      const extra = info.mapping === 'standard' ? '' : ' — non-standard layout, rebind buttons below';
+      padStatus.textContent = `controller: ${name}${extra}`;
+    } else {
+      padStatus.textContent = 'no controller detected — connect one and press any button';
+    }
+  }
+  const winTarget = doc.defaultView;
+  const onPadHotplug = () => renderPadStatus();
+  winTarget?.addEventListener('gamepadconnected', onPadHotplug);
+  winTarget?.addEventListener('gamepaddisconnected', onPadHotplug);
   const bindsList = el('div', 'rw-bindlist');
   bindsSection.appendChild(bindsList);
   panel.appendChild(bindsSection);
@@ -345,24 +380,88 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   let listeningAction = null;
   let cancelActive = null; // disarms the InputManager capture + restores the row
 
+  const formatKeyList = (codes) =>
+    Array.isArray(codes) ? codes.map(formatKey).join(' · ') : formatKey(codes);
+
   function renderBindings() {
     if (cancelActive) cancelActive();
     bindsList.textContent = '';
     listeningAction = null;
+    renderPadStatus();
     const bindings = readBindings(inputManager);
     if (!bindings) {
       bindsList.appendChild(el('p', 'rw-hint', 'Controls unavailable — input manager not connected.'));
       return;
     }
+    const padBinds = typeof inputManager?.getPadBindings === 'function'
+      ? inputManager.getPadBindings() : null;
+    if (padBinds) {
+      bindsList.classList.add('rw-haspad');
+      const head = el('div', 'rw-bindrow rw-bindcols');
+      head.append(
+        el('span', 'rw-bindlabel', ''),
+        el('span', 'rw-bindcol', 'KEYBOARD'),
+        el('span', 'rw-bindcol', 'CONTROLLER')
+      );
+      bindsList.appendChild(head);
+    }
     for (const action of Object.keys(bindings)) {
       const r = el('div', 'rw-bindrow');
       r.appendChild(el('span', 'rw-bindlabel', actionLabel(action)));
-      const keyBtn = el('button', 'rw-key', formatKey(bindings[action]));
+      const keyBtn = el('button', 'rw-key', formatKeyList(bindings[action]));
       keyBtn.type = 'button';
       keyBtn.addEventListener('click', () => beginRebind(action, keyBtn));
       r.appendChild(keyBtn);
+      if (padBinds) {
+        if (action in padBinds) {
+          const padBtn = el('button', 'rw-key rw-padkey', padButtonName(padBinds[action]));
+          padBtn.type = 'button';
+          padBtn.addEventListener('click', () => beginPadRebind(action, padBtn));
+          r.appendChild(padBtn);
+        } else {
+          // steer left/right ride the left stick — fixed, not a button
+          const fixed = el('button', 'rw-key rw-padkey rw-padfixed', 'STICK');
+          fixed.type = 'button';
+          fixed.disabled = true;
+          fixed.title = 'left stick — not rebindable';
+          r.appendChild(fixed);
+        }
+      }
       bindsList.appendChild(r);
     }
+  }
+
+  // Pad twin of beginRebind: arm InputManager's capture; the next fresh button
+  // press on the controller lands as the new binding. Second click cancels.
+  function beginPadRebind(action, padBtn) {
+    if (listeningAction === 'pad:' + action) {
+      if (cancelActive) cancelActive();
+      return;
+    }
+    if (listeningAction !== null || typeof inputManager?.listenForPadRebind !== 'function') return;
+    if (!inputManager.getPadInfo?.()) {
+      renderPadStatus(); // 'no controller detected…' — don't arm a capture nothing can finish
+      return;
+    }
+    listeningAction = 'pad:' + action;
+    padBtn.classList.add('rw-listening');
+    padBtn.textContent = 'press…'; // fits the 130px cell
+
+    let settled = false;
+    const finish = (idx) => {
+      if (settled) return;
+      settled = true;
+      listeningAction = null;
+      cancelActive = null;
+      padBtn.classList.remove('rw-listening');
+      const binds = inputManager.getPadBindings();
+      padBtn.textContent = padButtonName(idx ?? binds[action]);
+    };
+    const stop = inputManager.listenForPadRebind(action, finish);
+    cancelActive = () => {
+      stop();
+      finish(null);
+    };
   }
 
   function beginRebind(action, keyBtn) {
@@ -385,7 +484,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
       cancelActive = null;
       keyBtn.classList.remove('rw-listening');
       const bindings = readBindings(inputManager);
-      keyBtn.textContent = formatKey(code ?? bindings?.[action]);
+      keyBtn.textContent = code != null ? formatKey(code) : formatKeyList(bindings?.[action]);
     };
     // An abandoned capture must never outlive the menu: close()/renderBindings()
     // call this so the next gameplay keypress can't be swallowed and silently
@@ -445,6 +544,9 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     const wd = settings.get('waveDetail');
     if (doc.activeElement !== waveSlider) waveSlider.value = String(wd);
     waveOut.textContent = `${Number(wd).toFixed(1)}×`;
+    const dz = settings.get('padDeadzone');
+    if (doc.activeElement !== dzSlider) dzSlider.value = String(dz);
+    dzOut.textContent = Number(dz).toFixed(2);
     for (const key of Object.keys(audioSliders)) {
       const { slider, out } = audioSliders[key];
       const v = Number(settings.get(key));
@@ -496,6 +598,8 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     destroy() {
       if (cancelActive) cancelActive();
       unsubscribe();
+      winTarget?.removeEventListener('gamepadconnected', onPadHotplug);
+      winTarget?.removeEventListener('gamepaddisconnected', onPadHotplug);
       overlay.remove();
     }
   };
