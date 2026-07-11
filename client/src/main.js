@@ -746,7 +746,11 @@ function boot() {
   // centered 16:9 rect; the black body shows as bars. Desktop untouched.
   function applyMobileStage() {
     if (!onMobile) return;
-    const W = window.innerWidth, H = window.innerHeight;
+    // visualViewport is the REAL visible rect on iOS/Android — innerWidth/Height
+    // drift with dynamic toolbars and auto-zoom (John: bars + horizontal squish).
+    const vv = window.visualViewport;
+    const W = Math.round(vv ? vv.width : window.innerWidth);
+    const H = Math.round(vv ? vv.height : window.innerHeight);
     const portrait = H > W;
     rotateOverlay.style.display = portrait ? 'grid' : 'none';
     let w = W, h = Math.round(W * 9 / 16);
@@ -760,6 +764,19 @@ function boot() {
       el.style.height = h + 'px';
     }
     document.body.style.background = '#000';
+  }
+  if (onMobile) {
+    // Pin the page: no scroll, no rubber-band, no Safari auto-zoom — the stage
+    // is the only thing on screen and IT decides the letterbox.
+    for (const el of [document.documentElement, document.body]) {
+      el.style.position = 'fixed';
+      el.style.inset = '0';
+      el.style.overflow = 'hidden';
+      el.style.width = '100%';
+      el.style.height = '100%';
+    }
+    window.visualViewport?.addEventListener('resize', () => onResize());
+    window.addEventListener('orientationchange', () => setTimeout(onResize, 60));
   }
   applyMobileStage();
 
