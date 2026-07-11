@@ -1,27 +1,27 @@
 // shared/ranks.js — V9.2 competitive ladder (John).
 //
-// Unranked (10 placement matches) → Copper/Silver/Gold/Emerald/Diamond/Master,
-// each with tiers I–III and TWO divisions per tier (RL uses four — halving them
-// makes ranks move faster, per John). Above it all: LEGEND #xxx — no divisions,
-// seasonal top-100 by COMBINED Elo (1v1+2v2+3v3); a playlist displays Legend
-// only when that playlist sits at Master III.
+// Unranked (10 placement matches) → Bronze/Silver/Gold/Emerald/Ruby/Diamond
+// (V9.7: renamed to John's badge art), each with tiers I–III and TWO divisions
+// per tier. Above it all: LEGEND #xxx — no divisions, seasonal top-100 by
+// COMBINED Elo (1v1+2v2+3v3); a playlist displays Legend only when that
+// playlist sits at Diamond III.
 //
 // MMR bands: 36 divisions cover 640 → 2260 (45 MMR per division). Elo starts
 // at 1000 = Silver II exactly, K=32 — a placement run can land you Copper→Gold.
 
 export const PLACEMENT_GAMES = 10;
-export const RANK_NAMES = Object.freeze(['Copper', 'Silver', 'Gold', 'Emerald', 'Diamond', 'Master']);
+export const RANK_NAMES = Object.freeze(['Bronze', 'Silver', 'Gold', 'Emerald', 'Ruby', 'Diamond']);
 export const TIER_NAMES = Object.freeze(['I', 'II', 'III']);
 export const DIVISIONS_PER_TIER = 2;
 export const LEGEND_CUT = 100;
 
 export const RANK_COLORS = Object.freeze({
-  Copper: 0xb87848,
+  Bronze: 0xb87848,
   Silver: 0xc9d4dc,
   Gold: 0xffd75e,
   Emerald: 0x3ddc84,
+  Ruby: 0xe0115f,
   Diamond: 0x4d9fff,
-  Master: 0xb15bff,
   Legend: 0xff4d6a,
   Unranked: 0x5b7484
 });
@@ -57,7 +57,7 @@ export function rankFromMmr(mmr, games) {
     div,
     label: `${rank} ${tier} · Div ${div}`,
     color: RANK_COLORS[rank],
-    isMasterIII: rank === 'Master' && tier === 'III'
+    isTop: rank === 'Diamond' && tier === 'III' // Legend eligibility
   };
 }
 
@@ -75,7 +75,7 @@ export function combinedMmr(playlists) {
 export function displayRank(playlistStats, legendRank) {
   const games = (playlistStats?.wins ?? 0) + (playlistStats?.losses ?? 0);
   const r = rankFromMmr(playlistStats?.mmr ?? 1000, games);
-  if (!r.placement && r.isMasterIII && legendRank != null && legendRank <= LEGEND_CUT) {
+  if (!r.placement && r.isTop && legendRank != null && legendRank <= LEGEND_CUT) {
     return { ...r, name: 'Legend', label: `Legend #${legendRank}`, color: RANK_COLORS.Legend, legend: true };
   }
   return r;

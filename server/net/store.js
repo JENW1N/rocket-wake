@@ -87,6 +87,12 @@ export function makeUpsert(db) {
   });
 }
 
+// V9.7 renames move an account to a new key — the old row must go.
+export function makeDelete(db) {
+  const stmt = db.prepare('DELETE FROM accounts WHERE key = ?');
+  return (key) => stmt.run(key);
+}
+
 // One-time import of the V5 JSON store into an EMPTY db. Renames the JSON file
 // to .migrated on success so it never double-imports.
 export function migrateJsonIfPresent(db, jsonPath) {

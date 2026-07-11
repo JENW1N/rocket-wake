@@ -180,6 +180,10 @@ export class NetClient {
   }
 
   // V9.2: request the combined-Elo top 100.
+  sendRename(name) {
+    this._send({ t: MSG.RENAME ?? 'rename', name });
+  }
+
   sendLeaderboard() {
     this._send({ t: 'leaderboard' });
   }
@@ -338,6 +342,10 @@ export class NetClient {
         break;
       case 'leaderboardData':
         this._emit('leaderboard', msg);
+        break;
+      case 'renameOk':
+      case 'renameErr':
+        this._emit(msg.t, msg);
         break;
       case V5.BUY_OK:
         if (msg.profile) this.profile = msg.profile;

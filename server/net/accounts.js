@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { PLAYLISTS } from '../../shared/protocol.js';
 import { SHOP } from '../../shared/shop.js';
-import { openAccountDb, makeUpsert, rowToRecord, migrateJsonIfPresent } from './store.js';
+import { openAccountDb, makeUpsert, makeDelete, rowToRecord, migrateJsonIfPresent } from './store.js';
 
 const scrypt = promisify(crypto.scrypt);
 
@@ -68,6 +68,7 @@ export class AccountStore {
     if (dbPath !== null) {
       this._db = openAccountDb(dbPath);
       this._upsert = makeUpsert(this._db);
+      this._deleteRow = makeDelete(this._db);
       const migrated = migrateJsonIfPresent(this._db, filePath);
       if (migrated > 0) console.log(`[accounts] migrated ${migrated} account(s) from accounts.json → SQLite`);
       this._load();
@@ -167,6 +168,44 @@ export class AccountStore {
 
   keyOf(account) {
     return account.name.toLowerCase();
+  }
+
+  // V9.7 (John): one rename per week; names globally unique CASE-INSENSITIVELY
+  // (jefF can never join Jeff — the lowercase key is the namespace). Friend
+  // graphs and login tokens reference keys, so a key change repoints them all.
+  rename(account, newName, now = Date.now()) {
+    const display = cleanAccountName(newName);
+    if (!display) return { ok: false, reason: `name must be ${NAME_MIN}–${NAME_MAX} characters — letters, numbers, _` };
+    if (display === account.name) return { ok: false, reason: 'that is already your name' };
+    const oldKey = this.keyOf(account);
+    const newKey = display.toLowerCase();
+    if (newKey !== oldKey && this.accounts.has(newKey)) return { ok: false, reason: 'name already taken' };
+    const last = account.renamedAt ?? 0;
+    const COOLDOWN = 7 * 24 * 3600 * 1000;
+    if (now - last < COOLDOWN) {
+      const days = Math.max(1, Math.ceil((COOLDOWN - (now - last)) / 86400000));
+      return { ok: false, reason: `next name change in ${days} day${days === 1 ? '' : 's'}` };
+    }
+    account.name = display;
+    account.renamedAt = now;
+    if (newKey !== oldKey) {
+      this.accounts.delete(oldKey);
+      this.accounts.set(newKey, account);
+      for (const [k, a] of this.accounts) {
+        let touched = false;
+        const fi = a.friends ? a.friends.indexOf(oldKey) : -1;
+        if (fi >= 0) { a.friends[fi] = newKey; touched = true; }
+        const pi = a.pendingIn ? a.pendingIn.indexOf(oldKey) : -1;
+        if (pi >= 0) { a.pendingIn[pi] = newKey; touched = true; }
+        if (touched) this._saveOne(k);
+      }
+      for (const [tok, k] of this._tokens) {
+        if (k === oldKey) this._tokens.set(tok, newKey);
+      }
+      if (this._deleteRow) this._deleteRow(oldKey);
+    }
+    this._saveOne(newKey);
+    return { ok: true, account };
   }
 
   // --- ratings -----------------------------------------------------------------

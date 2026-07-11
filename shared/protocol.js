@@ -17,7 +17,8 @@ export const MSG = Object.freeze({
   GOOGLE: 'google',               // {idToken} → authOk / authName / authErr (V8/V9)
   CLAIM_NAME: 'claimName',        // {name} → authOk / authErr (V9: first Google sign-in picks a captain name)
   BUY: 'buy',                     // {item} → buyOk / buyErr (V8 shop; menu scope, signed-in)
-  LEADERBOARD: 'leaderboard',     // {} → leaderboardData (V9.2: combined-Elo top 100)
+  LEADERBOARD: 'leaderboard',
+  RENAME: 'rename',              // V9.7 {name} — account rename, weekly     // {} → leaderboardData (V9.2: combined-Elo top 100)
   QUEUE: 'queue',                 // {playlist} → queued / error
   DEQUEUE: 'dequeue',             // {} — leave the matchmaking queue
   FREEPLAY: 'freeplay',           // {} → instant private room (welcome follows)

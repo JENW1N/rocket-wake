@@ -78,6 +78,7 @@ export function createMenu({
   onSignOut,  // V9: sign out back to guest
   onBuy,      // V8: (itemId) — shop purchase
   onLeaderboard, // V9.2: fetch the combined-Elo top 100
+  onRename, // V9.7: account rename (server enforces weekly + uniqueness)
   onCancelQueue,
   onGarage,          // V6 §2: ({ boat?, style? }) — boat swap / loadout change
   onGarageView,      // V6 §1: (open: bool) — garage screen toggled (camera dolly)
@@ -98,6 +99,7 @@ export function createMenu({
 
   // ---- state ----------------------------------------------------------------
   const state = {
+    renameMsg: null, // V9.7: rename feedback line
     session: { connected: false, authed: false, name: '' },
     profile: null,
     googleClientId: null,   // V8: set by the server session — null hides the button
@@ -236,22 +238,53 @@ export function createMenu({
   profileScreen.appendChild(el('div', 'rw-social-title', 'PROFILE'));
   boardsScreen.appendChild(el('div', 'rw-social-title', 'LEADERBOARDS'));
 
-  // ---- captain name -----------------------------------------------------------
+  // ---- captain identity (V9.7, John) ---------------------------------------
+  // Guests: a sticky, UNCHANGEABLE GuestXXXX (persists per browser). Accounts:
+  // rename allowed once a week — server enforces cooldown + name uniqueness.
   const nameWrap = el('div', 'rw-menu-namewrap');
   nameWrap.appendChild(el('label', 'rw-menu-namelabel', 'Captain'));
-  const nameInput = el('input', 'rw-input rw-menu-name');
+  if (!settings.get('name') || !/^Guest\d{4}$/.test(settings.get('name'))) {
+    // one-time sticky guest identity; old free-typed names are retired
+    if (!settings.get('name') || !state.session.authed) {
+      settings.set('name', 'Guest' + String(Math.floor(1000 + Math.random() * 9000)));
+    }
+  }
+  const nameStatic = el('div', 'rw-menu-namestatic', settings.get('name'));
+  const nameInput = el('input', 'rw-input rw-menu-name rw-hidden');
   nameInput.type = 'text';
   nameInput.maxLength = NAME_MAX;
-  nameInput.placeholder = 'your name';
+  nameInput.placeholder = 'new captain name';
   nameInput.autocomplete = 'off';
   nameInput.spellcheck = false;
-  if (!settings.get('name')) {
-    // RL-style default identity: GuestXXXX until they register or rename (V6).
-    settings.set('name', 'Guest' + String(Math.floor(1000 + Math.random() * 9000)));
+  const renameBtn = el('button', 'rw-social-btn rw-rename-btn rw-hidden', 'CHANGE NAME');
+  renameBtn.type = 'button';
+  const renameNote = el('p', 'rw-hint rw-rename-note rw-hidden', '');
+  let renameOpen = false;
+  renameBtn.addEventListener('click', () => {
+    if (!renameOpen) {
+      renameOpen = true;
+      nameInput.value = '';
+      nameInput.classList.remove('rw-hidden');
+      renameBtn.textContent = 'SAVE';
+      nameInput.focus({ preventScroll: true });
+      return;
+    }
+    const v = nameInput.value.trim();
+    if (v) onRename?.(v);
+  });
+  function renderRename() {
+    const authed = state.session.authed;
+    nameStatic.textContent = authed ? (state.profile?.name ?? state.session.name ?? '') : settings.get('name');
+    renameBtn.classList.toggle('rw-hidden', !authed);
+    renameNote.classList.toggle('rw-hidden', !authed);
+    if (authed) renameNote.textContent = state.renameMsg || 'one name change per week — choose wisely';
+    if (!authed || state.renameMsg === null) {
+      renameOpen = false;
+      nameInput.classList.add('rw-hidden');
+      renameBtn.textContent = 'CHANGE NAME';
+    }
   }
-  nameInput.value = settings.get('name');
-  nameInput.addEventListener('input', () => settings.set('name', nameInput.value));
-  nameWrap.appendChild(nameInput);
+  nameWrap.append(nameStatic, nameInput, renameBtn, renameNote);
   profileScreen.appendChild(nameWrap);
 
   // ---- play panel ----------------------------------------------------------------
@@ -298,6 +331,7 @@ export function createMenu({
   for (const size of TEAM_SIZES) {
     const b = el('button', 'rw-playbtn rw-playbtn-q rw-modetile');
     b.type = 'button';
+    b.dataset.size = String(size); // V9.7: rank badge lookup
     const art = el('div', 'rw-modetile-art');
     art.style.backgroundImage = `url(/covers/${COVERS[size]})`;
     const badge = el('img', 'rw-modetile-badge');
@@ -913,9 +947,20 @@ export function createMenu({
       const rk = displayRank(p.playlists?.[pl] ?? null, p.legendRank ?? null);
       const row = el('div', 'rw-pstat rw-rankrow');
       const hex = '#' + rk.color.toString(16).padStart(6, '0');
-      // placeholder shield — swaps for John's rank art when it lands
-      const badge = el('span', 'rw-rankbadge');
-      badge.style.background = hex;
+      // V9.7: John's badge art (bronze/silver still pending → shield fallback)
+      const artKey = rk.placement ? null : (rk.legend ? 'diamond' : rk.name.toLowerCase());
+      let badge;
+      if (rk.placement) {
+        badge = el('img', 'rw-rankimg');
+        badge.src = `/ranks/unranked-${Math.min(9, rk.games)}.png`;
+      } else if (['gold', 'emerald', 'ruby', 'diamond'].includes(artKey)) {
+        badge = el('img', 'rw-rankimg');
+        badge.src = `/ranks/${artKey}-${['I', 'II', 'III'].indexOf(rk.tier ?? 'III') + 1}.png`;
+      } else {
+        badge = el('span', 'rw-rankbadge');
+        badge.style.background = hex;
+      }
+      if (badge.tagName === 'IMG') { badge.alt = ''; badge.draggable = false; }
       const val = el('span', 'rw-pstat-v', rk.label);
       val.style.color = hex;
       row.append(el('span', 'rw-pstat-k', 'RANKED ' + lbl), badge, val);
@@ -1117,12 +1162,52 @@ export function createMenu({
   overlay.append(authOverlay, queueOverlay, foundFlash);
 
   // ---- rendering ---------------------------------------------------------------------
+  // V9.7 (John): ranked mode replaces the corner tag with YOUR rank badge for
+  // that playlist — or the unranked hex progression with "n/10" while placing.
+  const BADGE_ART = new Set(['gold', 'emerald', 'ruby', 'diamond']); // bronze/silver art pending
+  function rankChipFor(size) {
+    const st = state.profile?.playlists?.['ranked-' + size] ?? null;
+    const rk = displayRank(st, state.profile?.legendRank ?? null);
+    const wrap = el('span', 'rw-rankchip');
+    if (rk.placement) {
+      const img = el('img', 'rw-rankchip-img');
+      img.src = `/ranks/unranked-${Math.min(9, rk.games)}.png`;
+      img.alt = '';
+      img.draggable = false;
+      wrap.append(img, el('span', 'rw-rankchip-txt', `${rk.games}/${rk.need}`));
+      wrap.title = `placements: ${rk.games} of ${rk.need} played`;
+      return wrap;
+    }
+    const key = (rk.legend ? 'diamond' : rk.name.toLowerCase());
+    if (BADGE_ART.has(key)) {
+      const img = el('img', 'rw-rankchip-img');
+      img.src = `/ranks/${key}-${['I', 'II', 'III'].indexOf(rk.tier ?? 'III') + 1}.png`;
+      img.alt = '';
+      img.draggable = false;
+      wrap.appendChild(img);
+    } else {
+      const shield = el('span', 'rw-rankbadge');
+      shield.style.background = '#' + rk.color.toString(16).padStart(6, '0');
+      wrap.appendChild(shield);
+    }
+    const txt = el('span', 'rw-rankchip-txt', rk.label);
+    txt.style.color = '#' + rk.color.toString(16).padStart(6, '0');
+    wrap.appendChild(txt);
+    return wrap;
+  }
+
   function renderPlaylistMode() {
     segCasual.classList.toggle('rw-seg-on', !ranked);
     segRanked.classList.toggle('rw-seg-on', ranked);
     for (const b of qBtns) {
       b.classList.toggle('rw-playbtn-ranked', ranked);
-      b.querySelector('.rw-playbtn-mode').textContent = ranked ? 'ranked' : 'casual';
+      const chip = b.querySelector('.rw-playbtn-mode');
+      chip.textContent = '';
+      if (ranked && state.session.authed) {
+        chip.appendChild(rankChipFor(b.dataset.size));
+      } else {
+        chip.textContent = ranked ? 'ranked' : 'casual';
+      }
     }
   }
 
@@ -1149,6 +1234,8 @@ export function createMenu({
     renderIdentity();
     const authed = state.session.authed;
     segRanked.classList.toggle('rw-seg-locked', !authed);
+    renderPlaylistMode(); // V9.7: rank chips follow the live profile
+    renderRename();
     // V9.2: signinChip stays retired — clicking Ranked opens the auth popup instead
     if (!authed && ranked) setRanked(false); // signed out mid-session: ranked is gone
     if (authed) {
@@ -1213,9 +1300,12 @@ export function createMenu({
     }
     queueOverlay.classList.toggle('rw-hidden', !queued);
 
-    // match-found flash
+    // match-found flash — V9.7 (John): BOTH queuers must see it, no matter
+    // where they are in the menu: close every screen/wall so nothing buries it.
     const found = status === 'found';
     if (found) {
+      closeScreens();
+      wall.classList.add('rw-hidden');
       foundSub.textContent = q.countdown
         ? `${playlistLabel(q.playlist)} — launching in ${q.countdown}`
         : playlistLabel(q.playlist);
@@ -1233,6 +1323,7 @@ export function createMenu({
   // ---- public API ------------------------------------------------------------------------
   function update(next) {
     if (!next || typeof next !== 'object') return;
+    if ('renameMsg' in next) { state.renameMsg = next.renameMsg; renderRename(); }
     if (next.session && typeof next.session === 'object') {
       Object.assign(state.session, next.session);
     }

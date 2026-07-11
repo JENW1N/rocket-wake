@@ -988,6 +988,7 @@ export class RoomManager {
       case MSG.CLAIM_NAME: this._onClaimName(ws, s, msg); return;
       case MSG.BUY: this._onBuy(ws, s, msg); return;
       case MSG.LEADERBOARD: this._onLeaderboard(ws); return;
+      case MSG.RENAME: this._onRename(ws, s, msg); return;
       case MSG.QUEUE: if (s.hello) this._onQueue(ws, s, msg); return;
       case MSG.DEQUEUE: this._dequeue(s); return;
       case MSG.FREEPLAY: if (s.hello) this._onFreeplay(ws, s); return;
@@ -1533,6 +1534,16 @@ export class RoomManager {
     const p = this.accounts.profileOf(account);
     p.legendRank = this.legendRankOf(account);
     return p;
+  }
+
+  // V9.7: account rename — weekly cooldown + global uniqueness in accounts.js.
+  _onRename(ws, s, msg) {
+    if (!s.account) return this._sendTo(ws, { t: 'renameErr', reason: 'sign in to change your name' });
+    const res = this.accounts.rename(s.account, msg && msg.name);
+    if (!res.ok) return this._sendTo(ws, { t: 'renameErr', reason: res.reason });
+    s.name = res.account.name;
+    this._lbCache = null; // leaderboard rows carry names
+    this._sendTo(ws, { t: 'renameOk', profile: this._profileWithLegend(res.account) });
   }
 
   _onLeaderboard(ws) {

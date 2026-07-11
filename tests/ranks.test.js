@@ -14,18 +14,18 @@ describe('V9.2 ranked ladder', () => {
   });
 
   it('maps the MMR bands: floor, start, ceiling', () => {
-    expect(rankFromMmr(640, 10).label).toBe('Copper I · Div 1');
-    expect(rankFromMmr(500, 10).label).toBe('Copper I · Div 1'); // clamped floor
+    expect(rankFromMmr(640, 10).label).toBe('Bronze I · Div 1');
+    expect(rankFromMmr(500, 10).label).toBe('Bronze I · Div 1'); // clamped floor
     expect(rankFromMmr(1000, 10).label).toBe('Silver II · Div 1'); // fresh Elo lands here
 
     const top = rankFromMmr(99999, 10); // clamped ceiling
-    expect(top.label).toBe('Master III · Div 2');
-    expect(top.isMasterIII).toBe(true);
+    expect(top.label).toBe('Diamond III · Div 2');
+    expect(top.isTop).toBe(true);
   });
 
   it('walks divisions in 45-MMR steps, 2 per tier', () => {
-    expect(rankFromMmr(640 + 45, 10).label).toBe('Copper I · Div 2');
-    expect(rankFromMmr(640 + 90, 10).label).toBe('Copper II · Div 1');
+    expect(rankFromMmr(640 + 45, 10).label).toBe('Bronze I · Div 2');
+    expect(rankFromMmr(640 + 90, 10).label).toBe('Bronze II · Div 1');
     expect(rankFromMmr(640 + 6 * 45, 10).name).toBe('Silver'); // 6 divs per rank
   });
 
@@ -38,9 +38,9 @@ describe('V9.2 ranked ladder', () => {
     const m3 = { mmr: 99999, wins: 20, losses: 5 };
     expect(displayRank(m3, 7).label).toBe('Legend #7');
     expect(displayRank(m3, 7).color).toBe(RANK_COLORS.Legend);
-    expect(displayRank(m3, LEGEND_CUT + 1).label).toBe('Master III · Div 2');
+    expect(displayRank(m3, LEGEND_CUT + 1).label).toBe('Diamond III · Div 2');
     expect(displayRank(m3, null).legend).toBeUndefined();
-    // Gold on the combined top-100 still shows Gold — Legend needs Master III
+    // Gold on the combined top-100 still shows Gold — Legend needs Diamond III
     expect(displayRank({ mmr: 1300, wins: 8, losses: 4 }, 3).name).toBe('Gold');
   });
 });

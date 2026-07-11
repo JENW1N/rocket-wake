@@ -102,7 +102,10 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs, onLeave } = 
     return node;
   };
 
-  const state = { players: [], settings: {}, phase: 'lobby' };
+  // V9.7: phase starts UNKNOWN — 'lobby' here meant construction-time renderAll
+  // unhid the overlay on every boot (John's "funky old ui" flash at startup).
+  // The first real lobby push sets the phase and shows it legitimately.
+  const state = { players: [], settings: {}, phase: '' };
   let selfId = null;
   const sel = { boat: BOAT_TYPES[0], team: null };
 
@@ -181,20 +184,8 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs, onLeave } = 
   const colSide = el('div', 'rw-col rw-col-side');
   grid.append(colMain, colSide);
 
-  // ---- captain name -------------------------------------------------------
-  const namePanel = el('section', 'rw-panel');
-  namePanel.appendChild(el('h3', 'rw-section-title', 'Captain'));
-  const nameInput = el('input', 'rw-input');
-  nameInput.type = 'text';
-  nameInput.maxLength = NAME_MAX;
-  nameInput.placeholder = 'your name';
-  nameInput.autocomplete = 'off';
-  nameInput.spellcheck = false;
-  nameInput.value = settings.get('name');
-  nameInput.addEventListener('input', () => settings.set('name', nameInput.value));
-  nameInput.addEventListener('change', emitPrefs);
-  namePanel.appendChild(nameInput);
-  colMain.appendChild(namePanel);
+  // V9.7 (John): the Captain name panel is gone — identity comes from the
+  // account (or the sticky GuestXXXX); the Players list already shows you.
 
   // ---- boat picker ----------------------------------------------------------
   const boatPanel = el('section', 'rw-panel');
@@ -569,7 +560,6 @@ export function createLobby({ root, onConfig, onStart, onJoinPrefs, onLeave } = 
 
   const unsubscribe = settings.subscribe((key) => {
     if (key === 'colorblind') applyTheme(doc);
-    if (key === 'name' && doc.activeElement !== nameInput) nameInput.value = settings.get('name');
   });
 
   applyTheme(doc);

@@ -410,6 +410,7 @@ function boot() {
   let playerStyle = loadStyle();   // V6 §2 garage loadout
 
   let welcomed = false; // in a room (welcome received, not yet left)
+  let userActedRoom = false; // V9.7: this session clicked into a room (vs token auto-resume)
   let sessionUp = false; // hello acknowledged (session or welcome received)
   let everConnected = false;
   let lastCloseWillRetry = false;
@@ -630,6 +631,7 @@ function boot() {
     ),
     onOptions: () => pauseMenu.toggle(),
     onLeaderboard: () => net.sendLeaderboard(), // V9.2: fresh top-100 on screen open
+    onRename: (name) => net.sendRename(name), // V9.7: weekly account rename
     onGarage: (patch) => {
       // V6 §2: garage changes — live splash-preview + persist + ride the wire.
       if (patch.boat && BOATS[patch.boat]) {
@@ -650,6 +652,7 @@ function boot() {
     root: uiRoot,
     onQueue: (playlistId) => {
       if (!PLAYLISTS[playlistId]) return;
+      userActedRoom = true;
       withSession(() => {
         lastQueuedPlaylist = playlistId;
         net.sendQueue(playlistId);
@@ -659,9 +662,9 @@ function boot() {
         });
       });
     },
-    onFreeplay: () => withSession(() => net.sendFreeplay()),
-    onPrivateCreate: () => withSession(() => net.sendPrivateCreate()),
-    onPrivateJoin: (code) => withSession(() => net.sendPrivateJoin(code)),
+    onFreeplay: () => { userActedRoom = true; withSession(() => net.sendFreeplay()); },
+    onPrivateCreate: () => { userActedRoom = true; withSession(() => net.sendPrivateCreate()); },
+    onPrivateJoin: (code) => { userActedRoom = true; withSession(() => net.sendPrivateJoin(code)); },
     onAuth: ({ name, pass, register }) => {
       if (!net.connected) {
         menu.update({ authError: 'not connected yet — try again in a second', authPending: false });
@@ -1165,6 +1168,18 @@ function boot() {
     roomPlaylist = typeof w.playlist === 'string' ? w.playlist : 'private';
     roomIsQueue = !!PLAYLISTS[roomPlaylist];
     roomIsSolo = roomPlaylist === 'freeplay';
+    // V9.7 (John): a fresh page load lands on the MENU. Token resume only
+    // sticks when there's a live match to return to — reviving last session's
+    // idle private lobby flashed "that funky old ui" over the landing page.
+    const phaseAtWelcome = w.lobby && typeof w.lobby.phase === 'string' ? w.lobby.phase : 'lobby';
+    console.log('[rw-debug] resume guard', JSON.stringify({ userActedRoom, roomIsQueue, roomPlaylist, phaseAtWelcome }));
+    if (!userActedRoom && !roomIsQueue && phaseAtWelcome === 'lobby') {
+      welcomed = false; // set true at handler top — undo: we are NOT taking this room
+      net.sendLeaveRoom();
+      lobby.hide();
+      menu.show();
+      return;
+    }
     hud.setFreeplay(roomIsSolo); // V9.5 (John): freeplay shows no score/clock
     // Fresh room: the previous room's end screens / tallies never bleed in.
     matchOver = false;
@@ -1221,6 +1236,7 @@ function boot() {
   });
 
   net.on('lobby', (msg) => {
+    if (!welcomed) return; // V9.7: not in a room (e.g. startup guard refused a stale resume)
     if (Array.isArray(msg.players)) applyPlayers(msg.players);
     // Host flipped the Ball setting (V4): reskin live. Settings-less lobby
     // rebroadcasts (X3 ping refreshes) leave the current mode alone.
@@ -1294,6 +1310,17 @@ function boot() {
     // V9.2 fix: the friends drawer was stuck in guest mode after an in-session
     // sign-in — it only heard about sessions at welcome time.
     social.setSession({ authed: true, name: session.name ?? '' });
+  });
+
+  net.on('renameOk', (m) => {
+    menu.update({
+      session: { name: m.profile?.name },
+      profile: m.profile || null,
+      renameMsg: null // closes the editor; note resets to the weekly hint
+    });
+  });
+  net.on('renameErr', (m) => {
+    menu.update({ renameMsg: String((m && m.reason) || 'rename failed') });
   });
 
   net.on('authErr', (m) => {
@@ -2042,7 +2069,8 @@ function boot() {
     }
 
     updateMood(dt, res);
-    arena.update(t, welcomed ? res.padMask : 0, mood, waves, frameWake);
+    // V9.7 (John): no boost pads on the podium/stats screens
+    arena.update(t, welcomed && !podiumOwns ? res.padMask : 0, mood, waves, frameWake);
     water.update(t, frameWake, sky.sunDir);
     sky.update(t);
     effects.update(dt, replayOwns ? replayStates : welcomed ? res : menuStates, boatGroups);
