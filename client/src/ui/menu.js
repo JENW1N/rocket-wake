@@ -953,7 +953,7 @@ export function createMenu({
       if (rk.placement) {
         badge = el('img', 'rw-rankimg');
         badge.src = `/ranks/unranked-${Math.min(9, rk.games)}.png`;
-      } else if (['gold', 'emerald', 'ruby', 'diamond'].includes(artKey)) {
+      } else if (['bronze', 'silver', 'gold', 'emerald', 'ruby', 'diamond'].includes(artKey)) {
         badge = el('img', 'rw-rankimg');
         badge.src = `/ranks/${artKey}-${['I', 'II', 'III'].indexOf(rk.tier ?? 'III') + 1}.png`;
       } else {
@@ -1164,7 +1164,7 @@ export function createMenu({
   // ---- rendering ---------------------------------------------------------------------
   // V9.7 (John): ranked mode replaces the corner tag with YOUR rank badge for
   // that playlist — or the unranked hex progression with "n/10" while placing.
-  const BADGE_ART = new Set(['gold', 'emerald', 'ruby', 'diamond']); // bronze/silver art pending
+  const BADGE_ART = new Set(['bronze', 'silver', 'gold', 'emerald', 'ruby', 'diamond']); // full set (V9.7.1)
   function rankChipFor(size) {
     const st = state.profile?.playlists?.['ranked-' + size] ?? null;
     const rk = displayRank(st, state.profile?.legendRank ?? null);
