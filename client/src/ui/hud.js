@@ -55,6 +55,7 @@ const CSS = `
   filter: drop-shadow(0 5px 14px rgba(0, 0, 0, 0.45));
 }
 #rw-hud.rw-freeplay .rw-score { display: none; } /* freeplay: no score, no clock */
+#rw-hud.rw-freeplay .rw-ping { display: none; } /* V9.8: local freeplay has no wire to ping */
 #rw-hud .rw-team {
   min-width: 74px; text-align: center; padding: 7px 16px 6px;
   font-size: 30px; font-weight: 900; font-style: italic; color: #fff;

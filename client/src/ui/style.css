@@ -3066,3 +3066,87 @@
   outline: none;
 }
 .rw-chat-hint { font-size: 9px; letter-spacing: 1.5px; color: #5b7484; margin-top: 2px; }
+
+
+/* ================================================================
+   V9.8 MOBILE (John: pixel-perfect pass, phase 1 foundation)
+   Coarse pointers + short landscape viewports (phones are ~390px tall
+   in the forced 16:9 stage). Every rem of chrome earns its place.
+   ================================================================ */
+@media (pointer: coarse) and (max-height: 500px) {
+  /* --- menu rail: compact, thumb-sized ------------------------------ */
+  .rw-rail { gap: 5px; }
+  .rw-rail-btn { padding: 8px 14px; font-size: 13px; min-height: 34px; }
+  .rw-rail-play { padding: 10px 16px; }
+  .rw-rail-big { font-size: 19px; }
+  .rw-rail-sub { font-size: 8px; }
+  .rw-logo-img { height: 44px; }
+
+  /* --- dock/identity ------------------------------------------------- */
+  .rw-dock { height: 66px; }
+  .rw-identity .rw-pbanner { transform: scale(.78); transform-origin: bottom left; }
+  .rw-level { transform: scale(.78); transform-origin: bottom left; }
+  .rw-party-chipbtn, .rw-social-chip { bottom: 10px !important; height: 34px; font-size: 10px; }
+  .rw-party-chipbtn { left: 232px; }
+  .rw-gcta { display: none; } /* the Google CTA panel is too much chrome on a phone */
+
+  /* --- mode wall ------------------------------------------------------ */
+  .rw-modewall-row2, .rw-modewall-qrow { gap: 8px; }
+  .rw-modetile { border-radius: 10px; border-width: 1.5px; }
+  .rw-modetile-badge { width: 34%; }
+  .rw-playbtn-mode { font-size: 8px; padding: 2px 7px; }
+  .rw-rankchip-img { height: 20px; }
+  .rw-rankchip-txt { font-size: 8.5px; }
+
+  /* --- screens (garage/shop/profile/boards): full-sheet --------------- */
+  .rw-screen { inset: 0 !important; width: auto !important; max-width: none !important;
+    padding: 10px 14px !important; }
+  .rw-social-title { font-size: 10px; }
+  .rw-pstat { padding: 4px 10px; }
+  .rw-pstat-k { font-size: 10px; }
+  .rw-pstat-v { font-size: 13px; }
+  .rw-rankimg { height: 18px; }
+  .rw-lb-seat .rw-pbanner { transform: scale(.85); transform-origin: left center; }
+  .rw-lb-podium { gap: 6px; }
+
+  /* --- room lobby ------------------------------------------------------ */
+  .rw-lobby .rw-panel { padding: 10px 12px; }
+  .rw-lobby h3.rw-section-title { font-size: 10px; }
+
+  /* --- pause/options: single column, tight --------------------------- */
+  .rw-pause-panel { max-height: 92vh; overflow-y: auto; padding: 14px 16px; }
+  .rw-pause-panel .rw-row { padding: 4px 8px; }
+  .rw-bindlist.rw-haspad .rw-bindrow { grid-template-columns: 1fr 92px 84px; gap: 5px; }
+  .rw-bindlist.rw-haspad .rw-key { padding: 4px 3px; font-size: 10px; }
+
+  /* --- HUD: scale the broadcast blocks + gauge for 390px ------------- */
+  #rw-hud .rw-team { min-width: 52px; font-size: 21px; padding: 4px 10px 4px; }
+  #rw-hud .rw-clock { min-width: 76px; font-size: 17px; padding: 6px 12px 4px; }
+  #rw-hud .rw-boost { width: 88px; height: 88px; right: 12px; top: 54px; bottom: auto; }
+  #rw-hud .rw-boost-num { font-size: 26px; }
+  #rw-hud .rw-banner-text { font-size: 64px; -webkit-text-stroke-width: 3px; }
+  #rw-hud .rw-banner { top: 8%; }
+  #rw-hud .rw-banner-info { font-size: 11px; }
+  #rw-hud .rw-tag { font-size: 9.5px; padding: 1px 8px 2px; }
+
+  /* --- chat: clear of the joystick zone ------------------------------- */
+  .rw-chat { transform: scale(.85); transform-origin: bottom left; }
+
+  /* --- endgame board --------------------------------------------------- */
+  .rw-eg-headblock { font-size: 26px; min-width: 56px; padding: 4px 12px 5px; }
+  .rw-eg-gamestats { font-size: 13px; padding: 3px 20px 5px; }
+  .rw-eg-name { font-size: 11px; }
+  .rw-eg-row { padding: .5vh 0 .2vh; }
+  .rw-eg-val { font-size: clamp(12px, 2.2vh, 17px); }
+  .rw-eg-catlabel { font-size: clamp(9px, 1.6vh, 12px); }
+  .rw-eg-cat svg { width: 15px; height: 15px; }
+  .rw-eg-bar { width: min(200px, 20vw); }
+  .rw-eg-btn { padding: 9px 22px; font-size: 12px; }
+  .rw-eg-foot { margin-bottom: 1.6vh; gap: 7px; }
+  .rw-eg-names, .rw-eg-rows { width: 96vw; }
+
+  /* --- podium ----------------------------------------------------------- */
+  .rw-podium-team { font-size: 54px; }
+  .rw-podium-winner { font-size: 16px; letter-spacing: 8px; }
+  .rw-podium-card .rw-pbanner { transform: scale(.8); }
+}

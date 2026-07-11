@@ -38,6 +38,8 @@ import { bannerCard } from './ui/banner.js';
 import { createChat } from './ui/chat.js';
 import { createPadNav } from './ui/padnav.js';
 import { createEndgame } from './ui/endgame.js';
+import { createLocalPlay } from './localplay.js';
+import { createTouchControls, isTouchDevice } from './ui/touch.js';
 import { HUD } from './ui/hud.js';
 import { Scoreboard } from './ui/scoreboard.js';
 import { createEffects } from './effects/effects.js';
@@ -608,7 +610,8 @@ function boot() {
       // rooms fall back to their room lobby overlay (websocket + room keep
       // running); matchmade rooms have no lobby UI — leaving means the menu
       // (the server rates a ranked walk-out as the loss).
-      if (roomIsQueue || roomIsSolo) leaveRoomToMenu(); // solo practice has no room lobby
+      if (localPlay) stopLocalFreeplay();
+      else if (roomIsQueue || roomIsSolo) leaveRoomToMenu(); // solo practice has no room lobby
       else leaveToLobby();
     }
   });
@@ -662,7 +665,7 @@ function boot() {
         });
       });
     },
-    onFreeplay: () => { userActedRoom = true; withSession(() => net.sendFreeplay()); },
+    onFreeplay: () => { userActedRoom = true; startLocalFreeplay(); }, // V9.8: zero-lag, no server room
     onPrivateCreate: () => { userActedRoom = true; withSession(() => net.sendPrivateCreate()); },
     onPrivateJoin: (code) => { userActedRoom = true; withSession(() => net.sendPrivateJoin(code)); },
     onAuth: ({ name, pass, register }) => {
@@ -725,6 +728,59 @@ function boot() {
   net.on('chat', (m) => {
     chat.add({ name: m.name, team: m.team, text: m.text, self: m.from != null && m.from === net.id });
   });
+
+  // --- V9.8 mobile: touch controls + forced 16:9 stage --------------------------------
+  const onMobile = isTouchDevice();
+  const touch = onMobile ? createTouchControls({ root: uiRoot }) : null;
+  if (touch) input.attachTouch(touch.state);
+  let rotateOverlay = null;
+  if (onMobile) {
+    rotateOverlay = document.createElement('div');
+    rotateOverlay.style.cssText =
+      'position:fixed;inset:0;z-index:200;display:none;place-items:center;background:#04101b;' +
+      'color:#7fe7ff;font:900 italic 22px -apple-system,sans-serif;letter-spacing:3px;text-align:center;';
+    rotateOverlay.textContent = 'ROTATE YOUR PHONE — ROCKET WAKE PLAYS WIDE';
+    document.body.appendChild(rotateOverlay);
+  }
+  // Forced 16:9 (John): the stage (#app + #ui) letterboxes to the largest
+  // centered 16:9 rect; the black body shows as bars. Desktop untouched.
+  function applyMobileStage() {
+    if (!onMobile) return;
+    const W = window.innerWidth, H = window.innerHeight;
+    const portrait = H > W;
+    rotateOverlay.style.display = portrait ? 'grid' : 'none';
+    let w = W, h = Math.round(W * 9 / 16);
+    if (h > H) { h = H; w = Math.round(H * 16 / 9); }
+    const x = Math.round((W - w) / 2), y = Math.round((H - h) / 2);
+    for (const el of [appEl, uiRoot]) {
+      el.style.position = 'fixed';
+      el.style.left = x + 'px';
+      el.style.top = y + 'px';
+      el.style.width = w + 'px';
+      el.style.height = h + 'px';
+    }
+    document.body.style.background = '#000';
+  }
+  applyMobileStage();
+
+  // --- V9.8 LOCAL freeplay: the whole sim runs in-browser (zero lag) ------------------
+  let localPlay = null;
+  function startLocalFreeplay() {
+    if (localPlay) return;
+    menu.hide();
+    localPlay = createLocalPlay({ name: playerName, boat: playerBoat, style: playerStyle });
+    net.id = localPlay.id; // downstream self-checks (chat YOU, demo respawn) key on this
+    handleWelcome(localPlay.welcome);
+    predictor.onSnapshot(localPlay.snapshot()); // first truth before the first frame
+  }
+  function stopLocalFreeplay() {
+    if (!localPlay) return;
+    localPlay.destroy();
+    localPlay = null;
+    net.id = null;
+    enterMenuScope(null);
+    menu.show();
+  }
 
   // --- V9.5 match ending: podium ('over') → RLCS stats board ('stats') ---------------
   let endgameInfo = null; // { winner, score, stats } from the matchEnd event
@@ -1158,7 +1214,8 @@ function boot() {
   });
 
   // --- net wiring -----------------------------------------------------------------------
-  net.on('welcome', (w) => {
+  net.on('welcome', handleWelcome);
+  function handleWelcome(w) {
     welcomed = true;
     social.hide();
     sessionUp = true;
@@ -1233,7 +1290,7 @@ function boot() {
     syncUiMode();
     // Predictor rebuilds its wave field from waveSeed/settings on this same event;
     // the water mesh follows via the identity check in the render loop.
-  });
+  }
 
   net.on('lobby', (msg) => {
     if (!welcomed) return; // V9.7: not in a room (e.g. startup guard refused a stale resume)
@@ -1467,6 +1524,7 @@ function boot() {
   // ack drives the UI flip (and destroys empty rooms). Disconnected: flip
   // locally — the cleared room token makes any reconnect land in the menu.
   function leaveRoomToMenu() {
+    if (localPlay) { stopLocalFreeplay(); return; } // V9.8: local freeplay never held a room
     net.token = null;
     if (net.connected && welcomed) net.sendLeaveRoom();
     else enterMenuScope(null);
@@ -1487,7 +1545,8 @@ function boot() {
     net.sendQueue(pl);
   }
 
-  net.on('event', (evt) => {
+  net.on('event', handleEvent);
+  function handleEvent(evt) {
     const mag = (() => {
         if (evt.kind === 'goal' && evt.scorer != null) {
           const sp = roster.get(evt.scorer);
@@ -1543,7 +1602,7 @@ function boot() {
       if (roomIsQueue || roomIsSolo) leaveRoomToMenu(); // server fallback: everyone home
     }
     replay.onEvent(evt); // after scorerName attach; also exits on kickoff/matchEnd
-  });
+  }
 
   net.on('close', (info) => {
     lastCloseWillRetry = !!(info && info.willRetry);
@@ -1617,6 +1676,21 @@ function boot() {
   }
 
   function fixedStep() {
+    if (localPlay) {
+      // Local freeplay: sample → feed the in-browser sim → tick → 30 Hz snapshots
+      // and events flow through the IDENTICAL pipeline a server room uses.
+      const sampled = predictor.sampleInput(inputTap, localPlay.tickCount + 1);
+      localPlay.setInput(sampled.input, sampled.seq);
+      localPlay.step();
+      if (localPlay.tickCount % 2 === 0) {
+        const snap = localPlay.snapshot();
+        if (snap) predictor.onSnapshot(snap);
+      }
+      for (const evt of localPlay.drainEvents()) handleEvent(evt);
+      if (welcomed) predictor.predictTick(DT);
+      else predictor.wake.step(DT);
+      return;
+    }
     const sampled = predictor.sampleInput(inputTap, nextTick());
     if (net.connected && ownKey) net.sendInput(sampled.input, sampled.seq, sampled.tick);
     if (welcomed) predictor.predictTick(DT); // also advances the local wake field
@@ -1698,7 +1772,7 @@ function boot() {
     hud.updateNameTags(tags);
 
     setHint(
-      welcomed && now - lastSnapAt > WAITING_AFTER_S
+      welcomed && !localPlay && now - lastSnapAt > WAITING_AFTER_S
         ? 'waiting for server…'
         : mode === 'game' && !res.own
           ? 'spectating'
@@ -1758,6 +1832,7 @@ function boot() {
     mode = m;
     hud.setVisible(m === 'game');
     chat.setVisible(m !== 'menu'); // V9.1: chat lives in rooms (match + room lobby)
+    touch?.setVisible(m === 'game'); // V9.8: joystick+buttons only on the water
     pauseMenu.setInMatch(m === 'game'); // V9.2: menu/lobby scope = options, no LEAVE MATCH
     if (m === 'game') goalsById.clear(); // fresh match, fresh tallies
     // The lobby overlay shows/hides itself from lobby.update(phase); the menu
@@ -1902,6 +1977,7 @@ function boot() {
 
   // --- resize ------------------------------------------------------------------------------
   function onResize() {
+    applyMobileStage(); // V9.8: 16:9 letterbox first — the sizes below read #app
     // The canvas container is the source of truth (V2 §9); window is the fallback.
     const w = appEl.clientWidth || window.innerWidth;
     const h = appEl.clientHeight || window.innerHeight;

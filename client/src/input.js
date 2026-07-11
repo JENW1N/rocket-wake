@@ -171,6 +171,8 @@ export class InputManager {
     this._padSuppress = new Set();    // buttons inert until released (post-rebind swallow)
     this._padBlurred = false;         // unfocused: browsers freeze the pad snapshot — ignore it
     this.padUiCapture = false;        // V9.4: padnav owns the controller (menus) — gameplay ignores it
+    this._touch = null;               // V9.8: mobile joystick/buttons state (ui/touch.js)
+    this._touchPrev = { jump: false };
     this._deadzone = DEADZONE;
     this.onPadChange = null;          // (padInfo|null) → main.js toast on connect/disconnect
 
@@ -316,6 +318,11 @@ export class InputManager {
         localStorage.setItem(PAD_STORAGE_KEY, JSON.stringify(this.padBindings));
       }
     } catch { /* private mode / quota */ }
+  }
+
+  // V9.8: mobile controls — ui/touch.js hands us its live state object once.
+  attachTouch(touchState) {
+    this._touch = touchState;
   }
 
   // Suppression-aware button reads (post-rebind swallow) — no closures in the
@@ -573,6 +580,25 @@ export class InputManager {
     this._padPrev.ballcam = padBallcam;
     this._padPrev.menu = padMenu;
     this._latch.jump = this._latch.ballcam = this._latch.menu = false;
+
+    // V9.8 touch (mobile): ONE general stick — up=throttle, down=reverse,
+    // sides=steer; the same axes ride pitch/yaw so the air just works (the sim
+    // picks per surface, exactly like W/S/A/D). Near-full deflection auto-
+    // powerslides (Sideswipe-style assist; there is no third button).
+    const ts = this._touch;
+    if (ts) {
+      if (ts.active) {
+        steer += ts.x;
+        throttle += -ts.y;
+        pitch += ts.y; // stick up ⇒ nose down, matching W
+        if (Math.abs(ts.x) > 0.9) slide = true;
+      }
+      if (ts.jump) jumpHeld = true;
+      jumpPressed = jumpPressed || (ts.jump && !this._touchPrev.jump);
+      this._touchPrev.jump = ts.jump;
+      if (ts.boost) boost = true;
+      if (ts.ballcamTap) { ballcamPressed = true; ts.ballcamTap = false; }
+    }
 
     o.throttle = clamp1(throttle);
     o.steer = clamp1(steer);
