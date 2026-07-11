@@ -770,7 +770,9 @@ function boot() {
     menu.hide();
     localPlay = createLocalPlay({ name: playerName, boat: playerBoat, style: playerStyle });
     net.id = localPlay.id; // downstream self-checks (chat YOU, demo respawn) key on this
-    handleWelcome(localPlay.welcome);
+    // Through the emitter, not a direct call: prediction.js has its OWN welcome
+    // listener (wave seed / ball mode / roster) that must hear this too.
+    net._emit('welcome', localPlay.welcome);
     predictor.onSnapshot(localPlay.snapshot()); // first truth before the first frame
   }
   function stopLocalFreeplay() {
@@ -2003,6 +2005,7 @@ function boot() {
   let lastNow = 0;
 
   function worldTime(now) {
+    if (localPlay) return localPlay.tickCount * DT; // V9.8: the local sim owns the clock
     // Visuals ride the estimated server clock the moment it exists: buoyancy sampled
     // those wave phases, so water and hulls must agree or boats hover/clip.
     const st = net.serverTime();
@@ -2074,7 +2077,8 @@ function boot() {
   }
 
   function renderFrame(dt, now) {
-    const res = predictor.renderStates(welcomed ? net.serverTime() : 0, acc);
+    const res = predictor.renderStates(
+      localPlay ? localPlay.tickCount * DT : (welcomed ? net.serverTime() : 0), acc);
 
     // Wave-field swaps (welcome seed / lobby intensity change) rebuild the mesh.
     if (predictor.waves !== waves) {

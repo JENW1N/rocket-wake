@@ -33,7 +33,8 @@ export function createLocalPlay({ name = 'Captain', boat = 'jetski', style = nul
     id,
     host: true,
     playlist: 'freeplay',
-    settings: { waveSeed, ballMode: sim.ballMode },
+    waveSeed, // top-level, like the server's welcome (prediction reads w.waveSeed)
+    settings: { ballMode: sim.ballMode },
     lobby: { phase: 'play', players: [{ id, name, team: 'blue', boat, style }] }
   };
 
