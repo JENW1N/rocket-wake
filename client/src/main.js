@@ -731,7 +731,7 @@ function boot() {
 
   // --- V9.8 mobile: touch controls + forced 16:9 stage --------------------------------
   const onMobile = isTouchDevice();
-  const touch = onMobile ? createTouchControls({ root: uiRoot }) : null;
+  const touch = onMobile ? createTouchControls({ root: uiRoot, onPause: () => pauseMenu.toggle() }) : null;
   if (touch) input.attachTouch(touch.state);
   let rotateOverlay = null;
   if (onMobile) {

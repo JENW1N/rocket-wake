@@ -475,7 +475,24 @@ export function createMenu({
 
   // ---- RL garage browser: tab bar + item-card grids (John) --------------------
   // Everything currently in the game is COMMON rarity (baseline for future drops).
+  // V9.9 (John): the tab strip scrolls by ARROW, not by hidden swipe.
+  const tabsWrap = el('div', 'rw-gtabswrap');
+  const tabsLeft = el('button', 'rw-gtabarrow', '‹');
+  tabsLeft.type = 'button';
   const tabsBar = el('div', 'rw-gtabs');
+  const tabsRight = el('button', 'rw-gtabarrow', '›');
+  tabsRight.type = 'button';
+  tabsWrap.append(tabsLeft, tabsBar, tabsRight);
+  const tabScroll = (dir) => tabsBar.scrollBy({ left: dir * 170, behavior: 'smooth' });
+  tabsLeft.addEventListener('click', () => tabScroll(-1));
+  tabsRight.addEventListener('click', () => tabScroll(1));
+  function syncTabArrows() {
+    const overflow = tabsBar.scrollWidth > tabsBar.clientWidth + 4;
+    tabsLeft.style.visibility = overflow && tabsBar.scrollLeft > 4 ? 'visible' : 'hidden';
+    tabsRight.style.visibility =
+      overflow && tabsBar.scrollLeft < tabsBar.scrollWidth - tabsBar.clientWidth - 4 ? 'visible' : 'hidden';
+  }
+  tabsBar.addEventListener('scroll', syncTabArrows, { passive: true });
   const tabPanes = new Map();
   const tabBtns = new Map();
   function addTab(id, label) {
@@ -494,7 +511,10 @@ export function createMenu({
     tabPanes.forEach((p2, k) => p2.classList.toggle('rw-hidden', k !== id));
     tabBtns.forEach((b, k) => b.classList.toggle('rw-on', k === id));
   }
-  gBody.insertBefore(tabsBar, gBody.firstChild);
+  gBody.insertBefore(tabsWrap, gBody.firstChild);
+  // The strip is display:none until the garage opens — sizes are 0 at build
+  // time. ResizeObserver re-syncs the arrows whenever it becomes visible.
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncTabArrows).observe(tabsBar);
 
   // Engine voicings get drawn waveforms (sawtooth / square / triangle) — an
   // audio item should LOOK like its sound, not like a letter.

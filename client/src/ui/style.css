@@ -2562,6 +2562,46 @@
   clip-path: polygon(0 0, 100% 3px, 100% 100%, 0 calc(100% - 3px));
 }
 
+/* V9.9: top action row + settings tabs */
+.rw-pause-actions {
+  display: flex; gap: 10px; justify-content: flex-end;
+  margin: 2px 0 10px;
+}
+.rw-ptabs {
+  display: flex; gap: 4px; margin-bottom: 12px;
+  border-bottom: 1.5px solid rgba(127, 231, 255, .2); padding-bottom: 8px;
+}
+.rw-ptab {
+  appearance: none; border: none; cursor: pointer;
+  padding: 7px 16px; font: 900 italic 12px var(--rw-font, inherit); letter-spacing: 2px;
+  color: #7fa4b8; background: rgba(255, 255, 255, .04);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  transition: color .12s, background .12s, transform .12s cubic-bezier(.34, 1.56, .64, 1);
+}
+.rw-ptab:hover { color: #cfeefb; transform: scale(1.04); }
+.rw-ptab.rw-on {
+  color: #06131d;
+  background: linear-gradient(135deg, #7fe7ff, #00d4ff);
+}
+.rw-ppane { display: flex; flex-direction: column; gap: 6px; }
+.rw-ppane.rw-hidden { display: none; }
+
+/* V9.9: garage tab strip — arrow paging, no hidden scroll */
+.rw-gtabswrap { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
+.rw-gtabswrap .rw-gtabs { flex: 1; overflow-x: auto; scrollbar-width: none; margin-bottom: 0; flex-wrap: nowrap; }
+.rw-gtabswrap .rw-gtabs::-webkit-scrollbar { display: none; }
+.rw-gtabswrap .rw-gtab { flex: 0 0 auto; }
+.rw-gtabarrow {
+  appearance: none; border: none; cursor: pointer; flex: 0 0 auto;
+  width: 30px; height: 30px; font: 900 18px/1 var(--rw-font, inherit);
+  color: #7fe7ff; background: rgba(0, 212, 255, .1);
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 7px 100%, 0 calc(100% - 7px));
+  box-shadow: inset 0 0 0 1.5px rgba(127, 231, 255, .3);
+  transition: transform .12s cubic-bezier(.34, 1.56, .64, 1);
+}
+.rw-gtabarrow:hover { transform: scale(1.12); color: #fff; }
+.rw-gtabarrow:active { transform: scale(.9); }
+
 .rw-pause-panel .rw-btn {
   border-radius: 0;
   clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);

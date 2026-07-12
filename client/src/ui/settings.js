@@ -243,6 +243,35 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   head.appendChild(el('div', 'rw-crest'));
   panel.appendChild(head);
 
+  // V9.9 (John): actions live at the TOP — leaving a match never means scrolling.
+  const actionRow = el('div', 'rw-pause-actions');
+  panel.appendChild(actionRow);
+
+  // V9.9 (John): settings organized into tabs.
+  const tabBar = el('div', 'rw-ptabs');
+  panel.appendChild(tabBar);
+  const panes = {};
+  const tabBtns = {};
+  for (const [key, label] of [
+    ['graphics', 'GRAPHICS'], ['interface', 'INTERFACE'],
+    ['sound', 'SOUND'], ['controls', 'CONTROLS']
+  ]) {
+    const b = el('button', 'rw-ptab', label);
+    b.type = 'button';
+    b.addEventListener('click', () => selectTab(key));
+    tabBar.appendChild(b);
+    tabBtns[key] = b;
+    panes[key] = el('div', 'rw-ppane rw-hidden');
+    panel.appendChild(panes[key]);
+  }
+  function selectTab(key) {
+    for (const k of Object.keys(panes)) {
+      panes[k].classList.toggle('rw-hidden', k !== key);
+      tabBtns[k].classList.toggle('rw-on', k === key);
+    }
+  }
+  selectTab('graphics');
+
   const row = (labelText, control, hint) => {
     const r = el('div', 'rw-row');
     const lab = el('label', 'rw-row-label', labelText);
@@ -252,9 +281,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     return r;
   };
 
-  // --- settings controls -------------------------------------------------
-  const settingsSection = el('section', 'rw-section');
-  settingsSection.appendChild(el('h3', 'rw-section-title', 'Settings'));
+  // --- settings controls (V9.9: rows land in their tab panes) --------------
 
   const qualitySelect = el('select', 'rw-select');
   for (const q of QUALITY_OPTIONS) {
@@ -263,7 +290,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     qualitySelect.appendChild(opt);
   }
   qualitySelect.addEventListener('change', () => settings.set('quality', qualitySelect.value));
-  settingsSection.appendChild(row('Quality preset', qualitySelect, 'auto adapts to your frame rate'));
+  panes.graphics.appendChild(row('Quality preset', qualitySelect, 'auto adapts to your frame rate'));
 
   const fovWrap = el('div', 'rw-sliderwrap');
   const fovSlider = el('input', 'rw-range');
@@ -274,7 +301,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   const fovOut = el('output', 'rw-readout');
   fovSlider.addEventListener('input', () => settings.set('fov', fovSlider.value));
   fovWrap.append(fovSlider, fovOut);
-  settingsSection.appendChild(row('Field of view', fovWrap));
+  panes.graphics.appendChild(row('Field of view', fovWrap));
 
   const makeToggle = (key) => {
     const t = el('input', 'rw-toggle');
@@ -283,15 +310,15 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     return t;
   };
   const shakeToggle = makeToggle('cameraShake');
-  settingsSection.appendChild(row('Camera shake', shakeToggle));
+  panes.graphics.appendChild(row('Camera shake', shakeToggle));
   const colorblindToggle = makeToggle('colorblind');
-  settingsSection.appendChild(row('Colorblind palette', colorblindToggle, 'cyan / magenta teams'));
+  panes.interface.appendChild(row('Colorblind palette', colorblindToggle, 'cyan / magenta teams'));
   const pingToggle = makeToggle('pingGraph');
-  settingsSection.appendChild(row('Ping graph', pingToggle));
+  panes.interface.appendChild(row('Ping graph', pingToggle));
   const fpsToggle = makeToggle('fpsReadout');
-  settingsSection.appendChild(row('FPS readout', fpsToggle, 'frame rate + active quality tier'));
+  panes.interface.appendChild(row('FPS readout', fpsToggle, 'frame rate + active quality tier'));
   const replayToggle = makeToggle('replay.enabled');
-  settingsSection.appendChild(row('Goal replays', replayToggle, 'cinematic replay after every goal'));
+  panes.interface.appendChild(row('Goal replays', replayToggle, 'cinematic replay after every goal'));
 
   const waveWrap = el('div', 'rw-sliderwrap');
   const waveSlider = el('input', 'rw-range');
@@ -302,7 +329,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   const waveOut = el('output', 'rw-readout');
   waveSlider.addEventListener('input', () => settings.set('waveDetail', waveSlider.value));
   waveWrap.append(waveSlider, waveOut);
-  settingsSection.appendChild(row('Wave visual detail', waveWrap, 'visual only — never physics'));
+  panes.graphics.appendChild(row('Wave visual detail', waveWrap, 'visual only — never physics'));
 
   // V9.3: controller deadzone — stick-drift insurance, RL has the same dial
   const dzWrap = el('div', 'rw-sliderwrap');
@@ -314,13 +341,11 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   const dzOut = el('output', 'rw-readout');
   dzSlider.addEventListener('input', () => settings.set('padDeadzone', dzSlider.value));
   dzWrap.append(dzSlider, dzOut);
-  settingsSection.appendChild(row('Controller deadzone', dzWrap, 'raise it if your boat drifts on its own'));
+  panes.controls.appendChild(row('Controller deadzone', dzWrap, 'raise it if your boat drifts on its own'));
 
-  panel.appendChild(settingsSection);
 
   // --- audio ---------------------------------------------------------------
   const audioSection = el('section', 'rw-section');
-  audioSection.appendChild(el('h3', 'rw-section-title', 'Audio'));
   const audioSliders = {}; // key -> { slider, out }
   const makeVolume = (key, labelText, hint) => {
     const wrap = el('div', 'rw-sliderwrap');
@@ -338,7 +363,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   makeVolume('audio.master', 'Master volume');
   makeVolume('audio.sfx', 'Effects', 'engine · splashes · ball · boost');
   makeVolume('audio.crowd', 'Crowd');
-  panel.appendChild(audioSection);
+  panes.sound.appendChild(audioSection);
 
   // --- key rebinding ------------------------------------------------------
   const bindsSection = el('section', 'rw-section');
@@ -375,7 +400,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
   winTarget?.addEventListener('gamepaddisconnected', onPadHotplug);
   const bindsList = el('div', 'rw-bindlist');
   bindsSection.appendChild(bindsList);
-  panel.appendChild(bindsSection);
+  panes.controls.appendChild(bindsSection);
 
   let listeningAction = null;
   let cancelActive = null; // disarms the InputManager capture + restores the row
@@ -503,8 +528,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     }
   }
 
-  // --- footer -------------------------------------------------------------
-  const footer = el('footer', 'rw-pause-footer');
+  // --- actions (top row — V9.9) ---------------------------------------------
   const resumeBtn = el('button', 'rw-btn rw-btn-primary', 'Resume');
   resumeBtn.type = 'button';
   resumeBtn.addEventListener('click', () => {
@@ -517,8 +541,7 @@ export function createPauseMenu({ root, inputManager, onResume, onLeave } = {}) 
     close();
     onLeave?.();
   });
-  footer.append(resumeBtn, leaveBtn);
-  panel.appendChild(footer);
+  actionRow.append(resumeBtn, leaveBtn);
 
   // V9.2 (John): "leave match" on the MAIN MENU is dumb — this is an options
   // screen there, not a pause. main.js flips this on every mode change.

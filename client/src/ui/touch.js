@@ -64,10 +64,18 @@ const CSS = `
   color: #ffd9b0;
 }
 .rw-tbtn-boost:active, .rw-tbtn-boost.down { background: linear-gradient(165deg, rgba(255, 122, 34, 0.5), rgba(120, 50, 8, 0.65)); }
+.rw-tbtn-pause {
+  left: 12px; top: 10px; width: 52px; height: 42px;
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+}
+.rw-tbtn-pause i {
+  width: 6px; height: 18px; background: #eaf6ff; display: block;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+}
 @media (min-width: 900px) and (pointer: fine) { .rw-touch { display: none; } }
 `;
 
-export function createTouchControls({ root } = {}) {
+export function createTouchControls({ root, onPause } = {}) {
   if (!root) throw new Error('createTouchControls: root element required');
   const doc = root.ownerDocument;
   if (!doc.getElementById('rw-touch-style')) {
@@ -91,6 +99,14 @@ export function createTouchControls({ root } = {}) {
   const nub = el('div', 'rw-joy-nub', joy);
   const btnJump = el('div', 'rw-tbtn rw-tbtn-jump', right, 'JUMP');
   const btnBoost = el('div', 'rw-tbtn rw-tbtn-boost', right, 'BOOST');
+  // V9.9 (John): mobile finally gets a pause — two-bar chip, top-left corner.
+  const btnPause = el('div', 'rw-tbtn rw-tbtn-pause', wrap);
+  el('i', '', btnPause);
+  el('i', '', btnPause);
+  btnPause.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    onPause?.();
+  });
 
   const state = { active: false, x: 0, y: 0, jump: false, boost: false, ballcamTap: false };
 
