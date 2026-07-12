@@ -926,6 +926,83 @@ function swapInModel(group, teamColorHex, dims, asset) {
 // True repaints (John): factory paint (index 0) keeps the original livery map;
 // any other primary swaps to a GRAYSCALE diffuse so the paint color reads TRUE
 // (multiply over gray = solid color with all the texture detail preserved).
+// --- V10 Paint Kit ----------------------------------------------------------
+// paintkit.jpg = detail composite (grayscale where paint/accent multiply in,
+// factory color elsewhere); masks.png R=paint G=accent (linear, not srgb).
+// Decals are PROCEDURAL in object space — one definition fits every hull.
+const _kitCache = new Map(); // type -> { kit: Texture, masks: Texture }
+function kitFor(type) {
+  if (typeof document === 'undefined') return null;
+  let k = _kitCache.get(type);
+  if (!k) {
+    const kit = new TextureLoader().load(`/models/${type}/paintkit.jpg`);
+    kit.colorSpace = SRGBColorSpace;
+    kit.flipY = false;
+    const masks = new TextureLoader().load(`/models/${type}/masks.png`);
+    masks.flipY = false; // linear data — no colorSpace
+    k = { kit, masks };
+    _kitCache.set(type, k);
+  }
+  return k;
+}
+
+// Patch a hull material ONCE with the Paint Kit layers. Uniform objects live
+// on material.userData.pk so style changes never recompile.
+const PK_GLSL_PATTERN = `
+float rwDecal(int id, vec3 p) {
+  if (id == 1) return step(abs(p.x - 0.5), 0.09);                                   // center stripe
+  if (id == 2) return step(abs(abs(p.x - 0.5) - 0.17), 0.05);                       // twin stripes
+  if (id == 3) return step(0.72, fract((p.z * 2.6 + p.x * 0.9))) ;                  // rally slash
+  if (id == 4) return smoothstep(0.52, 0.95, p.z);                                  // bow fade
+  if (id == 5) { vec2 f = fract(vec2(p.z * 7.0, p.x * 5.0)) - 0.5; return step(length(f), 0.31); } // dot camo
+  return 0.0;
+}
+`;
+function attachPaintKit(mat, masksTex, hullBox) {
+  if (mat.userData.pk) return mat.userData.pk;
+  const size = new Vector3().subVectors(hullBox.max, hullBox.min);
+  const pk = {
+    uPKMasks: { value: masksTex },
+    uPKPaint: { value: new Color(0xffffff) },
+    uPKAccent: { value: new Color(0xffffff) },
+    uPKDecal: { value: 0 },
+    uPKDecalColor: { value: new Color(0xffffff) },
+    uPKOn: { value: 0 },
+    uPKMin: { value: hullBox.min.clone() },
+    uPKInv: { value: new Vector3(1 / (size.x || 1), 1 / (size.y || 1), 1 / (size.z || 1)) }
+  };
+  mat.userData.pk = pk;
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, pk);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vPKObj;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvPKObj = position;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+varying vec3 vPKObj;
+uniform sampler2D uPKMasks;
+uniform vec3 uPKPaint;
+uniform vec3 uPKAccent;
+uniform int uPKDecal;
+uniform vec3 uPKDecalColor;
+uniform float uPKOn;
+uniform vec3 uPKMin;
+uniform vec3 uPKInv;
+${PK_GLSL_PATTERN}`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+if (uPKOn > 0.5) {
+  vec4 pkm = texture2D(uPKMasks, vMapUv);
+  vec3 objn = clamp((vPKObj - uPKMin) * uPKInv, 0.0, 1.0);
+  float dec = rwDecal(uPKDecal, objn);
+  vec3 painted = diffuseColor.rgb * mix(uPKPaint, uPKDecalColor, dec);
+  diffuseColor.rgb = mix(diffuseColor.rgb, painted, pkm.r);
+  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * uPKAccent, pkm.g);
+}`);
+  };
+  mat.needsUpdate = true;
+  return pk;
+}
+
 const _grayMapCache = new Map(); // type -> Texture
 function grayMapFor(type) {
   if (typeof document === 'undefined') return null;
@@ -1065,11 +1142,30 @@ export function applyBoatStyle(group, style, opts = {}) {
   }
   const hm = h.hull.material;
   if (!group.userData.factoryMap) group.userData.factoryMap = hm.map;
-  if (part.pri === 0) {
-    hm.map = group.userData.factoryMap;   // factory: original livery, untinted
-    hm.color.setHex(0xffffff);
-  } else {
-    const gm = grayMapFor(group.userData.boatType);
+  // V10 Paint Kit: masks keep accents/seats/glass out of the paint; decals are
+  // procedural in object space and recolor with the ACCENT slot (RL-style).
+  const kit = kitFor(group.userData.boatType);
+  const hullBox = group.userData.hullBox ||
+    (group.userData.hullBox = (h.hull.geometry.boundingBox ??
+      (h.hull.geometry.computeBoundingBox(), h.hull.geometry.boundingBox)).clone());
+  if (kit) {
+    const pk = attachPaintKit(hm, kit.masks, hullBox);
+    const decal = part.dec | 0;
+    if (part.pri === 0 && decal === 0) {
+      hm.map = group.userData.factoryMap;   // untouched factory livery
+      pk.uPKOn.value = 0;
+    } else {
+      hm.map = kit.kit;
+      pk.uPKOn.value = 1;
+      // factory pri (0) with a decal: body stays near-white so the decal pops
+      pk.uPKPaint.value.setHex(part.pri === 0 ? 0xf2f5f7 : paint);
+      pk.uPKAccent.value.setHex(accent);
+      pk.uPKDecal.value = decal;
+      pk.uPKDecalColor.value.setHex(accent);
+    }
+    hm.color.setHex(0xffffff); // all coloring happens in the kit layers now
+  } else if (part.pri !== 0) {
+    const gm = grayMapFor(group.userData.boatType); // node/test fallback path
     if (gm) hm.map = gm;
     hm.color.setHex(paint);
   }

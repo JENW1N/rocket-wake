@@ -311,6 +311,9 @@ export const STYLE = Object.freeze({
     'Pink Wake', 'Violet Stream', 'Blue Streak',
     'Molten', 'Emerald Wake', 'Royal Flush', 'Blacklight', 'Solar Flare', 'Ghost Wake']),
   finishes: Object.freeze(['gloss', 'matte', 'flake']),
+  // V10 Paint Kit: procedural object-space decals — one definition fits every
+  // hull, AI-generated or not. Recolored by the ACCENT slot.
+  decals: Object.freeze(['none', 'center stripe', 'twin stripes', 'rally slash', 'bow fade', 'dot camo']),
   trails: Object.freeze([0xffffff, 0x00d4ff, 0xff8a3d, 0xffe14d, 0x59d6a8, 0xff5d8a, 0x8a6cff, 0x2277ff,
     0xff4400, 0x00ff88, 0xb15bff, 0x3300ff, 0xffaa00, 0xeeffff]),
   pennants: Object.freeze(['stripes', 'shark', 'wave', 'skull', 'bolt', 'anchor',
@@ -328,8 +331,8 @@ export const STYLE = Object.freeze({
   tagNames: Object.freeze(['None', 'Level', 'Est. Year'])
 });
 export const DEFAULT_STYLE = Object.freeze({
-  blue: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
-  orange: Object.freeze({ pri: 0, acc: 0, fin: 0 }),
+  blue: Object.freeze({ pri: 0, acc: 0, fin: 0, dec: 0 }),
+  orange: Object.freeze({ pri: 0, acc: 0, fin: 0, dec: 0 }),
   r: 0, pen: 0, eng: 0, gx: 0, ban: 0, banc: 2, bord: 0, tag: 0 // banc 2 = Silver (John's white-gray default)
 });
 

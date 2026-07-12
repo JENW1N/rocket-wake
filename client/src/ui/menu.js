@@ -604,6 +604,37 @@ export function createMenu({
   const paintPane = addTab('paint', 'PAINT');
   paintPane.append(teamRow, priRow, accRow, finRow);
 
+  // DECALS tab (V10 Paint Kit) — procedural patterns, recolored by your accent.
+  const decalPane = addTab('decals', 'DECALS');
+  const decalGrid = el('div', 'rw-gcards');
+  decalPane.appendChild(decalGrid);
+  function decalThumb(i) {
+    const cv = doc.createElement('canvas');
+    cv.width = 96; cv.height = 64;
+    const cx = cv.getContext('2d');
+    cx.fillStyle = '#123246';
+    cx.fillRect(0, 0, 96, 64);
+    cx.fillStyle = '#7fe7ff';
+    const name = STYLE.decals[i];
+    if (name === 'center stripe') cx.fillRect(41, 0, 14, 64);
+    else if (name === 'twin stripes') { cx.fillRect(30, 0, 9, 64); cx.fillRect(57, 0, 9, 64); }
+    else if (name === 'rally slash') { for (let k = -1; k < 4; k++) { cx.save(); cx.translate(k * 30, 0); cx.rotate(-0.45); cx.fillRect(20, -20, 10, 110); cx.restore(); } }
+    else if (name === 'bow fade') { const gr = cx.createLinearGradient(0, 0, 96, 0); gr.addColorStop(0.4, 'rgba(127,231,255,0)'); gr.addColorStop(1, '#7fe7ff'); cx.fillStyle = gr; cx.fillRect(0, 0, 96, 64); }
+    else if (name === 'dot camo') { for (let yy = 8; yy < 64; yy += 18) for (let xx = 10 + (yy % 2) * 8; xx < 96; xx += 20) { cx.beginPath(); cx.arc(xx, yy, 6, 0, Math.PI * 2); cx.fill(); } }
+    else { cx.strokeStyle = 'rgba(127,231,255,.5)'; cx.lineWidth = 2; cx.strokeRect(30, 20, 36, 24); }
+    return cv.toDataURL();
+  }
+  const decalCards = STYLE.decals.map((nm, i) => itemCard(decalGrid, {
+    name: nm[0].toUpperCase() + nm.slice(1),
+    img: decalThumb(i),
+    selected: (g.style.blue.dec ?? 0) === i,
+    onPick: () => {
+      g.style.blue.dec = i;   // decals aren't team-locked — one pick, both loadouts
+      g.style.orange.dec = i;
+      syncGarage(); emitStyle();
+    }
+  }));
+
   // TRAIL tab — color items as cards.
   const trailPane = addTab('trail', 'TRAIL');
   const trailGrid = el('div', 'rw-gcards');
@@ -840,6 +871,7 @@ export function createMenu({
     accBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.acc));
     finBtns.forEach((b, i) => b.classList.toggle('rw-on', i === part.fin));
     trailCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.r));
+    decalCards.forEach((c, i) => c.classList.toggle('rw-on', i === (g.style.blue.dec ?? 0)));
     flagCards.forEach((c, i) => c.classList.toggle('rw-on', i === g.style.pen));
     banTintBtns.forEach((b, i) => b.classList.toggle('rw-on', i === (g.style.banc ?? 0)));
     borderCards.forEach((c, i) => {

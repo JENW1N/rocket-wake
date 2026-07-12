@@ -14,7 +14,8 @@ function teamPart(raw, team) {
   return {
     pri: idx(src.pri, STYLE.teamPaints[team].length),
     acc: idx(src.acc, STYLE.accents.length),
-    fin: idx(src.fin, STYLE.finishes.length)
+    fin: idx(src.fin, STYLE.finishes.length),
+    dec: idx(src.dec, STYLE.decals.length) // V10 Paint Kit
   };
 }
 

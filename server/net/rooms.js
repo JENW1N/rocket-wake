@@ -93,7 +93,8 @@ function sanitizeStyle(raw, inventory = []) {
     return {
       pri: idx(t.pri, STYLE.teamPaints[team].length),
       acc: own('accent', idx(t.acc, STYLE.accents.length)),
-      fin: idx(t.fin, STYLE.finishes.length)
+      fin: idx(t.fin, STYLE.finishes.length),
+      dec: idx(t.dec, STYLE.decals.length) // V10 Paint Kit (free set for now)
     };
   };
   return {
