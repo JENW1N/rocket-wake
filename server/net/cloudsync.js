@@ -72,9 +72,32 @@ export async function snapshotToCloud(dbPath) {
   }
 }
 
+// Boot-time probe: prove the bucket actually accepts writes. A missing bucket
+// used to fail QUIETLY every 5 minutes while each redeploy wiped the accounts
+// DB (John: "levels dont save & names arent staying") — now it screams.
+async function probeStore() {
+  try {
+    const c = await client();
+    const res = await c.uploadFromText('rw-probe.txt', 'ok');
+    if (!res.ok) throw new Error(res.error?.message ?? 'upload rejected');
+    console.log('[cloudsync] object storage reachable — account DB is durable');
+    return true;
+  } catch (e) {
+    console.error('='.repeat(72));
+    console.error('[cloudsync] *** OBJECT STORAGE UNREACHABLE — ACCOUNTS WILL NOT SURVIVE');
+    console.error('[cloudsync] *** A REDEPLOY. Player logins/levels are being LOST.');
+    console.error('[cloudsync] *** Fix: open the "Object Storage" tool in the Replit');
+    console.error('[cloudsync] *** workspace, create the default bucket, then Republish.');
+    console.error(`[cloudsync] *** (${e.message})`);
+    console.error('='.repeat(72));
+    return false;
+  }
+}
+
 // Periodic + shutdown sync. SIGTERM (redeploy) waits for the final upload.
 export function startDbSync(dbPath, minutes = 5) {
   if (!cloudSyncActive()) return;
+  probeStore(); // fire-and-forget: the banner is the point
   const timer = setInterval(async () => {
     const ok = await snapshotToCloud(dbPath);
     if (ok) console.log('[cloudsync] periodic snapshot uploaded');
